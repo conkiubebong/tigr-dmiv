@@ -89,6 +89,34 @@ def _nal_size(data: list[int], at: int, width: int, remaining: int) -> int:
     return size
 
 
+def _read_nal_length(data: list[int], at: int, end: int, width: int) -> int:
+    if end - at < width:
+        raise ValueError("truncated AVC NAL length")
+    return _nal_size(data, at, width, end - at - width)
+
+
+def _annexb_size(data: list[int], index: Mp4PacketIndex, configs: list[_AvcConfig]) -> int:
+    total: int = 0
+    active: int = 0
+    for i in range(len(index.packets)):
+        packet: Mp4Packet = index.packets[i]
+        if packet.size != 0:
+            config: _AvcConfig = configs[packet.description - 1]
+            if packet.description != active:
+                total += len(config.parameter_sets)
+                active = packet.description
+            total += packet.size
+            if config.length_bytes < 4:
+                # Only short lengths grow when replaced by four-byte start codes.
+                at: int = packet.offset
+                end: int = at + packet.size
+                while at < end:
+                    size: int = _read_nal_length(data, at, end, config.length_bytes)
+                    total += 4 - config.length_bytes
+                    at += config.length_bytes + size
+    return total
+
+
 def mp4_avc_annexb(data: list[int], track_index: int = 0) -> list[int]:
     """Return the selected MP4/MOV AVC track as a start-code-prefixed stream.
 
@@ -99,21 +127,25 @@ def mp4_avc_annexb(data: list[int], track_index: int = 0) -> list[int]:
     index: Mp4PacketIndex = mp4_track_packets(data, track_index)
     configs: list[_AvcConfig] = _avc_configurations(data, index, 0)
     output: list[int] = []
+    output.resize(_annexb_size(data, index, configs))
     active: int = 0
+    written: int = 0
     for i in range(len(index.packets)):
         packet: Mp4Packet = index.packets[i]
         if packet.size != 0:
             config: _AvcConfig = configs[packet.description - 1]
             if packet.description != active:
-                output.extend(config.parameter_sets)
+                count: int = len(config.parameter_sets)
+                output.copy_from(config.parameter_sets, 0, written, count)
+                written += count
                 active = packet.description
             at: int = packet.offset
             end: int = at + packet.size
             while at < end:
-                if end - at < config.length_bytes:
-                    raise ValueError("truncated AVC NAL length")
-                size: int = _nal_size(data, at, config.length_bytes, end - at - config.length_bytes)
+                size: int = _read_nal_length(data, at, end, config.length_bytes)
                 at += config.length_bytes
-                _append_nal(data, at, size, output)
+                output[written + 3] = 1
+                output.copy_from(data, at, written + 4, size)
+                written += 4 + size
                 at += size
     return output
