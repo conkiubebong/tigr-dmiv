@@ -26,7 +26,7 @@ def track(
     return box(b"trak", box(b"mdia", mdhd + hdlr + minf))
 
 
-def check(executable):
+def check(executable, streaming=False):
     def faststart(source, target):
         return subprocess.run(
             [executable, "faststart", source, target],
@@ -99,7 +99,31 @@ def check(executable):
             assert not rejected.exists()
             assert source.read_bytes() == malformed
 
+        if streaming:
+            # Exercise several full I/O blocks and a final short block.
+            payload = bytes(range(256)) * 12001
+            large_media = box(b"mdat", payload)
+            large_movie = box(b"moov", track(first_offset))
+            large_source = prefix + large_media + large_movie
+            large_expected = prefix + box(b"moov", track(first_offset + len(large_movie))) + large_media
+            source.write_bytes(large_source)
+            shared = root / "published.mp4"
+            command = [executable, "faststart", source, shared]
+            first = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            second = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            first_output, first_error = first.communicate(timeout=30)
+            second_output, second_error = second.communicate(timeout=30)
+            assert sorted([first.returncode, second.returncode]) == [0, 1]
+            assert "exists" in (first_error + second_error).decode()
+            assert not first_output and not second_output
+            assert shared.read_bytes() == large_expected
+            assert source.read_bytes() == large_source
+            result = faststart(source, source)
+            assert result.returncode == 1 and "exists" in result.stderr, result
+            assert source.read_bytes() == large_source
+            assert not list(root.glob("*.dmiv-tmp-*"))
+
 
 if __name__ == "__main__":
-    check(Path(sys.argv[1]).resolve())
+    check(Path(sys.argv[1]).resolve(), streaming="--streaming" in sys.argv[2:])
     print("MP4 fast-start smoke passed")

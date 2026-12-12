@@ -16,35 +16,43 @@ class _Layout:
         self.shift = 0
 
 
-def _read_layout(data: list[int]) -> _Layout:
-    layout: _Layout = _Layout()
-    at: int = 0
-    has_ftyp: bool = False
-    box: _Box = _Box(0, 0, 0, 0)
-    while at < len(data):
-        _read_box(data, at, len(data), box)
-        if box.kind == 0x66747970: # ftyp
-            if has_ftyp or at != 0 or box.end - box.body < 8 or (box.end - box.body) % 4 != 0:
-                raise ValueError("invalid ISO BMFF file type box")
-            has_ftyp = True
-        elif box.kind == 0x6d6f6f76: # moov
-            if layout.movie.kind != 0:
-                raise ValueError("duplicate ISO BMFF movie box")
-            layout.movie.set_from(box)
-        elif box.kind == 0x6d646174: # mdat
-            if layout.insertion < 0:
-                layout.insertion = box.start
-            layout.media_starts.append(box.body)
-            layout.media_ends.append(box.end)
-        elif box.kind != 0x66726565 and box.kind != 0x736b6970 and box.kind != 0x77696465: # free, skip, wide
-            raise ValueError("unsupported top-level box for MP4 fast-start")
-        at = box.end
-    if not has_ftyp or layout.movie.kind == 0 or layout.insertion < 0:
+def _add_box(layout: _Layout, box: _Box) -> None:
+    if box.kind == 0x66747970: # ftyp
+        if box.start != 0 or box.end - box.body < 8 or (box.end - box.body) % 4 != 0:
+            raise ValueError("invalid ISO BMFF file type box")
+    elif box.start == 0:
+        raise ValueError("MP4 fast-start requires a leading ftyp box")
+    elif box.kind == 0x6d6f6f76: # moov
+        if layout.movie.kind != 0:
+            raise ValueError("duplicate ISO BMFF movie box")
+        layout.movie.set_from(box)
+    elif box.kind == 0x6d646174: # mdat
+        if layout.insertion < 0:
+            layout.insertion = box.start
+        layout.media_starts.append(box.body)
+        layout.media_ends.append(box.end)
+    elif box.kind != 0x66726565 and box.kind != 0x736b6970 and box.kind != 0x77696465: # free, skip, wide
+        raise ValueError("unsupported top-level box for MP4 fast-start")
+
+
+def _finish_layout(layout: _Layout, implicit_movie: bool) -> None:
+    if layout.movie.kind == 0 or layout.insertion < 0:
         raise ValueError("MP4 fast-start requires ftyp, moov and mdat")
     if layout.movie.start > layout.insertion:
         layout.shift = layout.movie.end - layout.movie.start
-        if _u32(data, layout.movie.start) == 0 and layout.shift > 4294967295:
+        if implicit_movie and layout.shift > 4294967295:
             raise ValueError("implicit movie box is too large to relocate")
+
+
+def _read_layout(data: list[int]) -> _Layout:
+    layout: _Layout = _Layout()
+    at: int = 0
+    box: _Box = _Box(0, 0, 0, 0)
+    while at < len(data):
+        _read_box(data, at, len(data), box)
+        _add_box(layout, box)
+        at = box.end
+    _finish_layout(layout, layout.movie.kind != 0 and _u32(data, layout.movie.start) == 0)
     return layout
 
 
@@ -205,6 +213,26 @@ def _validate_user_data(out: list[int], udta: _Box) -> None:
     _require_children(out, entries, [0x68646c72, 0x696c7374, 0x6b657973, 0x66726565]) # hdlr ilst keys free
 
 
+def _patch_movie(out: list[int], movie_at: int, layout: _Layout) -> None:
+    if layout.shift > 0 and _u32(out, movie_at) == 0:
+        _write_u32(out, movie_at, layout.shift)
+    movie: _Box = _box(out, movie_at, len(out))
+    _require_children(out, movie, [0x6d766864, 0x7472616b, 0x75647461, 0x66726565]) # mvhd trak udta free
+    at: int = movie.body
+    tracks: int = 0
+    box: _Box = _Box(0, 0, 0, 0)
+    while at < movie.end:
+        _read_box(out, at, movie.end, box)
+        if box.kind == 0x7472616b: # trak
+            _patch_track(out, box, layout)
+            tracks += 1
+        elif box.kind == 0x75647461: # udta
+            _validate_user_data(out, box)
+        at = box.end
+    if tracks == 0:
+        raise ValueError("MP4 movie has no tracks")
+
+
 def mp4_faststart(data: list[int]) -> list[int]:
     """Return a copy of a self-contained MP4 with moov before the first mdat.
 
@@ -224,21 +252,5 @@ def mp4_faststart(data: list[int]) -> list[int]:
         out.copy_from(data, layout.movie.start, movie_at, layout.shift)
         out.copy_from(data, movie_at, movie_at + layout.shift, layout.movie.start - movie_at)
         out.copy_from(data, layout.movie.end, layout.movie.end, len(data) - layout.movie.end)
-        if _u32(out, movie_at) == 0:
-            _write_u32(out, movie_at, layout.shift)
-    movie: _Box = _box(out, movie_at, len(out))
-    _require_children(out, movie, [0x6d766864, 0x7472616b, 0x75647461, 0x66726565]) # mvhd trak udta free
-    at: int = movie.body
-    tracks: int = 0
-    box: _Box = _Box(0, 0, 0, 0)
-    while at < movie.end:
-        _read_box(out, at, movie.end, box)
-        if box.kind == 0x7472616b: # trak
-            _patch_track(out, box, layout)
-            tracks += 1
-        elif box.kind == 0x75647461: # udta
-            _validate_user_data(out, box)
-        at = box.end
-    if tracks == 0:
-        raise ValueError("MP4 movie has no tracks")
+    _patch_movie(out, movie_at, layout)
     return out

@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from ._bmff import _Box, _read_box_header
+from ._faststart import _Layout, _add_box, _finish_layout, _patch_movie
+
+_COPY_BYTES: int = 1048576
+
+class _Plan:
+    layout: _Layout
+    movie: list[int]
+    size: int
+
+    def __init__(self, layout: _Layout, movie: list[int], size: int) -> None:
+        self.layout = layout
+        self.movie = movie
+        self.size = size
+
+
+def _read_octets(source: int, at: int, count: int, buffer: int, octets: list[int], read_at: Callable[[int, int, int, int], None]) -> None:
+    read_at(source, buffer, at, count)
+    for i in range(count):
+        octets[i] = mem.read_u8(buffer + i)
+
+
+def _read_plan(source: int, size: int, buffer: int, read_at: Callable[[int, int, int, int], None]) -> _Plan:
+    layout: _Layout = _Layout()
+    header: list[int] = []
+    header.resize(16)
+    box: _Box = _Box(0, 0, 0, 0)
+    at: int = 0
+    implicit_movie: bool = False
+    while at < size:
+        count: int = size - at
+        if count > 16:
+            count = 16
+        _read_octets(source, at, count, buffer, header, read_at)
+        _read_box_header(header, 0, at, size, box)
+        _add_box(layout, box)
+        if box.kind == 0x6d6f6f76:
+            implicit_movie = header[0] == 0 and header[1] == 0 and header[2] == 0 and header[3] == 0
+        at = box.end
+    _finish_layout(layout, implicit_movie)
+
+    movie: list[int] = []
+    movie_size: int = layout.movie.end - layout.movie.start
+    movie.resize(movie_size)
+    at = 0
+    while at < movie_size:
+        count2: int = movie_size - at
+        if count2 > _COPY_BYTES:
+            count2 = _COPY_BYTES
+        read_at(source, buffer, layout.movie.start + at, count2)
+        for i in range(count2):
+            movie[at + i] = mem.read_u8(buffer + i)
+        at += count2
+    _patch_movie(movie, 0, layout)
+    return _Plan(layout, movie, size)
+
+
+def _copy_range(source: int, target: int, buffer: int, at: int, end: int, read_at: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
+    while at < end:
+        count: int = end - at
+        if count > _COPY_BYTES:
+            count = _COPY_BYTES
+        read_at(source, buffer, at, count)
+        write(target, buffer, count)
+        at += count
+
+
+def _write_movie(target: int, buffer: int, movie: list[int], write: Callable[[int, int, int], None]) -> None:
+    at: int = 0
+    while at < len(movie):
+        count: int = len(movie) - at
+        if count > _COPY_BYTES:
+            count = _COPY_BYTES
+        for i in range(count):
+            mem.write_u8(buffer + i, movie[at + i])
+        write(target, buffer, count)
+        at += count
+
+
+def _write_plan(source: int, target: int, buffer: int, plan: _Plan, read_at: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
+    if plan.layout.shift == 0:
+        _copy_range(source, target, buffer, 0, plan.size, read_at, write)
+        return
+    _copy_range(source, target, buffer, 0, plan.layout.insertion, read_at, write)
+    _write_movie(target, buffer, plan.movie, write)
+    _copy_range(source, target, buffer, plan.layout.insertion, plan.layout.movie.start, read_at, write)
+    _copy_range(source, target, buffer, plan.layout.movie.end, plan.size, read_at, write)

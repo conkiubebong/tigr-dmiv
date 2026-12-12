@@ -1,0 +1,133 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from dmiv._stream import _COPY_BYTES, _Plan, _read_plan, _write_plan
+
+@extern("C", dll="libc.so.6", name="open")
+def _open(path: int, flags: i32, mode: u32) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6", name="lseek")
+def _seek(fd: i32, offset: int, origin: i32) -> int:
+    pass
+
+@extern("C", dll="libc.so.6", name="pread")
+def _pread(fd: i32, buffer: int, count: int, offset: int) -> int:
+    pass
+
+@extern("C", dll="libc.so.6", name="write")
+def _write(fd: i32, buffer: int, count: int) -> int:
+    pass
+
+@extern("C", dll="libc.so.6", name="close")
+def _close(fd: i32) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6", name="link")
+def _link(existing: int, target: int) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6", name="unlink")
+def _unlink(path: int) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6", name="getpid")
+def _pid() -> i32:
+    pass
+
+@extern("C", dll="libc.so.6", name="__errno_location")
+def _errno_address() -> int:
+    pass
+
+_O_RDONLY_NONBLOCK: int = 2048
+_O_WRITE_CREATE_EXCLUSIVE: int = 193
+_EINTR: int = 4
+_EEXIST: int = 17
+
+def _errno() -> int:
+    return mem.read_i32(_errno_address())
+
+
+def _read_exact(source: int, buffer: int, offset: int, count: int) -> None:
+    done: int = 0
+    while done < count:
+        got: int = _pread(i32(source), buffer + done, count - done, offset + done)
+        if got < 0 and _errno() == _EINTR:
+            continue
+        if got <= 0:
+            raise ValueError("short read or error reading MP4 source")
+        done += got
+
+
+def _write_exact(target: int, buffer: int, count: int) -> None:
+    done: int = 0
+    while done < count:
+        got: int = _write(i32(target), buffer + done, count - done)
+        if got < 0 and _errno() == _EINTR:
+            continue
+        if got <= 0:
+            raise ValueError("error writing MP4 output")
+        done += got
+
+
+def _c_string(path: str) -> int:
+    bytes: list[u8] = path.encode_utf8z()
+    result: int = mem.alloc(len(bytes))
+    for i in range(len(bytes)):
+        mem.write_u8(result + i, int(bytes[i]))
+    return result
+
+
+def _save_temp(source: int, target: int, temporary: int, buffer: int, plan: _Plan) -> None:
+    fd: int = int(_open(temporary, i32(_O_WRITE_CREATE_EXCLUSIVE), u32(438)))
+    if fd < 0:
+        raise ValueError("could not exclusively open temporary MP4 output")
+    try:
+        try:
+            _write_plan(source, fd, buffer, plan, _read_exact, _write_exact)
+            if _seek(i32(source), 0, i32(2)) != plan.size:
+                raise ValueError("MP4 source size changed during copy")
+        finally:
+            closed: int = int(_close(i32(fd)))
+        if closed != 0:
+            raise ValueError("could not close MP4 output")
+        # Publish the complete file without replacing an existing path.
+        if _link(temporary, target) != i32(0):
+            if _errno() == _EEXIST:
+                raise ValueError("output path already exists")
+            raise ValueError("could not publish MP4 output")
+    finally:
+        _unlink(temporary)
+
+
+def _save_plan(source: int, target: str, buffer: int, plan: _Plan) -> None:
+    target_path: int = _c_string(target)
+    try:
+        temporary: int = _c_string(target + ".dmiv-tmp-" + str(int(_pid())))
+        try:
+            _save_temp(source, target_path, temporary, buffer, plan)
+        finally:
+            mem.free(temporary)
+    finally:
+        mem.free(target_path)
+
+
+def faststart_file(path: str, target: str) -> None:
+    source_path: int = _c_string(path)
+    try:
+        source: int = int(_open(source_path, i32(_O_RDONLY_NONBLOCK), u32(0)))
+    finally:
+        mem.free(source_path)
+    if source < 0:
+        raise ValueError("could not open MP4 source")
+    try:
+        size: int = _seek(i32(source), 0, i32(2))
+        if size < 0:
+            raise ValueError("MP4 source is not seekable")
+        buffer: int = mem.alloc(_COPY_BYTES)
+        try:
+            plan: _Plan = _read_plan(source, size, buffer, _read_exact)
+            _save_plan(source, target, buffer, plan)
+        finally:
+            mem.free(buffer)
+    finally:
+        _close(i32(source))

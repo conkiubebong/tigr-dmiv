@@ -9,15 +9,15 @@ Use DaoMai 0.2.5 or newer. From the checkout, run:
 ```sh
 daomai run --path . cli/main.tg -- probe sample.mp4
 mkdir -p out
-daomai build --release --path . cli/main.tg -o out/dmiv
+daomai build --release --strict --path . cli/linux.tg -o out/dmiv
 ./out/dmiv faststart sample.mp4 web.mp4
 daomai run --path . tests/probe.tg
 python3 tests/cli_smoke.py out/dmiv
-python3 tests/faststart_smoke.py out/dmiv
+python3 tests/faststart_smoke.py out/dmiv --streaming
 python3 tests/faststart_ffmpeg.py out/dmiv /path/to/ffmpeg
 ```
 
-On Windows, create `out/` and use `out/dmiv.exe` for the build output and smoke-test argument. The CLI writes JSON to stdout and errors to stderr. It returns 0 for success, 1 for rejected media or a missing path, and 2 for an invalid command. A lower-level read failure may exit with the DaoMai runtime status.
+For Windows x64, create `out/` and build `cli/windows.tg` with `-o out/dmiv.exe`. Run the smoke tests with that executable. The CLI writes JSON to stdout and errors to stderr. It returns 0 for success, 1 for rejected media or a missing path, and 2 for an invalid command. A lower-level read failure may exit with the DaoMai runtime status.
 
 ## Public API
 
@@ -36,7 +36,7 @@ The parser follows the public [RIFF description](https://learn.microsoft.com/en-
 
 `mp4_faststart(data)` returns a new octet list and leaves its input unchanged. It moves `moov` before the first `mdat`, repairs 32-bit and 64-bit chunk offsets to local media, and keeps sample data unchanged. A supported file already in that order is copied byte-for-byte. The CLI command requires a new output path.
 
-The implementation handles unfragmented MP4 with local URL data references and supported sample-table boxes. Fragmented, encrypted, external-reference and unsupported metadata layouts raise `ValueError`. Relocation that requires promoting a 32-bit offset table to 64 bits also raises `ValueError`. The CLI reads and rewrites a whole file in memory. Output uses the DaoMai file writer, so an I/O failure during publication can leave a partial output.
+The implementation handles unfragmented MP4 with local URL data references and supported sample-table boxes. Fragmented, encrypted, external-reference and unsupported metadata layouts raise `ValueError`. Relocation that requires promoting a 32-bit offset table to 64 bits also raises `ValueError`. The Windows x64 and Linux x64 CLI entry points read the movie metadata and copy media through one 1 MiB I/O buffer. They write a temporary sibling and publish the result without replacing an existing target. Linux publication requires a destination filesystem that supports hard links. The source must stay stable during processing. The portable `cli/main.tg` uses whole-file I/O and the DaoMai file writer, which can leave a partial output after a write error.
 
 ## License
 

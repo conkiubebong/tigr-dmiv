@@ -21,19 +21,19 @@ class _Box:
         self.body = box.body
         self.end = box.end
 
-def _read_box(data: list[int], at: int, end: int, box: _Box) -> None:
-    if end - at < 8:
+def _read_box_header(data: list[int], index: int, at: int, end: int, box: _Box) -> None:
+    if end - at < 8 or len(data) - index < 8:
         raise ValueError("truncated ISO BMFF box header")
-    size: int = _u32(data, at)
-    kind: int = _u32(data, at + 4)
+    size: int = _u32(data, index)
+    kind: int = _u32(data, index + 4)
     header: int = 8
     if size == 1:
-        if end - at < 16:
+        if end - at < 16 or len(data) - index < 16:
             raise ValueError("truncated extended ISO BMFF box header")
-        high: int = _u32(data, at + 8)
+        high: int = _u32(data, index + 8)
         if high > 2147483647:
             raise ValueError("ISO BMFF box too large")
-        size = (high << 32) | _u32(data, at + 12)
+        size = (high << 32) | _u32(data, index + 12)
         header = 16
     elif size == 0:
         size = end - at
@@ -45,6 +45,10 @@ def _read_box(data: list[int], at: int, end: int, box: _Box) -> None:
     box.start = at
     box.body = at + header
     box.end = at + size
+
+
+def _read_box(data: list[int], at: int, end: int, box: _Box) -> None:
+    _read_box_header(data, at, at, end, box)
 
 
 def _box(data: list[int], at: int, end: int) -> _Box:

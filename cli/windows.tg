@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import sys
+from _native import native_main
+from platform.windows import faststart_file
+
+sys.exit(native_main(sys.argv, faststart_file))

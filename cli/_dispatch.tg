@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from dmiv import MediaInfo, MediaTrack, probe_file
+
+_HELP: int = 0
+_PROBE: int = 1
+_FASTSTART: int = 2
+_INVALID: int = 3
+
+def first_argument(args: list[str]) -> int:
+    # Source runs and native Windows builds include an executable slot.
+    # Some native POSIX builds start with the first application argument.
+    if len(args) > 0 and (args[0].endswith("dmiv") or args[0].endswith("dmiv.exe") or args[0].endswith(".tg")):
+        return 1
+    return 0
+
+
+def command(args: list[str], first: int) -> int:
+    if len(args) == first or (len(args) == first + 1 and (args[first] == "--help" or args[first] == "-h")):
+        print("Tigr DMIV - DaoMai Image & Video")
+        print("Usage: dmiv probe FILE")
+        print("       dmiv faststart INPUT OUTPUT")
+        print("Inspect a WAVE or ISO BMFF file and write JSON.")
+        print("Move an unfragmented MP4 movie box before its media data.")
+        return _HELP
+    if len(args) == first + 2 and args[first] == "probe":
+        return _PROBE
+    if len(args) == first + 3 and args[first] == "faststart":
+        return _FASTSTART
+    eprint("usage: dmiv probe FILE | dmiv faststart INPUT OUTPUT")
+    return _INVALID
+
+
+def probe(path: str) -> None:
+    info: MediaInfo = probe_file(path)
+    payload: str = '{"container":"' + info.container + '","size_bytes":' + str(info.size_bytes) + ',"tracks":['
+    i: int = 0
+    while i < len(info.tracks):
+        if i > 0:
+            payload += ","
+        track: MediaTrack = info.tracks[i]
+        duration: str = "null"
+        if track.duration_ticks >= 0:
+            duration = str(track.duration_ticks)
+        payload += '{"kind":"' + track.kind + '","timescale":' + str(track.timescale) + ',"duration_ticks":' + duration + "}"
+        i += 1
+    print(payload + "]}")
