@@ -3,8 +3,8 @@ import mem
 from dmiv._image import _RasterOutput
 from dmiv._mp4 import Mp4PacketIndex
 from dmiv._stream import _COPY_BYTES, _Plan, _read_packet_index, _read_plan, _write_avc_track, _write_plan
-from _dispatch import decode_file, decode_gif_file, decode_tiff_file, encode_file, encode_gif_files, print_gif_frame, print_tiff_page
-from ._pnm import write_octets, write_pnm
+from _dispatch import decode_file, decode_gif_file, decode_tiff_file, encode_file, encode_gif_files, encode_png_file, print_gif_frame, print_tiff_page
+from ._pnm import write_byte_list, write_octets, write_pnm
 
 @extern("C", dll="libc.so.6", name="open")
 def _open(path: int, flags: i32, mode: u32) -> i32:
@@ -253,3 +253,16 @@ def image_encode_file(path: str, quality: str, sampling: str, target: str) -> No
 def gif_encode_file(args: list[str], first: int) -> None:
     encoded: bytearray = encode_gif_files(args, first)
     _publish_octets(encoded, args[first + 3])
+
+def png_encode_file(args: list[str], first: int) -> None:
+    encoded: list[int] = encode_png_file(args, first)
+    buffer: int = mem.alloc(min(_COPY_BYTES, len(encoded)))
+    try:
+        output: _Output = _Output(args[first + 2])
+        try:
+            write_byte_list(output.fd, buffer, encoded, _write_exact)
+            output.publish()
+        finally:
+            output.discard()
+    finally:
+        mem.free(buffer)

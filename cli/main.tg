@@ -4,7 +4,7 @@ import sys
 from dmiv import Mp4PacketIndex, mp4_avc_annexb, mp4_faststart, mp4_track_packets
 from dmiv._image import _RasterOutput, _pnm_bytes
 from dmiv._probe import _read_local_file
-from _dispatch import _AVC_EXTRACT, _FASTSTART, _GIF_ENCODE, _GIF_FRAME, _HELP, _IMAGE_DECODE, _IMAGE_ENCODE, _INVALID, _PACKETS, _TIFF_PAGE, command, decode_file, decode_gif_file, decode_tiff_file, encode_file, encode_gif_files, first_argument, gif_frame_number, print_gif_frame, print_packets, print_tiff_page, probe, tiff_page_number, track_number
+from _dispatch import _AVC_EXTRACT, _FASTSTART, _GIF_ENCODE, _GIF_FRAME, _HELP, _IMAGE_DECODE, _IMAGE_ENCODE, _INVALID, _PACKETS, _PNG_ENCODE, _TIFF_PAGE, command, decode_file, decode_gif_file, decode_tiff_file, encode_file, encode_gif_files, encode_png_file, first_argument, gif_frame_number, print_gif_frame, print_packets, print_tiff_page, probe, tiff_page_number, track_number
 
 def faststart_file(path: str, target: str) -> None:
     if fs.exists(target):
@@ -67,6 +67,13 @@ def gif_encode_file(args: list[str], first: int) -> None:
     _publish_octets(encoded, args[first + 3])
 
 
+def png_encode_file(args: list[str], first: int) -> None:
+    encoded: list[int] = encode_png_file(args, first)
+    target: str = args[first + 2]
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    fs.write_bytes(target, encoded)
+
 def main(args: list[str]) -> int:
     # The portable entry point uses direct calls on the ARM backends.
     first: int = first_argument(args)
@@ -82,6 +89,8 @@ def main(args: list[str]) -> int:
             image_decode_file(args[first + 1], args[first + 2])
         elif action == _IMAGE_ENCODE:
             image_encode_file(args[first + 1], args[first + 2], args[first + 3], args[first + 4])
+        elif action == _PNG_ENCODE:
+            png_encode_file(args, first)
         elif action == _GIF_FRAME:
             gif_frame_file(args[first + 1], gif_frame_number(args[first + 2]), args[first + 3])
         elif action == _GIF_ENCODE:

@@ -135,6 +135,7 @@ jobs:
               python "$tests/jpeg_encode_smoke.py" "$executable" --exclusive
               python "$tests/gif_smoke.py" "$executable" --exclusive
               python "$tests/gif_encode_smoke.py" "$executable" --exclusive
+              python "$tests/png_encode_smoke.py" "$executable" --exclusive
               python "$tests/tiff_smoke.py" "$executable" --exclusive
               ;;
             *)
@@ -143,14 +144,16 @@ jobs:
               python "$tests/jpeg_encode_smoke.py" "$executable"
               python "$tests/gif_smoke.py" "$executable"
               python "$tests/gif_encode_smoke.py" "$executable"
+              python "$tests/png_encode_smoke.py" "$executable"
               python "$tests/tiff_smoke.py" "$executable"
               ;;
           esac
-      - name: Compare MP4 and AVC with FFmpeg
+      - name: Compare MP4, AVC and PNG with independent decoders
         if: matrix.target == 'linux-x64'
         shell: bash
         run: |
           set -euo pipefail
-          python -m pip install --no-deps imageio-ffmpeg==0.6.0
+          python -m pip install --no-deps imageio-ffmpeg==0.6.0 Pillow==13.0.0
           ffmpeg="$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')"
           python tests/mp4_packets_ffmpeg.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg"
+          python tests/png_encode_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --pillow

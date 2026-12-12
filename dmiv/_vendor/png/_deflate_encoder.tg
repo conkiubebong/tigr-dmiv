@@ -1,0 +1,831 @@
+"""RFC 1951 compression: zlib-style hash chains, lazy matching and dynamic Huffman blocks.
+
+The matcher follows the structure of zlib's deflate (levels 0-9 with the
+same good/lazy/nice/chain tuning) and the block coder chooses the smallest of
+a stored, a fixed-Huffman and a dynamic-Huffman encoding for every block.
+`Deflater` is a sans-IO streaming encoder: feed chunks, get chunks, flush
+with a sync or full marker, finish. `deflate_bytes` keeps the one-shot API.
+"""
+
+from ._deflate import DIST_BASE, DIST_EXTRA, LEN_BASE, LEN_EXTRA, REV8, CLC_ORDER, FIXED_LIT_LENS, FIXED_DIST_LENS, _zeroes
+
+_WSIZE: int = 32768
+_MAX_DIST: int = 32506
+_MIN_LOOKAHEAD: int = 262
+_MAX_MATCH: int = 258
+_HASH_MASK: int = 32767
+_SYM_LIMIT: int = 16383
+_MAX_STORED: int = 65535
+_TOO_FAR: int = 4096
+
+FLUSH_NONE: int = 0
+FLUSH_SYNC: int = 2
+FLUSH_FULL: int = 3
+FLUSH_FINISH: int = 4
+
+# level -> good_length, max_lazy, nice_length, max_chain (zlib's configuration table)
+_CFG_GOOD: list[int] = [0, 4, 4, 4, 4, 8, 8, 8, 32, 32]
+_CFG_LAZY: list[int] = [0, 4, 5, 6, 4, 16, 16, 32, 128, 258]
+_CFG_NICE: list[int] = [0, 8, 16, 32, 16, 32, 128, 128, 258, 258]
+_CFG_CHAIN: list[int] = [0, 4, 8, 32, 16, 32, 128, 256, 1024, 4096]
+
+
+def _build_len_code() -> list[int]:
+    table: list[int] = _zeroes(259)
+    code: int = 0
+    for length in range(3, 259):
+        while code < 28 and LEN_BASE[code + 1] <= length:
+            code += 1
+        table[length] = code
+    return table
+
+
+def _build_dist_code() -> list[int]:
+    table: list[int] = _zeroes(512)
+    for i in range(256):
+        code: int = 0
+        while code < 29 and DIST_BASE[code + 1] <= i + 1:
+            code += 1
+        table[i] = code
+    for i in range(256):
+        code2: int = 0
+        while code2 < 29 and DIST_BASE[code2 + 1] <= (i << 7) + 1:
+            code2 += 1
+        table[256 + i] = code2
+    return table
+
+
+_LEN_CODE: list[int] = _build_len_code()
+_DIST_CODE: list[int] = _build_dist_code()
+
+def _reverse(code: int, width: int) -> int:
+    return ((REV8[code & 255] << 8) | REV8[(code >> 8) & 255]) >> (16 - width)
+
+
+def _assign_codes(lens: list[int], n: int, codes: list[int]) -> None:
+    """Canonical codes (RFC 1951 3.2.2), stored bit-reversed for LSB-first output."""
+    count: list[int] = _zeroes(17)
+    for i in range(n):
+        count[lens[i]] += 1
+    count[0] = 0
+    nxt: list[int] = _zeroes(17)
+    code: int = 0
+    for bits in range(1, 16):
+        code = (code + count[bits - 1]) << 1
+        nxt[bits] = code
+    for i in range(n):
+        ln: int = lens[i]
+        if ln != 0:
+            codes[i] = _reverse(nxt[ln], ln)
+            nxt[ln] += 1
+        else:
+            codes[i] = 0
+
+
+def _gen_lengths(freq: list[int], n: int, maxbits: int, lens: list[int]) -> None:
+    """Length-limited Huffman code lengths for freq[0..n) into lens[0..n).
+
+    Always produces a code with at least two symbols so every decoder accepts it.
+    """
+    keys: list[int] = []
+    for i in range(n):
+        lens[i] = 0
+        if freq[i] > 0:
+            keys.append(freq[i] * 512 + i)
+    if len(keys) < 2:
+        if len(keys) == 0:
+            keys.append(512)
+            keys.append(512 + 1)
+        else:
+            dummy: int = 0
+            if (keys[0] & 511) == 0:
+                dummy = 1
+            keys.append(512 + dummy)
+    keys.sort()
+    m: int = len(keys)
+    w: list[int] = _zeroes((2 * m))
+    parent: list[int] = _zeroes((2 * m))
+    for i in range(m):
+        w[i] = keys[i] >> 9
+    li: int = 0
+    qi: int = m
+    nxt: int = m
+    for step in range(m - 1):
+        a: int = 0
+        if li < m and (qi >= nxt or w[li] <= w[qi]):
+            a = li
+            li += 1
+        else:
+            a = qi
+            qi += 1
+        b: int = 0
+        if li < m and (qi >= nxt or w[li] <= w[qi]):
+            b = li
+            li += 1
+        else:
+            b = qi
+            qi += 1
+        w[nxt] = w[a] + w[b]
+        parent[a] = nxt
+        parent[b] = nxt
+        nxt += 1
+    depth: list[int] = _zeroes((2 * m))
+    k: int = nxt - 2
+    while k >= 0:
+        depth[k] = depth[parent[k]] + 1
+        k -= 1
+    num: list[int] = _zeroes((maxbits + 1))
+    for i in range(m):
+        d: int = depth[i]
+        if d > maxbits:
+            d = maxbits
+        num[d] += 1
+    total: int = 0
+    for bits in range(1, maxbits + 1):
+        total += num[bits] << (maxbits - bits)
+    while total > (1 << maxbits):
+        num[maxbits] -= 1
+        j: int = maxbits - 1
+        while j > 0:
+            if num[j] != 0:
+                num[j] -= 1
+                num[j + 1] += 2
+                break
+            j -= 1
+        total -= 1
+    # smallest frequencies get the longest codes
+    idx: int = 0
+    bits2: int = maxbits
+    while bits2 >= 1:
+        c: int = num[bits2]
+        while c > 0:
+            lens[keys[idx] & 511] = bits2
+            idx += 1
+            c -= 1
+        bits2 -= 1
+
+
+def _longest(buf: list[int], prev: list[int], base: int, cur: int, cand0: int, prev_length: int,
+             chain: int, good: int, nice: int, lookahead: int, win_start: int) -> int:
+    """Longest match at absolute position cur over the chain starting at cand0.
+
+    Returns length * 65536 + distance; distance 0 means nothing better than
+    prev_length was found.
+    """
+    best: int = prev_length
+    maxlen: int = lookahead
+    if maxlen > 258:
+        maxlen = 258
+    if best >= maxlen:
+        return maxlen * 65536 if best > maxlen else best * 65536
+    if prev_length >= good:
+        chain = chain >> 2
+    if nice > lookahead:
+        nice = lookahead
+    limit: int = cur - 32506
+    if limit < win_start - 1:
+        limit = win_start - 1
+    c: int = cur - base
+    b0: int = buf[c]
+    b1: int = buf[c + 1]
+    bdist: int = 0
+    cand: int = cand0
+    while True:
+        ci: int = cand - base
+        if buf[ci + best] == buf[c + best] and buf[ci] == b0 and buf[ci + 1] == b1:
+            ln: int = 2
+            while ln < maxlen and buf[ci + ln] == buf[c + ln]:
+                ln += 1
+            if ln > best:
+                best = ln
+                bdist = cur - cand
+                if ln >= nice or ln >= maxlen:
+                    break
+        chain -= 1
+        if chain == 0:
+            break
+        cand = prev[cand & 32767] - 1
+        if cand <= limit:
+            break
+    return best * 65536 + bdist
+
+
+class Deflater:
+    level: int
+    good: int
+    lazy: int
+    nice: int
+    chain: int
+    buf: list[int]
+    base: int
+    head: list[int]
+    prev: list[int]
+    strstart: int
+    block_start: int
+    win_start: int
+    match_available: int
+    match_length: int
+    match_start: int
+    sl: list[int]
+    sd: list[int]
+    nsym: int
+    lfreq: list[int]
+    dfreq: list[int]
+    out: list[int]
+    bitbuf: int
+    bitcnt: int
+    finished_flag: int
+    total_in: int
+    stored_pending: int
+
+    def __init__(self):
+        self.level = 6
+        self.good = 8
+        self.lazy = 16
+        self.nice = 128
+        self.chain = 128
+        self.buf = []
+        self.base = 0
+        self.head = []
+        self.prev = []
+        self.strstart = 0
+        self.block_start = 0
+        self.win_start = 0
+        self.match_available = 0
+        self.match_length = 2
+        self.match_start = 0
+        self.sl = []
+        self.sd = []
+        self.nsym = 0
+        self.lfreq = []
+        self.dfreq = []
+        self.out = []
+        self.bitbuf = 0
+        self.bitcnt = 0
+        self.finished_flag = 0
+        self.total_in = 0
+        self.stored_pending = 0
+
+    def feed(self, data: list[int]) -> list[int]:
+        """Compress more input and return the compressed bytes that are ready.
+
+        Output is produced in whole blocks, so small inputs may return nothing
+        until flush() or finish().
+        """
+        return self._step(data, 0)
+
+    def flush(self, mode: int) -> list[int]:
+        """End the current block and byte-align the output.
+
+        FLUSH_SYNC (2) appends an empty stored block so a decoder can emit
+        everything fed so far. FLUSH_FULL (3) also forgets the history so the
+        stream can be decoded from this point. FLUSH_FINISH (4) ends the stream.
+        """
+        if mode != 2 and mode != 3 and mode != 4:
+            raise ValueError("tigr-deflate: invalid flush mode")
+        return self._step([], mode)
+
+    def finish(self) -> list[int]:
+        """Write the final block and return the remaining compressed bytes."""
+        return self._step([], 4)
+
+    def finished(self) -> bool:
+        """True after finish() has completed the stream."""
+        return self.finished_flag == 1
+
+    def set_dictionary(self, dictionary: list[int]) -> None:
+        """Prime the match window with up to 32768 bytes known to the decoder.
+
+        Must be called before the first feed. The dictionary is not output.
+        """
+        if self.total_in != 0 or self.strstart != 0:
+            raise ValueError("tigr-deflate: dictionary must be set before compression starts")
+        start: int = 0
+        if len(dictionary) > _WSIZE:
+            start = len(dictionary) - _WSIZE
+        for i in range(start, len(dictionary)):
+            self.buf.append(dictionary[i] & 255)
+        n: int = len(self.buf)
+        if self.level > 0:
+            for p in range(0, n - 2):
+                h: int = ((self.buf[p] << 10) ^ (self.buf[p + 1] << 5) ^ self.buf[p + 2]) & _HASH_MASK
+                self.prev[p & _HASH_MASK] = self.head[h]
+                self.head[h] = p + 1
+        self.strstart = n
+        self.block_start = n
+        self.match_available = 0
+        self.match_length = 2
+
+    def _step(self, data: list[int], flush: int) -> list[int]:
+        if self.finished_flag == 1:
+            if len(data) != 0 or flush != 0:
+                raise ValueError("tigr-deflate: stream already finished")
+            return []
+        for b in data:
+            if b < 0 or b > 255:
+                raise ValueError("DEFLATE input item is not a byte")
+        self.total_in += len(data)
+        self.buf.extend(data)
+        if self.level == 0:
+            _run_stored(self, flush)
+        elif self.level <= 3:
+            _run_fast(self, flush)
+        else:
+            _run_slow(self, flush)
+        if flush != 0:
+            _finish_flush(self, flush)
+        else:
+            _trim(self)
+        out: list[int] = self.out[:]
+        self.out = []
+        return out
+
+
+def deflater(level: int) -> Deflater:
+    """Create a streaming encoder. Levels 0 (stored) to 9; -1 selects level 6."""
+    if level == -1:
+        level = 6
+    if level < 0 or level > 9:
+        raise ValueError("tigr-deflate: compression level must be -1 or 0 to 9")
+    en: Deflater = Deflater()
+    en.level = level
+    en.good = _CFG_GOOD[level]
+    en.lazy = _CFG_LAZY[level]
+    en.nice = _CFG_NICE[level]
+    en.chain = _CFG_CHAIN[level]
+    if level > 0:
+        en.head.resize(32768)
+        en.prev.resize(32768)
+    en.sl.resize(16384)
+    en.sd.resize(16384)
+    en.lfreq.resize(286)
+    en.dfreq.resize(30)
+    en.lfreq[256] = 1
+    return en
+
+
+def _put(en: Deflater, value: int, nbits: int) -> None:
+    bitbuf: int = en.bitbuf | (value << en.bitcnt)
+    bitcnt: int = en.bitcnt + nbits
+    while bitcnt >= 8:
+        en.out.append(bitbuf & 255)
+        bitbuf >>= 8
+        bitcnt -= 8
+    en.bitbuf = bitbuf
+    en.bitcnt = bitcnt
+
+
+def _align(en: Deflater) -> None:
+    if en.bitcnt > 0:
+        en.out.append(en.bitbuf & 255)
+        en.bitbuf = 0
+        en.bitcnt = 0
+
+
+def _trim(en: Deflater) -> None:
+    keep_from: int = en.strstart - _WSIZE
+    if keep_from > en.block_start:
+        keep_from = en.block_start
+    cut: int = keep_from - en.base
+    if cut > 65536:
+        en.buf = en.buf[cut:]
+        en.base += cut
+
+
+def _stored_range(en: Deflater, a: int, b: int, last: int) -> None:
+    """Write buf[a:b] (absolute positions) as stored blocks; last marks the final block."""
+    pos: int = a
+    first: int = 1
+    while pos < b or first == 1:
+        n: int = b - pos
+        if n > _MAX_STORED:
+            n = _MAX_STORED
+        final: int = 0
+        if pos + n >= b and last == 1:
+            final = 1
+        _put(en, final, 1)
+        _put(en, 0, 2)
+        _align(en)
+        en.out.append(n & 255)
+        en.out.append(n >> 8)
+        en.out.append((n ^ 65535) & 255)
+        en.out.append((n ^ 65535) >> 8)
+        if n > 0:
+            output_start: int = len(en.out)
+            en.out.resize(output_start + n)
+            en.out.copy_from(en.buf, pos - en.base, output_start, n)
+        pos += n
+        first = 0
+
+
+def _run_stored(en: Deflater, flush: int) -> None:
+    end: int = en.base + len(en.buf)
+    while end - en.strstart >= _MAX_STORED + 1:
+        _stored_range(en, en.strstart, en.strstart + _MAX_STORED, 0)
+        en.strstart += _MAX_STORED
+    en.block_start = en.strstart
+
+
+def _reset_block(en: Deflater) -> None:
+    for i in range(286):
+        en.lfreq[i] = 0
+    for i in range(30):
+        en.dfreq[i] = 0
+    en.lfreq[256] = 1
+    en.nsym = 0
+
+
+def _tally_lit(en: Deflater, c: int) -> None:
+    en.sl[en.nsym] = c
+    en.sd[en.nsym] = 0
+    en.nsym += 1
+    en.lfreq[c] += 1
+
+
+def _tally_match(en: Deflater, length: int, dist: int) -> None:
+    en.sl[en.nsym] = length
+    en.sd[en.nsym] = dist
+    en.nsym += 1
+    en.lfreq[257 + _LEN_CODE[length]] += 1
+    d: int = dist - 1
+    if d < 256:
+        en.dfreq[_DIST_CODE[d]] += 1
+    else:
+        en.dfreq[_DIST_CODE[256 + (d >> 7)]] += 1
+
+
+def _write_symbols(en: Deflater, lcodes: list[int], llens: list[int], dcodes: list[int], dlens: list[int]) -> None:
+    bitbuf: int = en.bitbuf
+    bitcnt: int = en.bitcnt
+    n: int = en.nsym
+    i: int = 0
+    while i < n:
+        d: int = en.sd[i]
+        if d == 0:
+            c: int = en.sl[i]
+            bitbuf |= lcodes[c] << bitcnt
+            bitcnt += llens[c]
+        else:
+            length: int = en.sl[i]
+            lc: int = _LEN_CODE[length]
+            sym: int = 257 + lc
+            bitbuf |= lcodes[sym] << bitcnt
+            bitcnt += llens[sym]
+            xb: int = LEN_EXTRA[lc]
+            if xb > 0:
+                bitbuf |= (length - LEN_BASE[lc]) << bitcnt
+                bitcnt += xb
+            while bitcnt >= 8:
+                en.out.append(bitbuf & 255)
+                bitbuf >>= 8
+                bitcnt -= 8
+            d0: int = d - 1
+            dc: int = 0
+            if d0 < 256:
+                dc = _DIST_CODE[d0]
+            else:
+                dc = _DIST_CODE[256 + (d0 >> 7)]
+            bitbuf |= dcodes[dc] << bitcnt
+            bitcnt += dlens[dc]
+            xb = DIST_EXTRA[dc]
+            if xb > 0:
+                bitbuf |= (d - DIST_BASE[dc]) << bitcnt
+                bitcnt += xb
+        while bitcnt >= 8:
+            en.out.append(bitbuf & 255)
+            bitbuf >>= 8
+            bitcnt -= 8
+        i += 1
+    c2: int = 256
+    bitbuf |= lcodes[c2] << bitcnt
+    bitcnt += llens[c2]
+    while bitcnt >= 8:
+        en.out.append(bitbuf & 255)
+        bitbuf >>= 8
+        bitcnt -= 8
+    en.bitbuf = bitbuf
+    en.bitcnt = bitcnt
+
+
+def _flush_block(en: Deflater, last: int) -> None:
+    """Encode the pending symbols as the cheapest block and start a new one."""
+    stored_len: int = en.strstart - en.block_start
+    llens: list[int] = _zeroes(288)
+    dlens: list[int] = _zeroes(30)
+    _gen_lengths(en.lfreq, 286, 15, llens)
+    _gen_lengths(en.dfreq, 30, 15, dlens)
+    # trailing zero lengths are not transmitted
+    hlit: int = 286
+    while hlit > 257 and llens[hlit - 1] == 0:
+        hlit -= 1
+    hdist: int = 30
+    while hdist > 1 and dlens[hdist - 1] == 0:
+        hdist -= 1
+    # run-length encode the code lengths
+    total: int = hlit + hdist
+    seq: list[int] = _zeroes(total)
+    for i in range(hlit):
+        seq[i] = llens[i]
+    for i in range(hdist):
+        seq[hlit + i] = dlens[i]
+    cl_sym: list[int] = []
+    cl_ext: list[int] = []
+    clfreq: list[int] = _zeroes(19)
+    i2: int = 0
+    while i2 < total:
+        cur: int = seq[i2]
+        run: int = 1
+        while i2 + run < total and seq[i2 + run] == cur:
+            run += 1
+        i2 += run
+        if cur == 0:
+            while run >= 11:
+                r: int = run
+                if r > 138:
+                    r = 138
+                cl_sym.append(18)
+                cl_ext.append(r - 11)
+                clfreq[18] += 1
+                run -= r
+            if run >= 3:
+                cl_sym.append(17)
+                cl_ext.append(run - 3)
+                clfreq[17] += 1
+                run = 0
+            while run > 0:
+                cl_sym.append(0)
+                cl_ext.append(0)
+                clfreq[0] += 1
+                run -= 1
+        else:
+            cl_sym.append(cur)
+            cl_ext.append(0)
+            clfreq[cur] += 1
+            run -= 1
+            while run >= 3:
+                r2: int = run
+                if r2 > 6:
+                    r2 = 6
+                cl_sym.append(16)
+                cl_ext.append(r2 - 3)
+                clfreq[16] += 1
+                run -= r2
+            while run > 0:
+                cl_sym.append(cur)
+                cl_ext.append(0)
+                clfreq[cur] += 1
+                run -= 1
+    cllens: list[int] = _zeroes(19)
+    _gen_lengths(clfreq, 19, 7, cllens)
+    hclen: int = 19
+    while hclen > 4 and cllens[CLC_ORDER[hclen - 1]] == 0:
+        hclen -= 1
+    # sizes in bits
+    extra_bits: int = 0
+    for i in range(29):
+        extra_bits += en.lfreq[257 + i] * LEN_EXTRA[i]
+    for i in range(30):
+        extra_bits += en.dfreq[i] * DIST_EXTRA[i]
+    dyn: int = 3 + 14 + 3 * hclen + extra_bits
+    for i in range(19):
+        dyn += clfreq[i] * cllens[i]
+    dyn += clfreq[16] * 2 + clfreq[17] * 3 + clfreq[18] * 7
+    for i in range(286):
+        dyn += en.lfreq[i] * llens[i]
+    for i in range(30):
+        dyn += en.dfreq[i] * dlens[i]
+    fixed: int = 3 + extra_bits
+    for i in range(286):
+        fixed += en.lfreq[i] * FIXED_LIT_LENS[i]
+    for i in range(30):
+        fixed += en.dfreq[i] * 5
+    best: int = dyn
+    if fixed < best:
+        best = fixed
+    stored_bits: int = ((en.bitcnt + 3 + 7) >> 3 << 3) - en.bitcnt + 32 + 8 * stored_len
+    if stored_len <= _MAX_STORED and stored_bits <= best:
+        # byte-aligned stored form is no larger than the cheapest Huffman form
+        _stored_range(en, en.block_start, en.strstart, last)
+    elif fixed <= dyn:
+        _put(en, last, 1)
+        _put(en, 1, 2)
+        fl: list[int] = _zeroes(288)
+        _assign_codes(FIXED_LIT_LENS, 288, fl)
+        fd: list[int] = _zeroes(30)
+        _assign_codes(FIXED_DIST_LENS, 30, fd)
+        _write_symbols(en, fl, FIXED_LIT_LENS, fd, FIXED_DIST_LENS)
+    else:
+        lcodes: list[int] = _zeroes(288)
+        dcodes: list[int] = _zeroes(30)
+        clcodes: list[int] = _zeroes(19)
+        _assign_codes(llens, 286, lcodes)
+        _assign_codes(dlens, 30, dcodes)
+        _assign_codes(cllens, 19, clcodes)
+        _put(en, last, 1)
+        _put(en, 2, 2)
+        _put(en, hlit - 257, 5)
+        _put(en, hdist - 1, 5)
+        _put(en, hclen - 4, 4)
+        for i in range(hclen):
+            _put(en, cllens[CLC_ORDER[i]], 3)
+        for i in range(len(cl_sym)):
+            s: int = cl_sym[i]
+            _put(en, clcodes[s], cllens[s])
+            if s == 16:
+                _put(en, cl_ext[i], 2)
+            elif s == 17:
+                _put(en, cl_ext[i], 3)
+            elif s == 18:
+                _put(en, cl_ext[i], 7)
+        _write_symbols(en, lcodes, llens, dcodes, dlens)
+    _reset_block(en)
+    en.block_start = en.strstart
+
+
+def _run_slow(en: Deflater, flush: int) -> None:
+    """Lazy matching (levels 4-9)."""
+    base: int = en.base
+    end: int = base + len(en.buf)
+    strstart: int = en.strstart
+    match_available: int = en.match_available
+    match_length: int = en.match_length
+    match_start: int = en.match_start
+    good: int = en.good
+    lazy: int = en.lazy
+    nice: int = en.nice
+    chain: int = en.chain
+    win_start: int = en.win_start
+    while True:
+        lookahead: int = end - strstart
+        if lookahead == 0 or (lookahead < 262 and flush == 0):
+            break
+        hash_head: int = 0
+        if lookahead >= 3:
+            p: int = strstart - base
+            h: int = ((en.buf[p] << 10) ^ (en.buf[p + 1] << 5) ^ en.buf[p + 2]) & 32767
+            hash_head = en.head[h]
+            en.prev[strstart & 32767] = hash_head
+            en.head[h] = strstart + 1
+        prev_length: int = match_length
+        prev_match: int = match_start
+        match_length = 2
+        if hash_head != 0 and prev_length < lazy and strstart - (hash_head - 1) <= 32506 and hash_head - 1 >= win_start:
+            r: int = _longest(en.buf, en.prev, base, strstart, hash_head - 1, prev_length, chain, good, nice, lookahead, win_start)
+            match_length = r >> 16
+            if (r & 65535) != 0:
+                match_start = strstart - (r & 65535)
+            if match_length == 3 and strstart - match_start > 4096:
+                match_length = 2
+        if prev_length >= 3 and match_length <= prev_length:
+            max_insert: int = end - 3
+            en.sl[en.nsym] = prev_length
+            en.sd[en.nsym] = strstart - 1 - prev_match
+            en.nsym += 1
+            en.lfreq[257 + _LEN_CODE[prev_length]] += 1
+            d0: int = strstart - 2 - prev_match
+            if d0 < 256:
+                en.dfreq[_DIST_CODE[d0]] += 1
+            else:
+                en.dfreq[_DIST_CODE[256 + (d0 >> 7)]] += 1
+            k: int = prev_length - 2
+            while k > 0:
+                strstart += 1
+                if strstart <= max_insert:
+                    q: int = strstart - base
+                    h2: int = ((en.buf[q] << 10) ^ (en.buf[q + 1] << 5) ^ en.buf[q + 2]) & 32767
+                    en.prev[strstart & 32767] = en.head[h2]
+                    en.head[h2] = strstart + 1
+                k -= 1
+            match_available = 0
+            match_length = 2
+            strstart += 1
+            if en.nsym >= 16383:
+                en.strstart = strstart
+                _flush_block(en, 0)
+        elif match_available == 1:
+            c: int = en.buf[strstart - 1 - base]
+            en.sl[en.nsym] = c
+            en.sd[en.nsym] = 0
+            en.nsym += 1
+            en.lfreq[c] += 1
+            if en.nsym >= 16383:
+                en.strstart = strstart
+                _flush_block(en, 0)
+            strstart += 1
+        else:
+            match_available = 1
+            strstart += 1
+    en.strstart = strstart
+    en.match_length = match_length
+    en.match_start = match_start
+    en.match_available = match_available
+    if flush != 0 and match_available == 1:
+        # the byte before strstart is still waiting for a lazy decision
+        c2: int = en.buf[strstart - 1 - base]
+        _tally_lit(en, c2)
+        en.match_available = 0
+        en.match_length = 2
+
+
+def _run_fast(en: Deflater, flush: int) -> None:
+    """Greedy matching (levels 1-3)."""
+    base: int = en.base
+    end: int = base + len(en.buf)
+    strstart: int = en.strstart
+    good: int = en.good
+    max_insert_len: int = en.lazy
+    nice: int = en.nice
+    chain: int = en.chain
+    win_start: int = en.win_start
+    while True:
+        lookahead: int = end - strstart
+        if lookahead == 0 or (lookahead < 262 and flush == 0):
+            break
+        hash_head: int = 0
+        if lookahead >= 3:
+            p: int = strstart - base
+            h: int = ((en.buf[p] << 10) ^ (en.buf[p + 1] << 5) ^ en.buf[p + 2]) & 32767
+            hash_head = en.head[h]
+            en.prev[strstart & 32767] = hash_head
+            en.head[h] = strstart + 1
+        match_length: int = 0
+        match_start: int = 0
+        if hash_head != 0 and strstart - (hash_head - 1) <= 32506 and hash_head - 1 >= win_start:
+            r: int = _longest(en.buf, en.prev, base, strstart, hash_head - 1, 2, chain, good, nice, lookahead, win_start)
+            if (r & 65535) != 0:
+                match_length = r >> 16
+                match_start = strstart - (r & 65535)
+        if match_length >= 3:
+            _tally_match(en, match_length, strstart - match_start)
+            if match_length <= max_insert_len and lookahead - match_length >= 3:
+                k: int = match_length - 1
+                max_insert: int = end - 3
+                while k > 0:
+                    strstart += 1
+                    if strstart <= max_insert:
+                        q: int = strstart - base
+                        h2: int = ((en.buf[q] << 10) ^ (en.buf[q + 1] << 5) ^ en.buf[q + 2]) & 32767
+                        en.prev[strstart & 32767] = en.head[h2]
+                        en.head[h2] = strstart + 1
+                    k -= 1
+                strstart += 1
+            else:
+                strstart += match_length
+        else:
+            _tally_lit(en, en.buf[strstart - base])
+            strstart += 1
+        if en.nsym >= 16383:
+            en.strstart = strstart
+            _flush_block(en, 0)
+    en.strstart = strstart
+
+
+def _finish_flush(en: Deflater, flush: int) -> None:
+    last: int = 0
+    if flush == 4:
+        last = 1
+    if en.level != 0:
+        if en.nsym > 0 or last == 1 or en.strstart > en.block_start:
+            _flush_block(en, last)
+    else:
+        end: int = en.base + len(en.buf)
+        if end > en.strstart or last == 1:
+            _stored_range(en, en.strstart, end, last)
+            en.strstart = end
+            en.block_start = end
+    if flush == 4:
+        _align(en)
+        en.finished_flag = 1
+    else:
+        # empty stored block marks a byte boundary (zlib's Z_SYNC_FLUSH)
+        _put(en, 0, 3)
+        _align(en)
+        en.out.append(0)
+        en.out.append(0)
+        en.out.append(255)
+        en.out.append(255)
+        if flush == 3 and en.level != 0:
+            for i in range(32768):
+                en.head[i] = 0
+            en.win_start = en.strstart
+        _trim(en)
+
+
+def deflate_level(data: list[int], level: int) -> list[int]:
+    """Compress a byte list into one raw RFC 1951 stream at a zlib-style level (0-9, -1 default)."""
+    en: Deflater = deflater(level)
+    out: list[int] = en.feed(data)
+    tail: list[int] = en.finish()
+    out.extend(tail)
+    return out
+
+
+def deflate_bytes(data: list[int]) -> list[int]:
+    """Compress a byte list into one raw RFC 1951 stream (level 6).
+
+    Uses hash chains, lazy matching and dynamic Huffman blocks, with fixed and
+    stored blocks when they are smaller. The result excludes zlib and gzip
+    headers and trailers. Raises ValueError for an input item outside the
+    byte range.
+    """
+    return deflate_level(data, 6)

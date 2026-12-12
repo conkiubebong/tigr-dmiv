@@ -14,6 +14,15 @@ def write_octets(handle: int, buffer: int, octets: bytearray, write: Callable[[i
         offset += count
 
 
+def write_byte_list(handle: int, buffer: int, octets: list[int], write: Callable[[int, int, int], None]) -> None:
+    offset: int = 0
+    while offset < len(octets):
+        count: int = min(_COPY_BYTES, len(octets) - offset)
+        for i in range(count):
+            mem.write_u8(buffer + i, octets[offset + i])
+        write(handle, buffer, count)
+        offset += count
+
 def write_pnm(handle: int, buffer: int, image: _RasterOutput, write: Callable[[int, int, int], None]) -> None:
     header: str = image.header
     for i in range(len(header)):
@@ -33,13 +42,4 @@ def write_pnm(handle: int, buffer: int, image: _RasterOutput, write: Callable[[i
     if len(png) == 0:
         write_octets(handle, buffer, pixels, write)
         return
-    size: int = len(png)
-    offset: int = 0
-    while offset < size:
-        count: int = size - offset
-        if count > _COPY_BYTES:
-            count = _COPY_BYTES
-        for i in range(count):
-            mem.write_u8(buffer + i, png[offset + i])
-        write(handle, buffer, count)
-        offset += count
+    write_byte_list(handle, buffer, png, write)

@@ -6,6 +6,7 @@
 | `dmiv/_bmff.tg` | Shared ISO BMFF bounds, media spans and local sample descriptions |
 | `dmiv/_probe.tg` | JPEG, PNG, GIF, TIFF, WAVE and ISO BMFF metadata parsing |
 | `dmiv/_vendor/gif/` | Tigr Image GIF encoder, decoder, logical-screen compositing and LZW |
+| `dmiv/_vendor/png/_encoder.tg` | Tigr Image static PNG encoding with adaptive filters and Adam7 |
 | `dmiv/_vendor/tiff/` | Tigr Image TIFF and BigTIFF directory and raster decoding |
 | `dmiv/_pnm.tg` | Binary PGM or PPM parsing and bounded JPEG encoding |
 | `dmiv/_image.tg` | Still-image decoding entry points and Netpbm headers |
@@ -28,6 +29,7 @@
 | `tests/png_smoke.py` | PNG probe, 8-bit and 16-bit export, palette, transparency, Adam7 and limits |
 | `tests/gif_smoke.py` | GIF probe, frame selection, disposal, timing and PAM export |
 | `tests/gif_encode_smoke.py` | Netpbm import, GIF encoding, alpha transitions and exclusive publication |
+| `tests/png_encode_smoke.py` | PNG chunk, raster, external decoder and exclusive publication checks |
 | `tests/tiff_smoke.py` | TIFF page selection, Deflate predictor, orientation, 16-bit samples and exclusive publication |
 | `tests/faststart_smoke.py` | Binary layout, rejection, block boundaries and concurrent publication |
 | `tests/faststart_ffmpeg.py` | External packet, time-base and timestamp comparison |

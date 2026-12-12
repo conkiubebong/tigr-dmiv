@@ -8,6 +8,7 @@ Extract the entire bundle. Open a terminal in the extracted directory and use `.
 ./dmiv image-decode photo.jpg photo.ppm
 ./dmiv image-encode photo.ppm 90 420 output.jpg
 ./dmiv image-decode transparent.png transparent.pam
+./dmiv png-encode transparent.pam reencoded.png --adam7
 ./dmiv gif-frame animation.gif 2 frame.pam
 ./dmiv gif-encode 10 0 animation.gif first.ppm second.pam
 ./dmiv tiff-page document.tif 1 page.pgm
@@ -19,6 +20,8 @@ Extract the entire bundle. Open a terminal in the extracted directory and use `.
 Use a new destination for export. Baseline or progressive JPEG and PNG decode to binary PGM for opaque grayscale, PPM for opaque RGB, or PAM for PNG with alpha. PNG export preserves individual 16-bit samples. See the [project README](https://github.com/conkiubebong/tigr-dmiv/blob/main/README.md) for the supported profiles and I/O behavior.
 
 Use a binary PGM or PPM with maxval 255 for JPEG encoding. Give quality from 1 through 100 and specify `444` for grayscale or full-chroma RGB, or `420` for RGB with chroma subsampling.
+
+PNG encoding accepts PGM, PPM or PAM with maxval 255 or 65535. Use `--stored` for uncompressed PNG blocks and `--adam7` for interlacing.
 
 GIF export writes RGBA8 PAM. Use `image-decode` for the first frame or `gif-frame` with a zero-based index to select a frame and print its timing. Use `gif-encode` with a delay in centiseconds, a repeat count and equal-sized 8-bit PGM, PPM or PAM rasters to write an animation.
 

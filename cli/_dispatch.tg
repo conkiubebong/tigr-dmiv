@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import fs
-from dmiv import GifEncoder, MediaInfo, MediaTrack, Mp4Packet, Mp4PacketIndex, Mp4SampleDescription, encode_pnm_jpeg, probe_file
+from dmiv import GifEncoder, MediaInfo, MediaTrack, Mp4Packet, Mp4PacketIndex, Mp4SampleDescription, encode_pnm_jpeg, encode_pnm_png, probe_file
 from dmiv._image import _MAX_IMAGE_PIXELS, _RasterOutput, _gif_output, _raster_output, _tiff_output
 from dmiv._pnm import _PnmRaster, _read_gif_raster
 from dmiv._probe import _read_local_file
@@ -16,6 +16,7 @@ _IMAGE_ENCODE: int = 7
 _GIF_FRAME: int = 8
 _GIF_ENCODE: int = 9
 _TIFF_PAGE: int = 10
+_PNG_ENCODE: int = 11
 
 def first_argument(args: list[str]) -> int:
     # Source runs and native Windows builds include an executable slot.
@@ -32,6 +33,7 @@ def command(args: list[str], first: int) -> int:
         print("       dmiv faststart INPUT OUTPUT")
         print("       dmiv image-decode INPUT OUTPUT")
         print("       dmiv image-encode INPUT QUALITY 444|420 OUTPUT")
+        print("       dmiv png-encode INPUT OUTPUT [--stored] [--adam7]")
         print("       dmiv gif-frame FILE INDEX OUTPUT")
         print("       dmiv gif-encode DELAY_CS REPEAT_COUNT OUTPUT INPUT [INPUT ...]")
         print("       dmiv tiff-page FILE INDEX OUTPUT")
@@ -41,6 +43,7 @@ def command(args: list[str], first: int) -> int:
         print("Move an unfragmented MP4 movie box before its media data.")
         print("Decode a JPEG, PNG raster, first GIF frame or first TIFF page to PGM, PPM or PAM.")
         print("Encode an 8-bit binary PGM or PPM image to baseline JPEG at quality 1..100.")
+        print("Encode 8-bit or 16-bit PGM, PPM or PAM as lossless PNG.")
         print("Write a zero-based GIF display frame as RGBA PAM and print its timing.")
         print("Encode an animated GIF from equal-sized 8-bit Netpbm rasters.")
         print("Write a zero-based TIFF page and print its stored orientation.")
@@ -55,6 +58,8 @@ def command(args: list[str], first: int) -> int:
         return _IMAGE_DECODE
     if len(args) == first + 5 and args[first] == "image-encode":
         return _IMAGE_ENCODE
+    if first + 3 <= len(args) and len(args) <= first + 5 and args[first] == "png-encode":
+        return _PNG_ENCODE
     if len(args) == first + 4 and args[first] == "gif-frame":
         return _GIF_FRAME
     if len(args) >= first + 5 and args[first] == "gif-encode":
@@ -143,6 +148,23 @@ def encode_file(path: str, quality_text: str, sampling: str, target: str) -> byt
     return encode_pnm_jpeg(data, quality, subsample)
 
 
+def encode_png_file(args: list[str], first: int) -> list[int]:
+    target: str = args[first + 2]
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    stored: bool = False
+    adam7: bool = False
+    for i in range(first + 3, len(args)):
+        flag: str = args[i]
+        if flag == "--stored" and not stored:
+            stored = True
+        elif flag == "--adam7" and not adam7:
+            adam7 = True
+        else:
+            raise ValueError("PNG encoding expects --stored or --adam7 at most once")
+    data: list[int] = _read_local_file(args[first + 1])
+    return encode_pnm_png(data, stored, adam7, _MAX_IMAGE_PIXELS)
+
 def _parse_index(value: str, kind: str) -> int:
     if len(value) == 0:
         raise ValueError("expected a nonnegative decimal " + kind)
@@ -218,7 +240,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             export_avc: Callable[[str, int, str], None], export_jpeg: Callable[[str, str, str, str], None],
             export_gif: Callable[[str, int, str], None],
             write_gif: Callable[[list[str], int], None],
-            export_tiff: Callable[[str, int, str], None]) -> int:
+            export_tiff: Callable[[str, int, str], None],
+            write_png: Callable[[list[str], int], None]) -> int:
     first: int = first_argument(args)
     action: int = command(args, first)
     if action == _HELP:
@@ -232,6 +255,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             export_image(args[first + 1], args[first + 2])
         elif action == _IMAGE_ENCODE:
             export_jpeg(args[first + 1], args[first + 2], args[first + 3], args[first + 4])
+        elif action == _PNG_ENCODE:
+            write_png(args, first)
         elif action == _GIF_FRAME:
             export_gif(args[first + 1], gif_frame_number(args[first + 2]), args[first + 3])
         elif action == _GIF_ENCODE:
