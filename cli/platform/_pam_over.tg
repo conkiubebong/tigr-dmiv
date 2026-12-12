@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from dmiv._image import _pnm_header
+from dmiv._pnm import _RasterLayout
+from dmiv._stream import _copy_range
+from dmiv._vendor.pixels._rgba_over import _OverRect, _over_rect, _over8_row, _over16_row
+from ._pnm import write_pnm_header
+
+
+def _alpha(address: int, pixel_bytes: int) -> int:
+    low: int = mem.read_u8(address + pixel_bytes - 1)
+    if pixel_bytes == 8:
+        return (mem.read_u8(address + 6) << 8) | low
+    return low
+
+
+def _alpha_at_limit(source: int, count: int, step: int, limit: int) -> bool:
+    for at in range(0, count, step):
+        if _alpha(source + at, step) != limit:
+            return False
+    return True
+
+
+def _blend_span(layer: int, canvas: int, front: bytearray, back: bytearray, depth: int, width: int) -> None:
+    step: int = depth // 2
+    length: int = width * step
+    maximum: int = (1 << depth) - 1
+    alpha: int = _alpha(layer, step)
+    if (alpha == 0 or alpha == maximum) and _alpha_at_limit(layer, length, step, alpha):
+        if alpha == maximum:
+            mem.copy(canvas, layer, length)
+        return
+    for i in range(length):
+        front[i] = u8(mem.read_u8(layer + i))
+        back[i] = u8(mem.read_u8(canvas + i))
+    if depth == 8:
+        _over8_row(front, back, 0, 0, width)
+    else:
+        _over16_row(front, back, 0, 0, width)
+    for at in range(length):
+        mem.write_u8(canvas + at, int(back[at]))
+
+
+def _write_rows(source: int, layer: int, target: int, buffer: int, scratch: int, back: _RasterLayout,
+                front: _RasterLayout, rect: _OverRect, read: Callable[[int, int, int, int], None],
+                write: Callable[[int, int, int], None]) -> None:
+    step: int = back.depth // 2
+    stride: int = back.width * step
+    layer_stride: int = front.width * step
+    count: int = rect.width * step
+    fg: bytearray = bytearray(count)
+    bg: bytearray = bytearray(count)
+    start: int = front.start + rect.source_y * layer_stride + rect.source_x * step
+    into: int = buffer + rect.target_x * step
+    for row in range(back.height):
+        read(source, buffer, back.start + row * stride, stride)
+        if row >= rect.target_y and row < rect.target_y + rect.height:
+            read(layer, scratch, start + (row - rect.target_y) * layer_stride, count)
+            _blend_span(scratch, into, fg, bg, back.depth, rect.width)
+        write(target, buffer, stride)
+
+
+def write_pam_over(source: int, layer: int, target: int, buffer: int, back: _RasterLayout, front: _RasterLayout,
+                   x: int, y: int, read: Callable[[int, int, int, int], None],
+                   write: Callable[[int, int, int], None]) -> None:
+    """Stream validated equal-depth RGBA PAM planes through one row each."""
+    rect: _OverRect = _over_rect(front.width, front.height, back.width, back.height, x, y)
+    header: str = _pnm_header(back.width, back.height, 4, back.depth)
+    write_pnm_header(target, buffer, header, write)
+    if rect.width == 0:
+        size: int = back.width * back.height * (back.depth // 2)
+        _copy_range(source, target, buffer, back.start, back.start + size, read, write)
+        return
+    scratch: int = mem.alloc(rect.width * (back.depth // 2))
+    try:
+        _write_rows(source, layer, target, buffer, scratch, back, front, rect, read, write)
+    finally:
+        mem.free(scratch)

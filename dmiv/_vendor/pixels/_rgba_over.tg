@@ -1,0 +1,169 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._interleaved import _copy_rows, _plane_row_bytes
+
+
+def _opaque_span(foreground: bytearray, start: int, end: int, pixel_bytes: int) -> int:
+    at: int = start + pixel_bytes
+    while at < end:
+        if int(foreground[at + pixel_bytes - 1]) != 255:
+            break
+        if pixel_bytes == 8 and int(foreground[at + 6]) != 255:
+            break
+        at += pixel_bytes
+    return at - start
+
+def _over8_row(foreground: bytearray, background: bytearray, start: int, target: int, width: int) -> None:
+    end: int = start + width * 4
+    src: int = start
+    while src < end:
+        dst: int = target + (src - start)
+        front_alpha: int = int(foreground[src + 3])
+        if front_alpha == 0:
+            src += 4
+            continue
+        if front_alpha == 255:
+            count: int = _opaque_span(foreground, src, end, 4)
+            background.copy_from(foreground, src, dst, count)
+            src += count
+            continue
+        back_alpha: int = int(background[dst + 3])
+        if back_alpha == 0:
+            for channel in range(4):
+                background[dst + channel] = foreground[src + channel]
+            src += 4
+            continue
+        if back_alpha == 255:
+            inverse: int = 255 - front_alpha
+            for channel in range(3):
+                value8: int = int(foreground[src + channel]) * front_alpha + int(background[dst + channel]) * inverse + 127
+                # Exact division by 2**8 - 1 over this numerator range.
+                background[dst + channel] = u8((value8 + 1 + (value8 >> 8)) >> 8)
+            src += 4
+            continue
+        front: int = front_alpha * 255
+        back: int = back_alpha * (255 - front_alpha)
+        coverage: int = front + back
+        for channel in range(3):
+            value: int = int(foreground[src + channel]) * front + int(background[dst + channel]) * back
+            background[dst + channel] = u8((value + (coverage >> 1)) // coverage)
+        background[dst + 3] = u8((coverage + 127) // 255)
+        src += 4
+
+
+def _sample16(data: bytearray, at: int) -> int:
+    return (int(data[at]) << 8) | int(data[at + 1])
+
+
+def _store16(data: bytearray, at: int, value: int) -> None:
+    data[at] = u8(value >> 8)
+    data[at + 1] = u8(value & 255)
+
+
+def _over16_row(foreground: bytearray, background: bytearray, start: int, target: int, width: int) -> None:
+    end: int = start + width * 8
+    src: int = start
+    while src < end:
+        dst: int = target + (src - start)
+        front_alpha: int = _sample16(foreground, src + 6)
+        if front_alpha == 0:
+            src += 8
+            continue
+        if front_alpha == 65535:
+            count: int = _opaque_span(foreground, src, end, 8)
+            background.copy_from(foreground, src, dst, count)
+            src += count
+            continue
+        back_alpha: int = _sample16(background, dst + 6)
+        if back_alpha == 0:
+            for octet in range(8):
+                background[dst + octet] = foreground[src + octet]
+            src += 8
+            continue
+        if back_alpha == 65535:
+            inverse: int = 65535 - front_alpha
+            for channel in range(0, 6, 2):
+                value16: int = _sample16(foreground, src + channel) * front_alpha + _sample16(background, dst + channel) * inverse + 32767
+                # The largest numerator is below 2**32 - 2**16.
+                _store16(background, dst + channel, (value16 + 1 + (value16 >> 16)) >> 16)
+            src += 8
+            continue
+        front: int = front_alpha * 65535
+        back: int = back_alpha * (65535 - front_alpha)
+        coverage: int = front + back
+        # Each color numerator is at most 65535^3, well inside an int.
+        for channel in range(0, 6, 2):
+            value: int = _sample16(foreground, src + channel) * front + _sample16(background, dst + channel) * back
+            _store16(background, dst + channel, (value + (coverage >> 1)) // coverage)
+        _store16(background, dst + 6, (coverage + 32767) // 65535)
+        src += 8
+
+
+class _OverRect:
+    source_x: int
+    source_y: int
+    target_x: int
+    target_y: int
+    width: int
+    height: int
+
+    def __init__(self, source_x: int, source_y: int, target_x: int, target_y: int,
+                 width: int, height: int) -> None:
+        self.source_x = source_x
+        self.source_y = source_y
+        self.target_x = target_x
+        self.target_y = target_y
+        self.width = width
+        self.height = height
+
+
+def _over_rect(front_width: int, front_height: int, back_width: int, back_height: int,
+               x: int, y: int) -> _OverRect:
+    if x < 1 - front_width or y < 1 - front_height or x >= back_width or y >= back_height:
+        return _OverRect(0, 0, 0, 0, 0, 0)
+    sx: int = max(0, -x)
+    sy: int = max(0, -y)
+    tx: int = max(0, x)
+    ty: int = max(0, y)
+    width: int = min(front_width - sx, back_width - tx)
+    height: int = min(front_height - sy, back_height - ty)
+    return _OverRect(sx, sy, tx, ty, width, height)
+
+
+def _over_distinct(foreground: bytearray, background: bytearray, front_width: int, front_height: int,
+                   front_stride: int, back_width: int, back_height: int, back_stride: int,
+                   x: int, y: int, depth: int) -> None:
+    """Blend validated planes with distinct storage, including shifted overlap."""
+    region: _OverRect = _over_rect(front_width, front_height, back_width, back_height, x, y)
+    pixel_bytes: int = depth // 2
+    start: int = region.source_y * front_stride + region.source_x * pixel_bytes
+    target: int = region.target_y * back_stride + region.target_x * pixel_bytes
+    for row in range(region.height):
+        src: int = start + row * front_stride
+        dst: int = target + row * back_stride
+        if depth == 8:
+            _over8_row(foreground, background, src, dst, region.width)
+        else:
+            _over16_row(foreground, background, src, dst, region.width)
+
+def rgba_over_at(foreground: bytearray, background: bytearray, front_width: int, front_height: int,
+                 front_stride_bytes: int, back_width: int, back_height: int, back_stride_bytes: int,
+                 x: int, y: int, sample_depth: int = 8) -> bytearray:
+    """Return foreground source-over composited onto a tightly packed background.
+
+    Accepts straight RGBA8 or big-endian RGBA16 in both planes, with padded
+    byte strides. The signed coordinates locate the foreground's top left
+    relative to the background. The overlap is clipped to the canvas.
+    Rounds each output sample to nearest with ties up in the input sample
+    space. Fully transparent foreground leaves the background pixel intact.
+    The inputs are preserved and may alias. Invalid input raises ValueError.
+    """
+    if sample_depth != 8 and sample_depth != 16:
+        raise ValueError("source-over requires RGBA8 or RGBA16")
+    pixel_bytes: int = sample_depth // 2
+    _plane_row_bytes(len(foreground), front_width, front_height, front_stride_bytes, pixel_bytes)
+    stride: int = _plane_row_bytes(len(background), back_width, back_height, back_stride_bytes, pixel_bytes)
+    output: bytearray = bytearray(stride * back_height)
+    _copy_rows(background, output, back_stride_bytes, 0, stride, back_height)
+    _over_distinct(foreground, output, front_width, front_height, front_stride_bytes, back_width, back_height,
+                   stride, x, y, sample_depth)
+    return output

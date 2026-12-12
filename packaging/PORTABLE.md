@@ -14,6 +14,7 @@ Extract the entire bundle. Open a terminal in the extracted directory and use `.
 ./dmiv tiff-page document.tif 1 page.pgm
 ./dmiv image-crop transparent.pam 0 0 64 64 crop.pam
 ./dmiv image-resize crop.pam 32 32 preview.pam
+./dmiv image-over background.pam foreground.png -12 20 composite.pam
 ./dmiv packets movie.mp4 0
 ./dmiv avc-extract movie.mp4 0 video.h264
 ./dmiv faststart movie.mp4 movie-web.mp4
@@ -30,5 +31,7 @@ GIF export writes RGBA8 PAM. Use `image-decode` for the first frame or `gif-fram
 TIFF export preserves 8-bit and 16-bit raster samples in PGM, PPM or PAM. Use `image-decode` for the first page or `tiff-page` with a zero-based page index. The output preserves the stored raster orientation.
 
 Crop and area resize write PGM, PPM or PAM at the original sample depth. The coordinates and dimensions are in pixels. The resize target must fit within the original image. Windows and Linux x64 crop binary Netpbm files by reading just the selected row spans when the header fits the buffered prefix.
+
+Layer compositing writes a straight-alpha RGBA PAM the size of the background. It keeps 16-bit depth when either source has 16-bit samples. A negative position places part of the layer beyond the top or left edge.
 
 The package includes the DMIV and codec dependency license notices. `BUILD.json` identifies the target and source revisions. Match the archive against the SHA-256 provided with the bundles.

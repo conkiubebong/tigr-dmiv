@@ -27,7 +27,7 @@ def write_byte_list(handle: int, buffer: int, octets: list[int], write: Callable
         write(handle, buffer, count)
         offset += count
 
-def _write_header(handle: int, buffer: int, header: str, write: Callable[[int, int, int], None]) -> None:
+def write_pnm_header(handle: int, buffer: int, header: str, write: Callable[[int, int, int], None]) -> None:
     for i in range(len(header)):
         mem.write_u8(buffer + i, ord(header[i]))
     write(handle, buffer, len(header))
@@ -35,12 +35,12 @@ def _write_header(handle: int, buffer: int, header: str, write: Callable[[int, i
 
 def write_transformed(handle: int, buffer: int, image: ImageRaster, write: Callable[[int, int, int], None]) -> None:
     header: str = _pnm_header(image.width, image.height, image.channels, image.sample_depth)
-    _write_header(handle, buffer, header, write)
+    write_pnm_header(handle, buffer, header, write)
     write_octets(handle, buffer, image.pixels, write)
 
 
 def write_pnm(handle: int, buffer: int, image: _RasterOutput, write: Callable[[int, int, int], None]) -> None:
-    _write_header(handle, buffer, image.header, write)
+    write_pnm_header(handle, buffer, image.header, write)
 
     if len(image.packed) != 0:
         write_octets(handle, buffer, image.packed, write)
@@ -72,17 +72,22 @@ class CropPlan:
         self.height = height
 
 
-def read_crop_plan(source: int, size: int, buffer: int, request: CropRequest,
-                   read: Callable[[int, int, int, int], None]) -> CropPlan:
+def read_netpbm_layout(source: int, size: int, buffer: int,
+                       read: Callable[[int, int, int, int], None]) -> _RasterLayout:
     prefix: list[int] = []
     count: int = min(4096, size)
     prefix.resize(count)
     _read_octets(source, 0, count, buffer, prefix, read)
     if not _is_netpbm(prefix):
-        return CropPlan("", 0, 0, 0, 0)
+        return _RasterLayout(0, 0, 0, 0, 0)
     # A Netpbm comment or PAM header can span the prefix. The full reader
     # handles longer headers and provides the ordinary parse error.
-    layout: _RasterLayout = _parse_prefix(prefix, size)
+    return _parse_prefix(prefix, size)
+
+
+def read_crop_plan(source: int, size: int, buffer: int, request: CropRequest,
+                   read: Callable[[int, int, int, int], None]) -> CropPlan:
+    layout: _RasterLayout = read_netpbm_layout(source, size, buffer, read)
     if layout.width == 0:
         return CropPlan("", 0, 0, 0, 0)
     pixel_bytes: int = layout.channels * (layout.depth // 8)
@@ -103,7 +108,7 @@ def _parse_prefix(prefix: list[int], size: int) -> _RasterLayout:
 
 def write_crop(source: int, target: int, buffer: int, plan: CropPlan,
                read: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
-    _write_header(target, buffer, plan.header, write)
+    write_pnm_header(target, buffer, plan.header, write)
     if plan.row_bytes == plan.stride:
         _copy_range(source, target, buffer, plan.start, plan.start + plan.row_bytes * plan.height, read, write)
         return

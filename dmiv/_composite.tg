@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._image import _MAX_IMAGE_PIXELS, _RasterOutput
+from ._transforms import ImageRaster, _crop_png, _input
+from ._vendor.pixels._rgba_over import _over_distinct
+
+
+def _to_rgba(data: bytearray, width: int, height: int, channels: int,
+             source_depth: int, depth: int) -> bytearray:
+    count: int = width * height
+    step: int = depth // 8
+    result: bytearray = bytearray(count * 4 * step)
+    if channels == 4 and source_depth == depth:
+        result.copy_from(data, 0, 0, len(result))
+        return result
+    src_step: int = source_depth // 8
+    has_alpha: bool = channels == 2 or channels == 4
+    gray: bool = channels < 3
+    for i in range(count):
+        start: int = i * channels * src_step
+        target: int = i * 4 * step
+        for channel in range(4):
+            input_channel: int = 0 if gray else channel
+            if channel == 3:
+                input_channel = channels - 1
+            high: u8 = u8(255)
+            low: u8 = u8(255)
+            if channel < 3 or has_alpha:
+                at: int = start + input_channel * src_step
+                high = data[at]
+                low = data[at + src_step - 1]
+            result[target + channel * step] = high
+            if step == 2:
+                # An 8-bit sample v expands to two equal bytes, or v * 257.
+                result[target + channel * step + 1] = low
+    return result
+
+
+def _rgba(source: _RasterOutput, depth: int) -> bytearray:
+    if len(source.packed) > 0:
+        return _to_rgba(source.packed, source.width, source.height, source.channels, source.depth, depth)
+    if len(source.tiff) > 0:
+        return _to_rgba(source.tiff[0].pixels, source.width, source.height, source.channels, source.depth, depth)
+    if len(source.png.pixels) > 0:
+        data: bytearray = _crop_png(source.png, 0, 0, source.width, source.height)
+        if source.channels == 4 and source.depth == depth:
+            return data
+        return _to_rgba(data, source.width, source.height, source.channels, source.depth, depth)
+    return _to_rgba(source.jpeg.pixels, source.width, source.height, source.channels, source.depth, depth)
+
+
+def composite_image_over(background: list[int], foreground: list[int], x: int, y: int,
+                         max_pixels: int = _MAX_IMAGE_PIXELS) -> ImageRaster:
+    """Composite default image rasters with straight-alpha source-over.
+
+    Signed x and y place the foreground relative to the upper-left canvas
+    corner. The result has the background dimensions and four channels.
+    If either source is 16-bit, 8-bit samples expand by multiplication by
+    257. RGB and grayscale are treated as opaque unless their decoded
+    raster has alpha. Both images use their stored sample space. Invalid
+    input raises ValueError. The pixel budget applies to each input.
+    """
+    back: _RasterOutput = _input(background, max_pixels)
+    front: _RasterOutput = _input(foreground, max_pixels)
+    depth: int = max(back.depth, front.depth)
+    canvas: bytearray = _rgba(back, depth)
+    if x >= 1 - front.width and y >= 1 - front.height and x < back.width and y < back.height:
+        layer: bytearray = _rgba(front, depth)
+        _over_distinct(layer, canvas, front.width, front.height, front.width * (depth // 2),
+                       back.width, back.height, back.width * (depth // 2), x, y, depth)
+    return ImageRaster(back.width, back.height, 4, depth, canvas)
