@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._match import TemplateMatch, find_template
+from ._match_nms import CorrelationMatch
+from ._template_correlation import match_template_gray8

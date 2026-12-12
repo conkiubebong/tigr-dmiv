@@ -1,0 +1,205 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from math import sqrt
+from ._affine_peak import _affine_peak
+from ._shape import _plane_row_bytes
+from ._match_nms import CorrelationMatch, _apply_nms, _constant_matches, _negative_score
+
+
+class _CorrTemplate:
+    width: int
+    height: int
+    stride: int
+    count: int
+    total: int
+    energy: float
+    prefix_sum: list[int]
+    prefix_energy: list[float]
+
+    def __init__(self, needle: bytearray, width: int, height: int, stride: int) -> None:
+        self.width = width
+        self.height = height
+        self.stride = stride
+        self.count = width * height
+        self.total = 0
+        self.energy = 0.0
+        self.prefix_sum = []
+        self.prefix_energy = []
+        cumulative_square: list[int] = []
+        square: int = 0
+        for y in range(height):
+            start: int = y * stride
+            for x in range(width):
+                sample: int = int(needle[start + x])
+                self.total += sample
+                square += sample * sample
+            self.prefix_sum.append(self.total)
+            cumulative_square.append(square)
+        mean: float = float(self.total) / float(self.count)
+        self.energy = max(0.0, float(square) - mean * float(self.total))
+        for y in range(height):
+            self.prefix_energy.append(max(0.0, float(cumulative_square[y]) -
+                                          2.0 * mean * float(self.prefix_sum[y]) +
+                                          float((y + 1) * width) * mean * mean))
+
+
+class _Columns:
+    sums: list[int]
+    squares: list[int]
+
+    def __init__(self, image: bytearray, width: int, height: int, stride: int) -> None:
+        self.sums = []
+        self.squares = []
+        self.sums.resize(width)
+        self.squares.resize(width)
+        for y in range(height):
+            at: int = y * stride
+            for x in range(width):
+                value: int = int(image[at + x])
+                self.sums[x] += value
+                self.squares[x] += value * value
+
+    def advance(self, image: bytearray, width: int, stride: int, y: int, height: int) -> None:
+        leave: int = y * stride
+        enter: int = (y + height) * stride
+        for x in range(width):
+            a: int = int(image[leave + x])
+            b: int = int(image[enter + x])
+            self.sums[x] += b - a
+            self.squares[x] += b * b - a * a
+
+
+def _dot(image: bytearray, start: int, stride: int, needle: bytearray, t: _CorrTemplate) -> int:
+    dot: int = 0
+    for y in range(t.height):
+        a: int = start + y * stride
+        b: int = y * t.stride
+        for x in range(t.width):
+            dot += int(image[a + x]) * int(needle[b + x])
+    return dot
+
+
+def _bounded_dot(image: bytearray, start: int, stride: int, needle: bytearray, t: _CorrTemplate,
+                 mean: float, variance: float, needed: float, denom: float) -> int:
+    dot: int = 0
+    prefix: int = 0
+    squares: int = 0
+    t_mean: float = float(t.total) / float(t.count)
+    for y in range(t.height):
+        a: int = start + y * stride
+        b: int = y * t.stride
+        for x in range(t.width):
+            value: int = int(image[a + x])
+            dot += value * int(needle[b + x])
+            prefix += value
+            squares += value * value
+        if (y & 3) == 3 and y + 1 < t.height:
+            weight: float = float((y + 1) * t.width)
+            centered: float = float(dot) - mean * float(t.prefix_sum[y]) - t_mean * float(prefix) + weight * mean * t_mean
+            gap: float = needed - centered
+            if gap > 0.0:
+                used: float = float(squares) - 2.0 * mean * float(prefix) + weight * mean * mean
+                # Cauchy–Schwarz bounds the dot product of the remaining rows.
+                # The margin covers floating-point rounding of the bound.
+                upper_sq: float = max(0.0, variance - used) * max(0.0, t.energy - t.prefix_energy[y])
+                if gap * gap > upper_sq + denom * denom * 0.00000001:
+                    return -1
+    return dot
+
+
+def _score(image: bytearray, at: int, stride: int, needle: bytearray, t: _CorrTemplate,
+           total: int, squares: int, limit: float) -> float:
+    mean: float = float(total) / float(t.count)
+    variance: float = float(squares) - mean * float(total)
+    if variance <= 0.0:
+        return 0.0
+    denom: float = sqrt(variance * t.energy)
+    dot: int = 0
+    if limit >= 0.5 and t.count >= 256 and t.height >= 8:
+        dot = _bounded_dot(image, at, stride, needle, t, mean, variance, limit * denom, denom)
+        if dot < 0:
+            return -2.0
+    else:
+        dot = _dot(image, at, stride, needle, t)
+    value: float = (float(dot) - mean * float(t.total)) / denom
+    if value > 1.0 - 0.000000000001:
+        return 1.0
+    return max(-1.0, value)
+
+
+def _correlate(image: bytearray, width: int, height: int, stride: int, needle: bytearray,
+               t: _CorrTemplate, threshold: float, find_all: bool) -> list[CorrelationMatch]:
+    result: list[CorrelationMatch] = []
+    columns: _Columns = _Columns(image, width, t.height, stride)
+    last_y: int = height - t.height
+    last_x: int = width - t.width
+    best_score: float = -2.0
+    best_x: int = -1
+    best_y: int = -1
+    limit: float = threshold
+    for y in range(last_y + 1):
+        total: int = 0
+        squared: int = 0
+        for x in range(t.width):
+            total += columns.sums[x]
+            squared += columns.squares[x]
+        offset: int = y * stride
+        for x in range(last_x + 1):
+            score: float = _score(image, offset + x, stride, needle, t, total, squared, limit)
+            if score >= limit:
+                if find_all:
+                    result.append(CorrelationMatch(x, y, score))
+                elif score > best_score:
+                    best_x = x
+                    best_y = y
+                    best_score = score
+                    if score == 1.0:
+                        result.append(CorrelationMatch(x, y, score))
+                        return result
+                    limit = max(threshold, best_score)
+            if x < last_x:
+                total += columns.sums[x + t.width] - columns.sums[x]
+                squared += columns.squares[x + t.width] - columns.squares[x]
+        if y < last_y:
+            columns.advance(image, width, stride, y, t.height)
+    if not find_all and best_x >= 0:
+        result.append(CorrelationMatch(best_x, best_y, best_score))
+    return result
+
+
+def match_template_gray8(image: bytearray, width: int, height: int, stride: int, needle: bytearray,
+                         needle_width: int, needle_height: int, needle_stride: int, threshold: float = 0.85,
+                         find_all: bool = True, nms_threshold: float = 0.3) -> list[CorrelationMatch]:
+    """Find Gray8 template matches using zero-mean normalized correlation.
+
+    Input strides are bytes and the planes are borrowed. Scores meet the
+    inclusive threshold in [0, 1]. NMS suppresses overlapping boxes when
+    their intersection-over-union exceeds nms_threshold. Ties use row-major
+    order. A flat template scores one everywhere as in TM_CCOEFF_NORMED.
+    """
+    if not (threshold >= 0.0 and threshold <= 1.0 and nms_threshold >= 0.0 and nms_threshold <= 1.0):
+        raise ValueError("correlation and NMS thresholds must be between zero and one")
+    _plane_row_bytes(len(image), width, height, stride, 1)
+    _plane_row_bytes(len(needle), needle_width, needle_height, needle_stride, 1)
+    if needle_width > width or needle_height > height:
+        empty: list[CorrelationMatch] = []
+        return empty
+    if needle_width > 16777216 // needle_height:
+        raise ValueError("correlation template pixel budget exceeded")
+    t: _CorrTemplate = _CorrTemplate(needle, needle_width, needle_height, needle_stride)
+    last_x: int = width - needle_width
+    last_y: int = height - needle_height
+    if t.energy == 0.0:
+        return _constant_matches(needle_width, needle_height, last_x, last_y, find_all, nms_threshold)
+    if not find_all:
+        peak: int = _affine_peak(image, width, height, stride, needle, needle_width, needle_height, needle_stride)
+        if peak >= 0:
+            perfect: list[CorrelationMatch] = []
+            perfect.append(CorrelationMatch(peak % stride, peak // stride, 1.0))
+            return perfect
+    candidates: list[CorrelationMatch] = _correlate(image, width, height, stride, needle, t, threshold, find_all)
+    if not find_all:
+        return candidates
+    if nms_threshold == 1.0 or (needle_width == 1 and needle_height == 1) or len(candidates) <= 1:
+        candidates.sort(key=_negative_score)
+        return candidates
+    return _apply_nms(candidates, needle_width, needle_height, last_x, last_y, nms_threshold)

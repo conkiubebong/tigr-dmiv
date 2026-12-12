@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import fs
+from _match_cli import image_match_file
 from dmiv import GifEncoder, MatroskaPacket, MatroskaPacketIndex, MediaInfo, MediaTrack, Mp4Packet, Mp4PacketIndex, Mp4SampleDescription, encode_pnm_bmp, encode_pnm_jpeg, encode_pnm_png, probe_file
 from dmiv._image import _MAX_IMAGE_PIXELS, _RasterOutput, _gif_output, _raster_output, _tiff_output
 from dmiv._pnm import _PnmRaster, _read_gif_raster
 from dmiv._probe import _read_local_file
 from dmiv._composite import composite_image_over
+from dmiv._screencap import decode_android_screencap
+from dmiv._search import ImageMatch, ImageSearchOptions, find_image_template, grayscale_image
 from dmiv._transforms import ImageRaster, crop_image, resize_image_area
 
 _HELP: int = 0
@@ -24,6 +27,10 @@ _IMAGE_RESIZE: int = 13
 _IMAGE_OVER: int = 14
 _REMUX_MKV: int = 15
 _BMP_ENCODE: int = 16
+_IMAGE_GRAY: int = 17
+_IMAGE_FIND: int = 18
+_SCREENCAP_DECODE: int = 19
+_IMAGE_MATCH: int = 20
 
 def first_argument(args: list[str]) -> int:
     # Source runs and native Windows builds include an executable slot.
@@ -47,6 +54,11 @@ def command(args: list[str], first: int) -> int:
         print("       dmiv tiff-page FILE INDEX OUTPUT")
         print("       dmiv image-crop INPUT X Y WIDTH HEIGHT OUTPUT")
         print("       dmiv image-resize INPUT WIDTH HEIGHT OUTPUT")
+        print("       dmiv image-gray INPUT OUTPUT")
+        print("       dmiv image-find INPUT TEMPLATE [--gray] [--min-score PERCENT] [--roi X Y WIDTH HEIGHT]")
+        print("       dmiv image-match INPUT TEMPLATE [TEMPLATE ...] [--template NAME PATH]")
+        print("                        [--threshold FRACTION] [--best] [--nms FRACTION] [--roi X Y WIDTH HEIGHT] [--draw OUTPUT]")
+        print("       dmiv screencap-decode INPUT OUTPUT")
         print("       dmiv image-over BACKGROUND FOREGROUND X Y OUTPUT")
         print("       dmiv packets FILE TRACK")
         print("       dmiv avc-extract FILE TRACK OUTPUT")
@@ -61,6 +73,10 @@ def command(args: list[str], first: int) -> int:
         print("Encode an animated GIF from equal-sized 8-bit Netpbm rasters.")
         print("Write a zero-based TIFF page and print its stored orientation.")
         print("Crop a rectangle or shrink by area averaging and export PGM, PPM or PAM.")
+        print("Convert a decoded image to an 8-bit PGM.")
+        print("Find the best same-size template match and write its coordinates and similarity as JSON.")
+        print("Match named grayscale templates by normalized correlation and suppress overlapping boxes.")
+        print("Convert raw Android screencap to PPM or PAM.")
         print("Blend a positioned foreground over a background and export RGBA PAM.")
         print("List compressed samples in an MP4, MOV, Matroska or WebM track as newline-delimited JSON.")
         print("Extract an MP4 or MOV AVC track as an Annex B elementary stream.")
@@ -88,6 +104,14 @@ def command(args: list[str], first: int) -> int:
         return _IMAGE_CROP
     if len(args) == first + 5 and args[first] == "image-resize":
         return _IMAGE_RESIZE
+    if len(args) == first + 3 and args[first] == "image-gray":
+        return _IMAGE_GRAY
+    if len(args) >= first + 3 and args[first] == "image-find":
+        return _IMAGE_FIND
+    if len(args) >= first + 3 and args[first] == "image-match":
+        return _IMAGE_MATCH
+    if len(args) == first + 3 and args[first] == "screencap-decode":
+        return _SCREENCAP_DECODE
     if len(args) == first + 6 and args[first] == "image-over":
         return _IMAGE_OVER
     if len(args) == first + 3 and args[first] == "packets":
@@ -280,6 +304,10 @@ def transform_file(args: list[str], first: int, action: int) -> ImageRaster:
     if fs.exists(target):
         raise ValueError("output path already exists")
     data: list[int] = _read_local_file(args[first + 1])
+    if action == _IMAGE_GRAY:
+        return grayscale_image(data)
+    if action == _SCREENCAP_DECODE:
+        return decode_android_screencap(data)
     if action == _IMAGE_OVER:
         return _composite_file(data, args, first)
     if action == _IMAGE_CROP:
@@ -288,6 +316,73 @@ def transform_file(args: list[str], first: int, action: int) -> ImageRaster:
     width: int = _parse_index(args[first + 2], "resize width")
     height: int = _parse_index(args[first + 3], "resize height")
     return resize_image_area(data, width, height)
+
+
+def _parse_score(text: str) -> int:
+    end: int = len(text)
+    if end > 0 and text[end - 1] == "%":
+        end -= 1
+    dot: int = 0
+    while dot < end and text[dot] != ".":
+        dot += 1
+    whole: int = _parse_index(text[:dot], "match score")
+    fraction: int = 0
+    if dot < end:
+        decimals: int = end - dot - 1
+        if decimals < 1 or decimals > 2:
+            raise ValueError("match score allows at most two decimal places")
+        fraction = _parse_index(text[dot + 1:end], "match score")
+        if decimals == 1:
+            fraction *= 10
+    if whole > 100 or (whole == 100 and fraction != 0):
+        raise ValueError("match score must be from 0 to 100 percent")
+    return whole * 100 + fraction
+
+
+def _print_match(result: ImageMatch) -> None:
+    if result.x < 0:
+        print('{"found":false}')
+        return
+    fraction: int = result.score % 100
+    prefix: str = "0" if fraction < 10 else ""
+    score: str = str(result.score // 100) + "." + prefix + str(fraction)
+    print('{"found":true,"x":' + str(result.x) + ',"y":' + str(result.y) +
+          ',"width":' + str(result.width) + ',"height":' + str(result.height) +
+          ',"score":' + score + ',"sad":' + str(result.sad) + "}")
+
+
+def image_find_file(args: list[str], first: int) -> None:
+    options: ImageSearchOptions = ImageSearchOptions()
+    have_score: bool = False
+    i: int = first + 3
+    while i < len(args):
+        flag: str = args[i]
+        if flag == "--gray" and not options.grayscale:
+            options.grayscale = True
+            i += 1
+        elif flag == "--min-score" and not have_score and i + 1 < len(args):
+            options.min_score = _parse_score(args[i + 1])
+            have_score = True
+            i += 2
+        elif flag == "--roi" and options.width == 0 and i + 4 < len(args):
+            options.x = _parse_index(args[i + 1], "region x")
+            options.y = _parse_index(args[i + 2], "region y")
+            options.width = _parse_index(args[i + 3], "region width")
+            options.height = _parse_index(args[i + 4], "region height")
+            if options.width == 0 or options.height == 0:
+                raise ValueError("image search region requires a positive width and height")
+            i += 5
+        else:
+            raise ValueError("invalid or repeated image-find option")
+    source: list[int] = _read_local_file(args[first + 1])
+    template: list[int] = _read_local_file(args[first + 2])
+    result: ImageMatch = find_image_template(source, template, options)
+    _print_match(result)
+
+
+def uses_image_transform(action: int) -> bool:
+    return (action == _IMAGE_CROP or action == _IMAGE_RESIZE or action == _IMAGE_OVER or
+            action == _IMAGE_GRAY or action == _SCREENCAP_DECODE)
 
 
 def track_number(value: str) -> int:
@@ -374,7 +469,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             write_png: Callable[[list[str], int], None],
             export_transform: Callable[[list[str], int, int], None],
             inspect_file: Callable[[str], None],
-            remux: Callable[[str, str, bool], None], write_bmp: Callable[[str, str], None]) -> int:
+            remux: Callable[[str, str, bool], None], write_bmp: Callable[[str, str], None],
+            store_raster: Callable[[ImageRaster, str], None]) -> int:
     first: int = first_argument(args)
     action: int = command(args, first)
     if action == _HELP:
@@ -398,7 +494,11 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             write_gif(args, first)
         elif action == _TIFF_PAGE:
             export_tiff(args[first + 1], tiff_page_number(args[first + 2]), args[first + 3])
-        elif action == _IMAGE_CROP or action == _IMAGE_RESIZE or action == _IMAGE_OVER:
+        elif action == _IMAGE_MATCH:
+            image_match_file(args, first, store_raster)
+        elif action == _IMAGE_FIND:
+            image_find_file(args, first)
+        elif uses_image_transform(action):
             export_transform(args, first, action)
         elif action == _PACKETS:
             track: int = track_number(args[first + 2])

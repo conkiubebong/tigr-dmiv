@@ -413,9 +413,13 @@ def image_transform_file(args: list[str], first: int, action: int) -> None:
     if action == _IMAGE_RESIZE and _resize_gray_file(args, first):
         return
     image: ImageRaster = transform_file(args, first, action)
+    publish_image_raster(image, args[len(args) - 1])
+
+
+def publish_image_raster(image: ImageRaster, target: str) -> None:
     buffer: int = mem.alloc(_COPY_BYTES)
     try:
-        output: _Output = _Output(args[len(args) - 1])
+        output: _Output = _Output(target)
         try:
             write_transformed(output.fd, buffer, image, _write_exact)
             output.publish()

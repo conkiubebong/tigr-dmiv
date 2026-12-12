@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+
+class CorrelationMatch:
+    """Top-left coordinates and zero-mean normalized cross-correlation score."""
+    x: int
+    y: int
+    score: float
+
+    def __init__(self, x: int, y: int, score: float) -> None:
+        self.x = x
+        self.y = y
+        self.score = score
+
+
+class _NmsGrid:
+    width: int
+    height: int
+    columns: int
+    rows: int
+    heads: list[int]
+    links: list[int]
+    threshold: float
+
+    def __init__(self, width: int, height: int, last_x: int, last_y: int, threshold: float) -> None:
+        self.width = width
+        self.height = height
+        self.columns = last_x // width + 1
+        self.rows = last_y // height + 1
+        self.heads = []
+        self.links = []
+        self.threshold = threshold
+        self.heads.resize(self.columns * self.rows)
+
+    def _overlap(self, kept: list[CorrelationMatch], x: int, y: int, cx: int, cy: int) -> bool:
+        area: int = self.width * self.height
+        for row in range(max(0, cy - 1), min(self.rows, cy + 2)):
+            for col in range(max(0, cx - 1), min(self.columns, cx + 2)):
+                entry: int = self.heads[row * self.columns + col]
+                while entry > 0:
+                    previous: CorrelationMatch = kept[entry - 1]
+                    overlap_w: int = self.width - abs(x - previous.x)
+                    overlap_h: int = self.height - abs(y - previous.y)
+                    if overlap_w > 0 and overlap_h > 0:
+                        intersection: int = overlap_w * overlap_h
+                        if float(intersection) > self.threshold * float(2 * area - intersection):
+                            return True
+                    entry = self.links[entry - 1]
+        return False
+
+    def offer(self, kept: list[CorrelationMatch], x: int, y: int, score: float) -> None:
+        cx: int = x // self.width
+        cy: int = y // self.height
+        if not self._overlap(kept, x, y, cx, cy):
+            cell: int = cy * self.columns + cx
+            self.links.append(self.heads[cell])
+            kept.append(CorrelationMatch(x, y, score))
+            self.heads[cell] = len(kept)
+
+
+def _negative_score(hit: CorrelationMatch) -> float:
+    return -hit.score
+
+
+def _apply_nms(candidates: list[CorrelationMatch], width: int, height: int, last_x: int, last_y: int,
+               threshold: float) -> list[CorrelationMatch]:
+    candidates.sort(key=_negative_score)
+    grid: _NmsGrid = _NmsGrid(width, height, last_x, last_y, threshold)
+    result: list[CorrelationMatch] = []
+    for hit in candidates:
+        grid.offer(result, hit.x, hit.y, hit.score)
+    return result
+
+
+def _constant_matches(width: int, height: int, last_x: int, last_y: int, all: bool,
+                      threshold: float) -> list[CorrelationMatch]:
+    result: list[CorrelationMatch] = []
+    if not all:
+        result.append(CorrelationMatch(0, 0, 1.0))
+        return result
+    if threshold == 1.0 or (width == 1 and height == 1):
+        for y in range(last_y + 1):
+            for x in range(last_x + 1):
+                result.append(CorrelationMatch(x, y, 1.0))
+        return result
+    grid: _NmsGrid = _NmsGrid(width, height, last_x, last_y, threshold)
+    for y in range(last_y + 1):
+        for x in range(last_x + 1):
+            grid.offer(result, x, y, 1.0)
+    return result

@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+
+class _PeakAnchors:
+    low: int
+    high: int
+    check: int
+    base: int
+    span: int
+    delta: int
+
+    def __init__(self, needle: bytearray, width: int, height: int, needle_stride: int, image_stride: int) -> None:
+        self.low = 0
+        self.high = 0
+        self.check = 0
+        self.base = int(needle[0])
+        self.span = 0
+        self.delta = 0
+        high_value: int = self.base
+        for y in range(height):
+            a: int = y * needle_stride
+            b: int = y * image_stride
+            for x in range(width):
+                value: int = int(needle[a + x])
+                if value < self.base:
+                    self.base = value
+                    self.low = b + x
+                if value > high_value:
+                    high_value = value
+                    self.high = b + x
+        self.span = high_value - self.base
+        self.check = self.low
+        for y in range(height):
+            a2: int = y * needle_stride
+            b2: int = y * image_stride
+            for x in range(width):
+                index: int = b2 + x
+                if index != self.low and index != self.high:
+                    self.check = index
+                    self.delta = int(needle[a2 + x]) - self.base
+                    return
+
+
+def _confirms(image: bytearray, offset: int, stride: int, needle: bytearray, width: int, height: int,
+              needle_stride: int, anchors: _PeakAnchors, base: int, scale: int) -> bool:
+    for y in range(height):
+        src: int = offset + y * stride
+        ref: int = y * needle_stride
+        for x in range(width):
+            if (int(image[src + x]) - base) * anchors.span != (int(needle[ref + x]) - anchors.base) * scale:
+                return False
+    return True
+
+
+def _affine_peak(image: bytearray, width: int, height: int, stride: int, needle: bytearray,
+                 tw: int, th: int, ts: int) -> int:
+    """Return the first position whose normalized correlation is exactly one."""
+    anchors: _PeakAnchors = _PeakAnchors(needle, tw, th, ts, stride)
+    for y in range(height - th + 1):
+        start: int = y * stride
+        for x in range(width - tw + 1):
+            offset: int = start + x
+            base: int = int(image[offset + anchors.low])
+            scale: int = int(image[offset + anchors.high]) - base
+            if scale > 0 and (int(image[offset + anchors.check]) - base) * anchors.span == anchors.delta * scale:
+                if _confirms(image, offset, stride, needle, tw, th, ts, anchors, base, scale):
+                    return offset
+    return -1

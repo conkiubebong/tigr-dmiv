@@ -1,0 +1,184 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._image import _MAX_IMAGE_PIXELS, _RasterOutput
+from ._search import _plane
+from ._transforms import ImageRaster, _input
+from ._vendor.vision.image import CorrelationMatch, match_template_gray8
+
+
+class NamedImageTemplate:
+    """A display name and encoded image bytes owned by this template."""
+    name: str
+    data: list[int]
+
+    def __init__(self, name: str, data: list[int]) -> None:
+        self.name = name
+        self.data = data
+
+
+class ImageCorrelationOptions:
+    """Thresholds, search extent and result mode for multiple templates."""
+    x: int
+    y: int
+    width: int
+    height: int
+    threshold: float
+    nms_threshold: float
+    find_all: bool
+
+    def __init__(self) -> None:
+        self.x = 0
+        self.y = 0
+        self.width = 0
+        self.height = 0
+        self.threshold = 0.85
+        self.nms_threshold = 0.3
+        self.find_all = True
+
+
+class ImageDetection:
+    """One template's top-left coordinates, dimensions and correlation."""
+    name: str
+    x: int
+    y: int
+    width: int
+    height: int
+    confidence: float
+
+    def __init__(self, name: str, x: int, y: int, width: int, height: int, confidence: float) -> None:
+        self.name = name
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+        self.confidence = confidence
+
+
+class ImageDetections:
+    """Matches in descending confidence order and an optional RGB8 overlay.
+
+    With drawing disabled, annotated has zero width and height.
+    """
+    matches: list[ImageDetection]
+    annotated: ImageRaster
+
+    def __init__(self, matches: list[ImageDetection], annotated: ImageRaster) -> None:
+        self.matches = matches
+        self.annotated = annotated
+
+
+def _negative_confidence(hit: ImageDetection) -> float:
+    return -hit.confidence
+
+
+_TEXT_CHARS: str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-_.:% ?"
+_GLYPHS: list[int] = [
+    0x3a33ae62e, 0x1084f90c4, 0x7c222222e, 0x3a306111f, 0x211f4a988, 0x3a3083c3f,
+    0x3a317844c, 0x08422221f, 0x3a317462e, 0x1910f462e, 0x4631fc62e, 0x3e317c62f,
+    0x3a210862e, 0x3e318c62f, 0x7c217843f, 0x04217843f, 0x7a31e862e, 0x4631fc631,
+    0x38842108e, 0x3a3184210, 0x452519531, 0x7c2108421, 0x4631ad771, 0x4631cd671,
+    0x3a318c62e, 0x04217c62f, 0x59358c62e, 0x45257c62f, 0x3e107043e, 0x10842109f,
+    0x3a318c631, 0x11518c631, 0x4775ac631, 0x462a22a31, 0x108422a31, 0x7c222221f,
+    0x0000f8000, 0x7c0000000, 0x18c000000, 0x008401080, 0x674222173, 0x000000000,
+    0x10042222e,
+]
+
+
+def _mark(pixels: bytearray, width: int, height: int, x: int, y: int, red: bool) -> None:
+    if x >= 0 and x < width and y >= 0 and y < height:
+        at: int = (y * width + x) * 3
+        pixels[at] = u8(255) if red else u8(0)
+        pixels[at + 1] = u8(0) if red else u8(255)
+        pixels[at + 2] = u8(0)
+
+
+def _glyph(c: str) -> int:
+    n: int = ord(c)
+    letter: str = chr(n - 32) if n >= 97 and n <= 122 else c
+    for i in range(len(_TEXT_CHARS)):
+        if _TEXT_CHARS[i] == letter:
+            return _GLYPHS[i]
+    return _GLYPHS[len(_TEXT_CHARS) - 1]
+
+
+def _label(pixels: bytearray, width: int, height: int, hit: ImageDetection) -> None:
+    scale: int = int(hit.confidence * 1000.0 + 0.5)
+    label: str = hit.name + ": " + str(scale // 10) + "." + str(scale % 10) + "%"
+    x: int = hit.x
+    y: int = hit.y - 8 if hit.y >= 8 else hit.y + 3
+    for i in range(len(label)):
+        if x >= width:
+            break
+        glyph: int = _glyph(label[i])
+        for row in range(7):
+            for col in range(5):
+                if glyph & (1 << (row * 5 + col)) != 0:
+                    _mark(pixels, width, height, x + col, y + row, False)
+        x += 6
+
+
+def _draw(pixels: bytearray, width: int, height: int, hits: list[ImageDetection]) -> None:
+    for hit in hits:
+        right: int = hit.x + hit.width - 1
+        bottom: int = hit.y + hit.height - 1
+        for x in range(hit.x, right + 1):
+            _mark(pixels, width, height, x, hit.y, False)
+            _mark(pixels, width, height, x, bottom, False)
+        for y in range(hit.y, bottom + 1):
+            _mark(pixels, width, height, hit.x, y, False)
+            _mark(pixels, width, height, right, y, False)
+        _label(pixels, width, height, hit)
+        cx: int = hit.x + hit.width // 2
+        cy: int = hit.y + hit.height // 2
+        for dy in range(-3, 4):
+            for dx in range(-3, 4):
+                if dx * dx + dy * dy <= 9:
+                    _mark(pixels, width, height, cx + dx, cy + dy, True)
+
+
+def _annotation(image: _RasterOutput, hits: list[ImageDetection], draw: bool) -> ImageRaster:
+    if not draw:
+        empty: bytearray = bytearray(0)
+        return ImageRaster(0, 0, 3, 8, empty)
+    rgb: bytearray = _plane(image, 0, 0, image.width, image.height, 3)
+    _draw(rgb, image.width, image.height, hits)
+    return ImageRaster(image.width, image.height, 3, 8, rgb)
+
+
+def _collect(gray: bytearray, width: int, height: int, templates: list[NamedImageTemplate],
+             options: ImageCorrelationOptions, max_pixels: int) -> list[ImageDetection]:
+    results: list[ImageDetection] = []
+    for source_template in templates:
+        needle: _RasterOutput = _input(source_template.data, max_pixels)
+        if needle.width <= width and needle.height <= height:
+            template: bytearray = _plane(needle, 0, 0, needle.width, needle.height, 1)
+            matches: list[CorrelationMatch] = match_template_gray8(gray, width, height, width, template, needle.width,
+                                            needle.height, needle.width, options.threshold, options.find_all, options.nms_threshold)
+            for hit in matches:
+                results.append(ImageDetection(source_template.name, hit.x + options.x, hit.y + options.y,
+                                              needle.width, needle.height, hit.score))
+    results.sort(key=_negative_confidence)
+    return results
+
+
+def detect_image_templates(source: list[int], templates: list[NamedImageTemplate], options: ImageCorrelationOptions,
+                           draw: bool = False, max_pixels: int = _MAX_IMAGE_PIXELS) -> ImageDetections:
+    """Decode the source once and search each named template as Gray8.
+
+    Thresholds use [0, 1]. NMS is applied within each template independently.
+    A template larger than the selected source region yields no matches.
+    An empty rectangle selects the full image. Detected coordinates refer to
+    the full source. Drawing returns a new RGB8 overlay with boxes and labels.
+    """
+    if not (options.threshold >= 0.0 and options.threshold <= 1.0 and
+            options.nms_threshold >= 0.0 and options.nms_threshold <= 1.0):
+        raise ValueError("match and NMS thresholds must be between zero and one")
+    image: _RasterOutput = _input(source, max_pixels)
+    full: bool = options.x == 0 and options.y == 0 and options.width == 0 and options.height == 0
+    width: int = image.width if full else options.width
+    height: int = image.height if full else options.height
+    if options.x < 0 or options.y < 0 or width < 1 or height < 1 or width > image.width - options.x or height > image.height - options.y:
+        raise ValueError("image search region is outside the source image")
+    gray: bytearray = _plane(image, options.x, options.y, width, height, 1)
+    results: list[ImageDetection] = _collect(gray, width, height, templates, options, max_pixels)
+    annotated: ImageRaster = _annotation(image, results, draw)
+    return ImageDetections(results, annotated)

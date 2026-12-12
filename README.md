@@ -134,6 +134,23 @@ The muxer keeps each track's coded packet order and rounds presentation timestam
 
 The input must be a self-contained file with at most 32 nonempty supported tracks, one sample description per track and at most one million packets across all tracks. Fragmented and hybrid files carry the initialization and media fragments in the same file. A zero-duration normal-rate media edit in a fragmented initialization maps media from its start time through the last fragment. For a packet stored with duration zero, the muxer uses the next positive DTS interval or the track's first established duration. Metadata such as rotation matrices, chapters and arbitrary tags is outside the conversion. On Windows and Linux x64 the CLI loads a bounded movie index, reads one fragment at a time for all tracks, copies payloads through one 1 MiB buffer and publishes the destination exclusively. The other entry point uses full-file I/O and a 128 MiB output limit. [ISO BMFF byte stream format](https://www.w3.org/TR/mse-byte-stream-format-isobmff/#iso-init-segments)
 
+
+## Android screenshots and image matching
+
+```sh
+adb exec-out screencap -p > screen.png
+dmiv image-crop screen.png 120 540 64 48 icon.pam
+dmiv image-gray screen.png screen.pgm
+dmiv image-find screen.png icon.pam --gray --min-score 95 --roi 100 500 500 400
+dmiv image-match screen.png --template icon icon.pam other.png --threshold 0.85 --draw marked.ppm
+```
+
+`image-find` compares RGB8 or Gray8 and returns the best result as JSON. The default score of 100% requires exact samples in the selected mode. Lower `--min-score` accepts up to the corresponding normalized absolute pixel error. Coordinates include the source-region offset. Gray comparison reduces the number of channels, and distinct colors can have the same gray value. Templates use their stored size and orientation.
+
+`image-match` uses grayscale zero-mean normalized correlation on the Windows and Linux x64 CLI. The default threshold is 0.85. Available options include `--best` for one result per template, `--nms` with default 0.3, `--roi`, and `--draw` for a PPM with rectangles, labels and centers. It emits name, coordinates, size, center, box and confidence as JSON. Both image-find and image-match return successful empty results when there is no match. The portable build supports image-find and grayscale conversion.
+
+`adb exec-out screencap > screen.raw` captures raw Android pixels. Use `dmiv screencap-decode screen.raw screen.pam` for either raw header size. It decodes RGB565, RGB888, RGBX8888, RGBA8888, BGRA8888 and RGBA1010102 to PPM or PAM. The raw dataspace field is read without color conversion. [Android screencap source](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/cmds/screencap/screencap.cpp) · [OpenCV matching formula](https://docs.opencv.org/4.x/df/dfb/group__imgproc__object.html)
+
 ## BMP rasters
 
 `image-decode` accepts Windows BMP palette, RGB555, BGR, BGRX, RLE4, RLE8 and 16/32-bit bitfield rasters, including explicit alpha, plus uncompressed OS/2 1.x core headers. The output uses top-to-bottom PPM or RGBA PAM. Crop, resize and compositing accept the same BMP inputs. Windows and Linux x64 probe the header from a bounded prefix and export uncompressed BGR24 and BGRX32 scanlines through two 1 MiB regions when the source row fits. Other encodings use the portable decoder. `bmp-encode` writes an 8-bit grayscale palette, 24-bit BGR, or V5 bitfields with explicit alpha from 8-bit binary Netpbm. [BMP format](https://learn.microsoft.com/en-us/windows/win32/gdi/bitmap-storage)

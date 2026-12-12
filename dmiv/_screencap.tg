@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._image import _MAX_IMAGE_PIXELS
+from ._transforms import ImageRaster
+
+
+def _octet(data: list[int], at: int) -> int:
+    value: int = data[at]
+    if value < 0 or value > 255:
+        raise ValueError("Android screencap contains a non-octet")
+    return value
+
+
+def _le32(data: list[int], at: int) -> int:
+    return _octet(data, at) | (_octet(data, at + 1) << 8) | (_octet(data, at + 2) << 16) | (_octet(data, at + 3) << 24)
+
+
+def _scale(value: int, maximum: int) -> u8:
+    return u8((value * 255 + maximum // 2) // maximum)
+
+
+def decode_android_screencap(data: list[int], max_pixels: int = _MAX_IMAGE_PIXELS) -> ImageRaster:
+    """Decode raw Android screencap octets with a 12- or 16-byte header.
+
+    Supports RGB565, RGB888, RGBX8888, RGBA8888, BGRA8888 and RGBA1010102.
+    Output uses packed RGB8 or RGBA8. The optional dataspace field does not
+    trigger color conversion. Invalid geometry, format or length raises ValueError.
+    """
+    if len(data) < 12:
+        raise ValueError("truncated Android screencap header")
+    width: int = _le32(data, 0)
+    height: int = _le32(data, 4)
+    kind: int = _le32(data, 8)
+    if width < 1 or height < 1 or max_pixels < 1 or width > min(max_pixels, 2305843009213693951) // height:
+        raise ValueError("invalid Android screencap geometry or pixel budget")
+    if kind != 1 and kind != 2 and kind != 3 and kind != 4 and kind != 5 and kind != 43:
+        raise ValueError("unsupported Android screencap pixel format")
+    step: int = 2 if kind == 4 else 3 if kind == 3 else 4
+    channels: int = 4 if (kind == 1 or kind == 5 or kind == 43) else 3
+    count: int = width * height
+    start: int = len(data) - count * step
+    if start != 12 and start != 16:
+        raise ValueError("Android screencap size does not match its header")
+    if start == 16:
+        dataspace: int = _le32(data, 12)
+    pixels: bytearray = bytearray(count * channels)
+    for i in range(count):
+        at: int = start + i * step
+        target: int = i * channels
+        if kind == 4:
+            word: int = _octet(data, at) | (_octet(data, at + 1) << 8)
+            pixels[target] = _scale(word >> 11, 31)
+            pixels[target + 1] = _scale((word >> 5) & 63, 63)
+            pixels[target + 2] = _scale(word & 31, 31)
+        elif kind == 43:
+            wide: int = _le32(data, at)
+            pixels[target] = _scale(wide & 1023, 1023)
+            pixels[target + 1] = _scale((wide >> 10) & 1023, 1023)
+            pixels[target + 2] = _scale((wide >> 20) & 1023, 1023)
+            pixels[target + 3] = u8((wide >> 30) * 85)
+        else:
+            r: int = 2 if kind == 5 else 0
+            pixels[target] = u8(_octet(data, at + r))
+            pixels[target + 1] = u8(_octet(data, at + 1))
+            pixels[target + 2] = u8(_octet(data, at + 2 - r))
+            if channels == 4:
+                pixels[target + 3] = u8(_octet(data, at + 3))
+    return ImageRaster(width, height, channels, 8, pixels)

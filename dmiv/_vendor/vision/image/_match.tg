@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._shape import _plane_row_bytes
+
+
+class TemplateMatch:
+    """Top-left coordinates and sum of absolute channel differences.
+
+    A result with no eligible location has x, y and sad all equal to -1.
+    """
+    x: int
+    y: int
+    sad: int
+
+    def __init__(self) -> None:
+        self.x = -1
+        self.y = -1
+        self.sad = -1
+
+
+class _TemplateLayout:
+    width: int
+    height: int
+    stride: int
+    row_bytes: int
+    pixel_bytes: int
+
+    def __init__(self, width: int, height: int, stride: int, row_bytes: int, pixel_bytes: int) -> None:
+        self.width = width
+        self.height = height
+        self.stride = stride
+        self.row_bytes = row_bytes
+        self.pixel_bytes = pixel_bytes
+
+
+def _window_sad(image: bytearray, offset: int, stride: int, needle: bytearray, layout: _TemplateLayout,
+                ceiling: int) -> int:
+    total: int = 0
+    for y in range(layout.height):
+        start: int = y * layout.stride
+        row: int = offset + y * stride
+        for i in range(layout.row_bytes):
+            total += abs(int(image[row + i]) - int(needle[start + i]))
+            if total > ceiling:
+                return -1
+    return total
+
+
+def _exact(image: bytearray, width: int, height: int, stride: int, needle: bytearray,
+           layout: _TemplateLayout, hit: TemplateMatch) -> None:
+    mid_y: int = layout.height // 2
+    mid_x: int = layout.width // 2 * layout.pixel_bytes
+    shift: int = mid_y * stride + mid_x
+    center: u8 = needle[mid_y * layout.stride + mid_x]
+    start: u8 = needle[0]
+    for y in range(height - layout.height + 1):
+        offset: int = y * stride
+        for x in range(width - layout.width + 1):
+            if image[offset + shift] == center and image[offset] == start:
+                if _window_sad(image, offset, stride, needle, layout, 0) == 0:
+                    hit.x = x
+                    hit.y = y
+                    hit.sad = 0
+                    return
+            offset += layout.pixel_bytes
+
+
+def _pixel_sum(data: bytearray, at: int, channels: int) -> int:
+    total: int = 0
+    for i in range(channels):
+        total += int(data[at + i])
+    return total
+
+
+def _template_sum(needle: bytearray, layout: _TemplateLayout) -> int:
+    result: int = 0
+    for y in range(layout.height):
+        start: int = y * layout.stride
+        for i in range(layout.row_bytes):
+            result += int(needle[start + i])
+    return result
+
+
+def _start_columns(image: bytearray, sums: list[int], width: int, stride: int, layout: _TemplateLayout) -> None:
+    for y in range(layout.height):
+        at: int = y * stride
+        for x in range(width):
+            sums[x] += _pixel_sum(image, at, layout.pixel_bytes)
+            at += layout.pixel_bytes
+
+
+def _slide_columns(image: bytearray, sums: list[int], width: int, stride: int, layout: _TemplateLayout,
+                   y: int) -> None:
+    first: int = y * stride
+    following: int = (y + layout.height) * stride
+    for x in range(width):
+        sums[x] += _pixel_sum(image, following, layout.pixel_bytes) - _pixel_sum(image, first, layout.pixel_bytes)
+        first += layout.pixel_bytes
+        following += layout.pixel_bytes
+
+
+def _approximate(image: bytearray, width: int, height: int, stride: int, needle: bytearray,
+                 layout: _TemplateLayout, ceiling: int, hit: TemplateMatch) -> None:
+    needle_sum: int = _template_sum(needle, layout)
+    columns: list[int] = []
+    columns.resize(width)
+    _start_columns(image, columns, width, stride, layout)
+    left: int = 0
+    for x in range(layout.width):
+        left += columns[x]
+    last_y: int = height - layout.height
+    last_x: int = width - layout.width
+    limit: int = ceiling
+    for y in range(last_y + 1):
+        sum: int = left
+        offset: int = y * stride
+        for x in range(last_x + 1):
+            # Triangle inequality makes the difference of sums a lower bound.
+            if abs(sum - needle_sum) <= limit:
+                sad: int = _window_sad(image, offset, stride, needle, layout, limit)
+                if sad >= 0:
+                    hit.x = x
+                    hit.y = y
+                    hit.sad = sad
+                    if sad == 0:
+                        return
+                    limit = sad - 1
+            if x < last_x:
+                sum += columns[x + layout.width] - columns[x]
+            offset += layout.pixel_bytes
+        if y < last_y:
+            _slide_columns(image, columns, width, stride, layout, y)
+            left = 0
+            for i in range(layout.width):
+                left += columns[i]
+
+
+def find_template(image: bytearray, width: int, height: int, stride: int,
+                  needle: bytearray, needle_width: int, needle_height: int, needle_stride: int,
+                  channels: int, max_sad: int = 0) -> TemplateMatch:
+    """Find the lowest absolute-difference score within max_sad.
+
+    Accepts Gray8, GrayAlpha8, RGB8 or RGBA8 with matching channel counts.
+    Strides are bytes and may include padding. Every channel contributes equally.
+    Ties select the topmost then leftmost match. The input planes are borrowed
+    and never changed. Invalid buffer geometry or a negative threshold raises
+    ValueError. A template larger than the image has no eligible location.
+    """
+    if channels < 1 or channels > 4 or max_sad < 0:
+        raise ValueError("invalid template channels or difference threshold")
+    _plane_row_bytes(len(image), width, height, stride, channels)
+    row_bytes: int = _plane_row_bytes(len(needle), needle_width, needle_height, needle_stride, channels)
+    if needle_height > 36170086419038336 // row_bytes:
+        raise ValueError("template difference exceeds the supported integer range")
+    hit: TemplateMatch = TemplateMatch()
+    if needle_width > width or needle_height > height:
+        return hit
+    layout: _TemplateLayout = _TemplateLayout(needle_width, needle_height, needle_stride, row_bytes, channels)
+    if max_sad == 0:
+        _exact(image, width, height, stride, needle, layout, hit)
+    else:
+        _approximate(image, width, height, stride, needle, layout, max_sad, hit)
+    return hit

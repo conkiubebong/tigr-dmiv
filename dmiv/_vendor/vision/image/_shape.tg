@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+
+def _plane_row_bytes(length: int, width: int, height: int, stride: int, pixel_bytes: int) -> int:
+    if width < 1 or height < 1 or pixel_bytes < 1 or stride < pixel_bytes or width > stride // pixel_bytes:
+        raise ValueError("invalid image plane shape")
+    if height > length // stride:
+        raise ValueError("image plane storage is too short")
+    return width * pixel_bytes

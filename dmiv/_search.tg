@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._image import _MAX_IMAGE_PIXELS, _RasterOutput
+from ._transforms import ImageRaster, _crop, _input
+from ._vendor.vision.image import TemplateMatch, find_template
+
+
+class ImageSearchOptions:
+    """Search mode, minimum score in basis points and optional source rectangle."""
+    grayscale: bool
+    min_score: int
+    x: int
+    y: int
+    width: int
+    height: int
+
+    def __init__(self) -> None:
+        self.grayscale = False
+        self.min_score = 10000
+        self.x = 0
+        self.y = 0
+        self.width = 0
+        self.height = 0
+
+
+class ImageMatch:
+    """Located rectangle, absolute difference and score in basis points.
+
+    Locations and scores are -1 if no candidate meets the minimum score.
+    Width and height describe the template.
+    """
+    x: int
+    y: int
+    width: int
+    height: int
+    sad: int
+    score: int
+
+    def __init__(self, width: int, height: int) -> None:
+        self.x = -1
+        self.y = -1
+        self.width = width
+        self.height = height
+        self.sad = -1
+        self.score = -1
+
+
+def _byte_sample(data: bytearray, at: int, step: int) -> int:
+    high: int = int(data[at])
+    return high if step == 1 else (high * 256 + int(data[at + 1]) + 128) // 257
+
+
+def _plane(raster: _RasterOutput, x: int, y: int, width: int, height: int, channels: int) -> bytearray:
+    raw: bytearray = _crop(raster, x, y, width, height)
+    if raster.channels == channels and raster.depth == 8:
+        return raw
+    count: int = width * height
+    step: int = raster.depth // 8
+    color: bool = raster.channels >= 3
+    source: int = 0
+    target: int = 0
+    out: bytearray = bytearray(count * channels)
+    for i in range(count):
+        red: int = _byte_sample(raw, source, step)
+        green: int = _byte_sample(raw, source + step, step) if color else red
+        blue: int = _byte_sample(raw, source + step * 2, step) if color else red
+        if channels == 1:
+            out[target] = u8((77 * red + 150 * green + 29 * blue + 128) >> 8)
+        else:
+            out[target] = u8(red)
+            out[target + 1] = u8(green)
+            out[target + 2] = u8(blue)
+        source += raster.channels * step
+        target += channels
+    return out
+
+
+def grayscale_image(data: list[int], max_pixels: int = _MAX_IMAGE_PIXELS) -> ImageRaster:
+    """Decode a supported image into tightly packed Gray8 in stored row order.
+
+    RGB is converted with weights 77, 150 and 29 over 256. Alpha is ignored.
+    Sixteen-bit inputs are rounded to eight bits before conversion.
+    """
+    raster: _RasterOutput = _input(data, max_pixels)
+    pixels: bytearray = _plane(raster, 0, 0, raster.width, raster.height, 1)
+    return ImageRaster(raster.width, raster.height, 1, 8, pixels)
+
+
+def find_image_template(source: list[int], template: list[int], options: ImageSearchOptions,
+                        max_pixels: int = _MAX_IMAGE_PIXELS) -> ImageMatch:
+    """Find the best same-scale rectangle at or above the minimum similarity.
+
+    The score is 10000 minus the absolute channel error as a fraction of
+    maximum possible error, rounded down in basis points. Both decoded images
+    are compared as RGB8 or Gray8. Alpha does not affect the score. A rectangle
+    with zero width and height and origin (0, 0) selects the whole image.
+    Coordinates in the result are relative to the original source image.
+    """
+    if options.min_score < 0 or options.min_score > 10000:
+        raise ValueError("image similarity must be from 0 to 100 percent")
+    image: _RasterOutput = _input(source, max_pixels)
+    needle: _RasterOutput = _input(template, max_pixels)
+    full: bool = options.width == 0 and options.height == 0 and options.x == 0 and options.y == 0
+    width: int = image.width if full else options.width
+    height: int = image.height if full else options.height
+    if options.x < 0 or options.y < 0 or width < 1 or height < 1 or width > image.width - options.x or height > image.height - options.y:
+        raise ValueError("image search region is outside the source image")
+    result: ImageMatch = ImageMatch(needle.width, needle.height)
+    if needle.width > width or needle.height > height:
+        return result
+    channels: int = 1 if options.grayscale else 3
+    hay: bytearray = _plane(image, options.x, options.y, width, height, channels)
+    pattern: bytearray = _plane(needle, 0, 0, needle.width, needle.height, channels)
+    max_error: int = needle.width * needle.height * channels * 255
+    max_sad: int = max_error * (10000 - options.min_score) // 10000
+    hit: TemplateMatch = find_template(hay, width, height, width * channels,
+                                       pattern, needle.width, needle.height, needle.width * channels,
+                                       channels, max_sad)
+    if hit.sad >= 0:
+        result.x = hit.x + options.x
+        result.y = hit.y + options.y
+        result.sad = hit.sad
+        result.score = 10000 - (hit.sad * 10000 + max_error - 1) // max_error
+    return result

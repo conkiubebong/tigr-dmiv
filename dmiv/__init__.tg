@@ -9,6 +9,9 @@ from ._matroska_tracks import MatroskaTrack
 from ._mkv_mux import mp4_to_matroska
 from ._avc import mp4_avc_annexb
 from ._image import JpegImage, PngImage, decode_image, decode_png_image
+from ._detections import ImageCorrelationOptions, ImageDetection, ImageDetections, NamedImageTemplate, detect_image_templates
+from ._search import ImageMatch, ImageSearchOptions, find_image_template, grayscale_image
+from ._screencap import decode_android_screencap
 from ._composite import composite_image_over
 from ._transforms import ImageRaster, crop_image, resize_image_area
 from ._pnm import encode_pnm_bmp, encode_pnm_gif, encode_pnm_jpeg, encode_pnm_png

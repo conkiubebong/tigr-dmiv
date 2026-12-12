@@ -1,0 +1,99 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import fs
+from dmiv._detections import ImageCorrelationOptions, ImageDetection, ImageDetections, NamedImageTemplate, detect_image_templates
+from dmiv._probe import _read_local_file
+from dmiv._transforms import ImageRaster
+
+
+def _json_string(value: str) -> str:
+    result: str = '"'
+    hex_digits: str = "0123456789abcdef"
+    for i in range(len(value)):
+        char: str = value[i]
+        code: int = ord(char)
+        if code < 32:
+            result += "\\u00" + hex_digits[code >> 4] + hex_digits[code & 15]
+        else:
+            if code == 34 or code == 92:
+                result += "\\"
+            result += char
+    return result + '"'
+
+
+def _print_detections(hits: list[ImageDetection]) -> None:
+    print("[")
+    for i in range(len(hits)):
+        hit: ImageDetection = hits[i]
+        center: str = "[" + str(hit.x + hit.width // 2) + "," + str(hit.y + hit.height // 2) + "]"
+        box: str = "[" + str(hit.x) + "," + str(hit.y) + "," + str(hit.x + hit.width) + "," + str(hit.y + hit.height) + "]"
+        score: int = int(hit.confidence * 10000.0 + 0.5)
+        decimal: str = str(10000 + score % 10000)[1:]
+        suffix: str = "," if i + 1 < len(hits) else ""
+        print('{"name":' + _json_string(hit.name) + ',"x":' + str(hit.x) + ',"y":' + str(hit.y) +
+              ',"width":' + str(hit.width) + ',"height":' + str(hit.height) +
+              ',"center":' + center + ',"box":' + box + ',"confidence":' + str(score // 10000) + "." + decimal + "}" + suffix)
+    print("]")
+
+
+def _name(path: str) -> str:
+    start: int = 0
+    for i in range(len(path)):
+        if path[i] == "/" or ord(path[i]) == 92:
+            start = i + 1
+    return path[start:]
+
+
+def _add_template(templates: list[NamedImageTemplate], name: str, path: str) -> None:
+    raw: list[int] = _read_local_file(path)
+    templates.append(NamedImageTemplate(name, raw))
+
+
+def image_match_file(args: list[str], first: int, store_raster: Callable[[ImageRaster, str], None]) -> None:
+    options: ImageCorrelationOptions = ImageCorrelationOptions()
+    templates: list[NamedImageTemplate] = []
+    have_threshold: bool = False
+    have_nms: bool = False
+    target: str = ""
+    at: int = first + 2
+    while at < len(args):
+        flag: str = args[at]
+        if flag == "--threshold" and not have_threshold and at + 1 < len(args):
+            options.threshold = float(args[at + 1])
+            have_threshold = True
+            at += 2
+        elif flag == "--nms" and not have_nms and at + 1 < len(args):
+            options.nms_threshold = float(args[at + 1])
+            have_nms = True
+            at += 2
+        elif flag == "--best" and options.find_all:
+            options.find_all = False
+            at += 1
+        elif flag == "--roi" and options.width == 0 and at + 4 < len(args):
+            options.x = int(args[at + 1])
+            options.y = int(args[at + 2])
+            options.width = int(args[at + 3])
+            options.height = int(args[at + 4])
+            if options.width <= 0 or options.height <= 0:
+                raise ValueError("image match region requires a positive width and height")
+            at += 5
+        elif flag == "--draw" and target == "" and at + 1 < len(args) and args[at + 1] != "":
+            target = args[at + 1]
+            if fs.exists(target):
+                raise ValueError("output path already exists")
+            at += 2
+        elif flag == "--template" and at + 2 < len(args):
+            _add_template(templates, args[at + 1], args[at + 2])
+            at += 3
+        elif not flag.startswith("--"):
+            name: str = _name(flag)
+            _add_template(templates, name, flag)
+            at += 1
+        else:
+            raise ValueError("invalid or repeated image-match option")
+    if len(templates) == 0:
+        raise ValueError("image-match expects at least one template")
+    source: list[int] = _read_local_file(args[first + 1])
+    result: ImageDetections = detect_image_templates(source, templates, options, target != "")
+    if target != "":
+        store_raster(result.annotated, target)
+    _print_detections(result.matches)

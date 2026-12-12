@@ -123,6 +123,7 @@ jobs:
           tests="$PWD/tests"
           cd "$RUNNER_TEMP"
           python "$tests/cli_smoke.py" "$executable"
+          python "$tests/image_find_smoke.py" "$executable"
           python "$tests/png_smoke.py" "$executable"
           python "$tests/mp4_avc_smoke.py" "$executable"
           if [[ "$TARGET" == linux-x64 ]]; then
@@ -151,6 +152,7 @@ jobs:
               python "$tests/transform_smoke.py" "$executable" --exclusive
               python "$tests/tiff_smoke.py" "$executable" --exclusive
               python "$tests/bmp_smoke.py" "$executable" --exclusive
+              python "$tests/image_match_smoke.py" "$executable"
               ;;
             *)
               python "$tests/remux_mkv_smoke.py" "$executable"

@@ -16,6 +16,9 @@
 | `dmiv/_av1.tg` | AV1 OBU framing, configuration and sequence parsing, and seek-point validation |
 | `dmiv/_vendor/gif/` | Tigr Image GIF encoder, decoder, logical-screen compositing and LZW |
 | `dmiv/_vendor/png/_encoder.tg` | Tigr Image static PNG encoding with adaptive filters and Adam7 |
+| `dmiv/_search.tg`, `dmiv/_screencap.tg` | Grayscale conversion, exact and thresholded find, and Android raw raster import |
+| `dmiv/_detections.tg`, `cli/_match_cli.tg` | Named correlation search, drawing and JSON output |
+| `dmiv/_vendor/vision/image/` | Tigr Vision template matching kernels |
 | `dmiv/_composite.tg` | Mixed-layout image compositing with sample depth preservation |
 | `dmiv/_transforms.tg` | Format-independent crop and area resize for packed still-image rasters |
 | `dmiv/_vendor/pixels/` | Tigr Pixels interleaved crop and area kernels |

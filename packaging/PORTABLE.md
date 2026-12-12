@@ -33,6 +33,8 @@ TIFF export preserves 8-bit and 16-bit raster samples in PGM, PPM or PAM. Use `i
 
 Crop and area resize write PGM, PPM or PAM at the original sample depth. The coordinates and dimensions are in pixels. The resize target must fit within the original image. Windows and Linux x64 crop binary Netpbm files by reading just the selected row spans when the header fits the buffered prefix.
 
+Use `image-find` for exact or thresholded template matching, `image-gray` to write Gray8 PGM, and `screencap-decode` for raw Android screenshots. The Windows and Linux x64 executables also provide `image-match` with multiple templates, normalized correlation, overlap suppression and annotated PPM output.
+
 Layer compositing writes a straight-alpha RGBA PAM the size of the background. It keeps 16-bit depth when either source has 16-bit samples. A negative position places part of the layer beyond the top or left edge.
 
 The package includes the DMIV and codec dependency license notices. `BUILD.json` identifies the target and source revisions. Match the archive against the SHA-256 provided with the bundles.
