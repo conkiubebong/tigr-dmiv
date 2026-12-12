@@ -44,7 +44,7 @@ def initialization(*, audio=False, initial=None, extra_defaults=b"", mvex=True, 
     defaults = trex(VIDEO)
     if audio:
         tracks += trak(audio_id, audio=True)
-        defaults += trex(AUDIO, duration=23, size=3, flags=0)
+        defaults += trex(audio_id, duration=23, size=3, flags=0)
     return box(b"moov", tracks + (box(b"mvex", defaults + extra_defaults) if mvex else b""))
 
 
@@ -150,6 +150,23 @@ def check_hybrid(dmiv, source):
     packets(dmiv, source, 0, [(first, sample, 0, 0, 45, 1, True), (at, again, 45, 45, 40, 1, False)])
 
 
+def check_unsorted_track_ids(dmiv, source):
+    audio_id = 1
+    init = initialization(audio=True, audio_id=audio_id)
+    picture = lengths([b"\x65abc"], 2)
+    sound = b"aac"
+
+    def fragment(offset):
+        video = tfhd(moof=True, desc=2) + trun(1, offset=offset, first=0)
+        return moof(video, tfhd(audio_id) + trun(1))
+
+    part = fragment(len(fragment(0)) + 8)
+    start = len(init) + len(part) + 8
+    source.write_bytes(init + part + box(b"mdat", picture + sound))
+    packets(dmiv, source, 0, [(start, picture, 0, 0, 40, 2, True)])
+    packets(dmiv, source, 1, [(start + len(picture), sound, 0, 0, 23, 1, True)])
+
+
 def check_errors(dmiv, source):
     init = initialization()
     sample = lengths([b"\x65xyz"], 2)
@@ -220,6 +237,7 @@ def check(dmiv, sparse):
         assert output.read_bytes() == config + START + b"\x65abc" + START + b"\x41def" + config + START + b"\x65last"
         output.unlink()
         check_hybrid(dmiv, source)
+        check_unsorted_track_ids(dmiv, source)
         check_errors(dmiv, source)
         if sparse:
             check_sparse(dmiv, source, output)

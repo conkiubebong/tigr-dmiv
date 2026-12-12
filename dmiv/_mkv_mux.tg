@@ -3,7 +3,7 @@ from ._avc import _avc_entry, _avc_record, _configuration
 from ._bmff import _Box, _Layout, _box, _find_child, _read_box, _u32
 from ._ebml import _SEGMENT, _CLUSTER
 from ._ebml_write import _append_be, _append_bytes, _patch_element_size, _write_element, _write_uint
-from ._matroska_write import _MuxFormat, _mkv_cue, _mkv_document_header, _mkv_frame_header, _mkv_seek_head, _mkv_segment_info, _mkv_track_entry
+from ._matroska_write import _MuxFormat, _MuxVideoFormat, _mkv_cue, _mkv_document_header, _mkv_frame_header, _mkv_seek_head, _mkv_segment_info, _mkv_track_entry
 from ._mkv_timeline import _FrameTime, _TrackEdit, _clock_sum, _map_frame_time, _media_ns, _mkv_ticks, _track_edit
 from ._mp4 import _MAX_MP4_PACKETS, _collect_track_index, _memory_demux_layout
 from ._mp4_packets import Mp4Packet, Mp4PacketIndex, Mp4SampleDescription
@@ -14,7 +14,7 @@ _CLUSTER_SPAN: int = 10000 # one second at the chosen segment tick
 _MAX_MUX_TRACKS: int = 32
 
 
-def _aspect_ratio(data: list[int], children: _Box, format: _MuxFormat) -> None:
+def _aspect_ratio(data: list[int], children: _Box, format: _MuxVideoFormat) -> None:
     aspect: _Box = _find_child(data, children, 0x70617370) # pasp
     if aspect.kind == 0:
         return
@@ -38,7 +38,7 @@ def _aspect_ratio(data: list[int], children: _Box, format: _MuxFormat) -> None:
     format.display_height = height // a
 
 
-def _cicp_properties(data: list[int], children: _Box, format: _MuxFormat) -> None:
+def _cicp_properties(data: list[int], children: _Box, format: _MuxVideoFormat) -> None:
     colr: _Box = _find_child(data, children, 0x636f6c72)
     if colr.kind == 0:
         return
@@ -69,13 +69,13 @@ def _read_mux_format(data: list[int], index: Mp4PacketIndex, origin: int) -> _Mu
         if avcc.end - avcc.body > 1048576:
             raise ValueError("Matroska AVC configuration exceeds its budget")
         _configuration(data, desc, origin)
-        format.width = (data[entry.body + 24] << 8) | data[entry.body + 25]
-        format.height = (data[entry.body + 26] << 8) | data[entry.body + 27]
-        if format.width == 0 or format.height == 0:
+        format.video.width = (data[entry.body + 24] << 8) | data[entry.body + 25]
+        format.video.height = (data[entry.body + 26] << 8) | data[entry.body + 27]
+        if format.video.width == 0 or format.video.height == 0:
             raise ValueError("invalid AVC coded dimensions")
         children: _Box = _Box(entry.kind, entry.start, entry.body + 78, entry.end)
-        _aspect_ratio(data, children, format)
-        _cicp_properties(data, children, format)
+        _aspect_ratio(data, children, format.video)
+        _cicp_properties(data, children, format.video)
         format.codec = "V_MPEG4/ISO/AVC"
         _append_bytes(format.config, data, avcc.body, avcc.end - avcc.body)
     elif index.kind == "audio":
@@ -242,6 +242,18 @@ class _MkvPlan:
     framing: list[int]
     copies: list[_MuxCopy]
     footer: list[int]
+    total_size: int
+
+    def __init__(self) -> None:
+        self.prefix = []
+        self.framing = []
+        self.copies = []
+        self.footer = []
+        self.total_size = 0
+
+
+class _ClusterWriter:
+    """Working state released as soon as the copy plan is built."""
     cues: list[int]
     group: list[int]
     position: int
@@ -250,65 +262,60 @@ class _MkvPlan:
     cluster_body_at: int
     cluster_size_field: int
     last_cue: int
-    total_size: int
 
-    def __init__(self) -> None:
-        self.prefix = []
-        self.framing = []
-        self.copies = []
-        self.footer = []
+    def __init__(self, position: int) -> None:
         self.cues = []
         self.group = []
-        self.position = 0
+        self.position = position
         self.cluster_time = 0
         self.cluster_at = 0
         self.cluster_body_at = 0
         self.cluster_size_field = -1
         self.last_cue = -1
-        self.total_size = 0
 
 
-def _close_cluster(plan: _MkvPlan) -> None:
-    if plan.cluster_size_field >= 0:
-        _patch_element_size(plan.framing, plan.cluster_size_field, plan.position - plan.cluster_body_at)
+def _close_cluster(framing: list[int], writer: _ClusterWriter) -> None:
+    if writer.cluster_size_field >= 0:
+        _patch_element_size(framing, writer.cluster_size_field, writer.position - writer.cluster_body_at)
 
 
-def _start_cluster(plan: _MkvPlan, pts: int, decode: int) -> None:
-    _close_cluster(plan)
-    base: int = max(plan.cluster_time, min(pts, decode))
+def _start_cluster(framing: list[int], writer: _ClusterWriter, pts: int, decode: int) -> None:
+    _close_cluster(framing, writer)
+    base: int = max(writer.cluster_time, min(pts, decode))
     base = max(base, pts - 32767)
     if pts - base < -32768:
         raise ValueError("MP4 frame reordering exceeds the Matroska cluster clock")
-    at: int = len(plan.framing)
-    plan.cluster_at = plan.position
-    plan.cluster_body_at = _clock_sum(plan.position, 12)
-    plan.cluster_time = base
-    _append_be(plan.framing, _CLUSTER, 4)
-    plan.cluster_size_field = len(plan.framing)
-    _append_be(plan.framing, 0, 8)
-    _write_uint(plan.framing, 0xe7, base)
-    plan.position = _clock_sum(plan.position, len(plan.framing) - at)
+    at: int = len(framing)
+    writer.cluster_at = writer.position
+    writer.cluster_body_at = _clock_sum(writer.position, 12)
+    writer.cluster_time = base
+    _append_be(framing, _CLUSTER, 4)
+    writer.cluster_size_field = len(framing)
+    _append_be(framing, 0, 8)
+    _write_uint(framing, 0xe7, base)
+    writer.position = _clock_sum(writer.position, len(framing) - at)
 
 
-def _mux_sample(plan: _MkvPlan, track: _MuxTrack, index: Mp4PacketIndex, number: int, timeline: _Timeline, time: _FrameTime) -> None:
+def _mux_sample(plan: _MkvPlan, writer: _ClusterWriter, track: _MuxTrack, index: Mp4PacketIndex,
+                number: int, timeline: _Timeline, time: _FrameTime) -> None:
     packet: Mp4Packet = index.packets[track.cursor]
     _mux_frame_time(index, track, track.cursor, time)
     pts: int = _mkv_ticks(_clock_sum(time.pts, timeline.shift))
     decode: int = _mkv_ticks(max(0, _clock_sum(track.next_dts, timeline.shift)))
-    delta: int = pts - plan.cluster_time
+    delta: int = pts - writer.cluster_time
     primary: bool = number == timeline.primary + 1
-    random_access: bool = primary and packet.sync and pts > plan.last_cue
-    cue_cluster: bool = random_access and (not timeline.primary_audio or plan.last_cue < 0)
-    if plan.cluster_size_field < 0 or delta < -32768 or delta > 32767 or decode - plan.cluster_time >= _CLUSTER_SPAN or cue_cluster:
-        _start_cluster(plan, pts, decode)
+    random_access: bool = primary and packet.sync and pts > writer.last_cue
+    cue_cluster: bool = random_access and (not timeline.primary_audio or writer.last_cue < 0)
+    if writer.cluster_size_field < 0 or delta < -32768 or delta > 32767 or decode - writer.cluster_time >= _CLUSTER_SPAN or cue_cluster:
+        _start_cluster(plan.framing, writer, pts, decode)
         if random_access:
-            _mkv_cue(plan.cues, pts, number, plan.cluster_at)
-            plan.last_cue = pts
+            _mkv_cue(writer.cues, pts, number, writer.cluster_at)
+            writer.last_cue = pts
     duration: int = _mkv_ticks(time.duration) if (time.duration != track.default_ns or time.padding != 0) else -1
     start: int = len(plan.framing)
-    _mkv_frame_header(plan.framing, plan.group, number, pts - plan.cluster_time, packet.sync, packet.size, duration, time.padding)
-    plan.position = _clock_sum(plan.position, len(plan.framing) - start)
-    plan.position = _clock_sum(plan.position, packet.size)
+    _mkv_frame_header(plan.framing, writer.group, number, pts - writer.cluster_time, packet.sync, packet.size, duration, time.padding)
+    writer.position = _clock_sum(writer.position, len(plan.framing) - start)
+    writer.position = _clock_sum(writer.position, packet.size)
     plan.copies.append(_MuxCopy(len(plan.framing), packet.offset, packet.size))
     track.cursor += 1
     if track.cursor < len(index.packets):
@@ -348,17 +355,17 @@ def _make_remux_plan(tracks: list[_MuxTrack], indexes: list[Mp4PacketIndex]) -> 
     definitions: list[int] = _mkv_track_header(tracks, timeline)
     seek: list[int] = _mkv_seek_head(0, 0, 0 if timeline.has_cues else -1)
     plan: _MkvPlan = _MkvPlan()
-    plan.position = len(seek) + len(info) + len(definitions)
+    writer: _ClusterWriter = _ClusterWriter(len(seek) + len(info) + len(definitions))
     time: _FrameTime = _FrameTime()
     selected: int = _next_mux_track(tracks, indexes)
     while selected >= 0:
-        _mux_sample(plan, tracks[selected], indexes[selected], selected + 1, timeline, time)
+        _mux_sample(plan, writer, tracks[selected], indexes[selected], selected + 1, timeline, time)
         selected = _next_mux_track(tracks, indexes)
-    _close_cluster(plan)
+    _close_cluster(plan.framing, writer)
     if timeline.has_cues:
-        _write_element(plan.footer, 0x1c53bb6b, plan.cues)
-    recorded_seek: list[int] = _mkv_seek_head(len(seek), len(seek) + len(info), plan.position if timeline.has_cues else -1)
-    segment_size: int = _clock_sum(plan.position, len(plan.footer))
+        _write_element(plan.footer, 0x1c53bb6b, writer.cues)
+    recorded_seek: list[int] = _mkv_seek_head(len(seek), len(seek) + len(info), writer.position if timeline.has_cues else -1)
+    segment_size: int = _clock_sum(writer.position, len(plan.footer))
     ebml: list[int] = _mkv_document_header()
     _append_bytes(plan.prefix, ebml, 0, len(ebml))
     _append_be(plan.prefix, _SEGMENT, 4)
@@ -372,15 +379,7 @@ def _make_remux_plan(tracks: list[_MuxTrack], indexes: list[Mp4PacketIndex]) -> 
     return plan
 
 
-def mp4_to_matroska(data: list[int], media_clock: bool = False, max_output: int = 134217728) -> list[int]:
-    """Stream-copy compatible AVC/AAC tracks from MP4/MOV to a new Matroska file.
-
-    The input is borrowed and may contain movie fragments. Normal-rate single
-    edits and leading gaps are mapped onto the segment timeline. A short
-    final AAC packet carries tail discard padding. Set media_clock to use
-    unedited media clocks and retain the coded AAC tail.
-    Invalid or unsupported inputs and an exceeded output budget raise ValueError.
-    """
+def _portable_remux(data: list[int], media_clock: bool, max_output: int) -> list[int]:
     layout: _Layout = _memory_demux_layout(data)
     fragments: _FragmentState = _FragmentState(_MAX_MP4_PACKETS)
     tracks: list[_MuxTrack] = _read_mux_tracks(data, layout.movie.start, layout.movie.end, layout, media_clock, fragments)
@@ -389,7 +388,7 @@ def mp4_to_matroska(data: list[int], media_clock: bool = False, max_output: int 
         _index_fragment(data, at, layout.fragment_ends[i], at, layout, fragments)
     plan: _MkvPlan = _make_remux_plan(tracks, fragments.indexes)
     if plan.total_size > max_output:
-        raise ValueError("Matroska output exceeds the portable byte budget")
+        return []
     output: list[int] = []
     output.resize(plan.total_size)
     output.copy_from(plan.prefix, 0, 0, len(plan.prefix))
@@ -403,4 +402,25 @@ def mp4_to_matroska(data: list[int], media_clock: bool = False, max_output: int 
         at += frame.size
         framing_at = frame.header_end
     output.copy_from(plan.footer, 0, at, len(plan.footer))
+    return output
+
+
+def _output_budget_error() -> list[int]:
+    raise ValueError("Matroska output exceeds the portable byte budget")
+
+
+def mp4_to_matroska(data: list[int], media_clock: bool = False, max_output: int = 134217728) -> list[int]:
+    """Stream-copy compatible AVC/AAC tracks from MP4/MOV to a new Matroska file.
+
+    The input is borrowed and may contain movie fragments. Normal-rate single
+    edits and leading gaps are mapped onto the segment timeline. A short
+    final AAC packet carries tail discard padding. Set media_clock to use
+    unedited media clocks and retain the coded AAC tail.
+    Invalid or unsupported inputs and an exceeded output budget raise ValueError.
+    """
+    output: list[int] = _portable_remux(data, media_clock, max_output)
+    if len(output) == 0:
+        # Dispose of the rejected plan and sentinel before raising to the caller.
+        del output
+        return _output_budget_error()
     return output

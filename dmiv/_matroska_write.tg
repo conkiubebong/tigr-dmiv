@@ -30,35 +30,42 @@ def _mkv_segment_info(duration_ticks: int) -> list[int]:
     return result
 
 
-class _MuxFormat:
-    codec: str
-    config: list[int]
+class _MuxVideoFormat:
     width: int
     height: int
     display_width: int
     display_height: int
-    sample_rate: int
-    channels: int
-    frame_samples: int
     color_matrix: int
     color_primaries: int
     color_transfer: int
     color_range: int
 
     def __init__(self) -> None:
-        self.codec = ""
-        self.config = []
         self.width = 0
         self.height = 0
         self.display_width = 0
         self.display_height = 0
-        self.sample_rate = 0
-        self.channels = 0
-        self.frame_samples = 0
         self.color_matrix = -1
         self.color_primaries = 0
         self.color_transfer = 0
         self.color_range = 0
+
+
+class _MuxFormat:
+    codec: str
+    config: list[int]
+    video: _MuxVideoFormat
+    sample_rate: int
+    channels: int
+    frame_samples: int
+
+    def __init__(self) -> None:
+        self.codec = ""
+        self.config = []
+        self.video = _MuxVideoFormat()
+        self.sample_rate = 0
+        self.channels = 0
+        self.frame_samples = 0
 
 
 def _mkv_track_entry(tracks: list[int], number: int, format: _MuxFormat, default_ns: int, primary: bool) -> None:
@@ -78,19 +85,20 @@ def _mkv_track_entry(tracks: list[int], number: int, format: _MuxFormat, default
         _write_uint(details, 0x9f, format.channels)
         _write_element(body, 0xe1, details)
     else:
-        _write_uint(details, 0xb0, format.width)
-        _write_uint(details, 0xba, format.height)
-        if format.display_width != 0:
-            _write_uint(details, 0x54b0, format.display_width)
-            _write_uint(details, 0x54ba, format.display_height)
+        video: _MuxVideoFormat = format.video
+        _write_uint(details, 0xb0, video.width)
+        _write_uint(details, 0xba, video.height)
+        if video.display_width != 0:
+            _write_uint(details, 0x54b0, video.display_width)
+            _write_uint(details, 0x54ba, video.display_height)
             _write_uint(details, 0x54b2, 3) # DisplayUnit: display aspect ratio
-        if format.color_matrix >= 0:
+        if video.color_matrix >= 0:
             color: list[int] = []
-            _write_uint(color, 0x55b1, format.color_matrix)
-            _write_uint(color, 0x55ba, format.color_transfer)
-            _write_uint(color, 0x55bb, format.color_primaries)
-            if format.color_range > 0:
-                _write_uint(color, 0x55b9, format.color_range)
+            _write_uint(color, 0x55b1, video.color_matrix)
+            _write_uint(color, 0x55ba, video.color_transfer)
+            _write_uint(color, 0x55bb, video.color_primaries)
+            if video.color_range > 0:
+                _write_uint(color, 0x55b9, video.color_range)
             _write_element(details, 0x55b0, color)
         _write_element(body, 0xe0, details)
     _write_element(tracks, 0xae, body)

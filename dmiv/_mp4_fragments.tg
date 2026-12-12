@@ -23,17 +23,19 @@ class _Trex:
 
 class _FragmentState:
     """Movie-fragment defaults, selected tracks and the shared packet budget."""
-    tracks: dict[int, int]
+    track_ids: list[int]
+    track_defaults: list[int]
     defaults: list[_Trex]
-    selections: dict[int, int]
+    selections: list[int]
     indexes: list[Mp4PacketIndex]
     decode_clocks: list[int]
     remaining: int
 
     def __init__(self, budget: int) -> None:
-        self.tracks = {}
+        self.track_ids = []
+        self.track_defaults = []
         self.defaults = []
-        self.selections = {}
+        self.selections = []
         self.indexes = []
         self.decode_clocks = []
         self.remaining = budget
@@ -57,16 +59,56 @@ def _track_id(data: list[int], track: _Box) -> int:
     return result
 
 
+def _sift_track_ids(ids: list[int], root: int, end: int) -> None:
+    value: int = ids[root]
+    child: int = root * 2 + 1
+    while child < end:
+        if child + 1 < end and ids[child + 1] > ids[child]:
+            child += 1
+        if ids[child] <= value:
+            break
+        ids[root] = ids[child]
+        root = child
+        child = root * 2 + 1
+    ids[root] = value
+
+
+def _sort_track_ids(ids: list[int]) -> None:
+    # Build a max heap and move its root to the end on each pass.
+    for root in range(len(ids) // 2 - 1, -1, -1):
+        _sift_track_ids(ids, root, len(ids))
+    for end in range(len(ids) - 1, 0, -1):
+        last: int = ids[end]
+        ids[end] = ids[0]
+        ids[0] = last
+        _sift_track_ids(ids, 0, end)
+
+
+def _track_slot(state: _FragmentState, track: int) -> int:
+    start: int = 0
+    end: int = len(state.track_ids)
+    while start < end:
+        mid: int = (start + end) >> 1
+        key: int = state.track_ids[mid]
+        if track == key:
+            return mid
+        if track < key:
+            end = mid
+        else:
+            start = mid + 1
+    return -1
+
+
 def _add_trex(data: list[int], box: _Box, state: _FragmentState) -> None:
     at: int = box.body
     if box.end - at != 24 or _u32(data, at) != 0:
         raise ValueError("invalid MP4 track extends box")
-    track: int = _u32(data, at + 4)
+    slot: int = _track_slot(state, _u32(data, at + 4))
     desc: int = _u32(data, at + 8)
-    if track not in state.tracks or state.tracks[track] >= 0 or desc == 0:
+    if slot < 0 or state.track_defaults[slot] >= 0 or desc == 0:
         raise ValueError("invalid or duplicate MP4 fragment defaults")
     defaults: _Trex = _Trex(desc, _u32(data, at + 12), _u32(data, at + 16), _u32(data, at + 20))
-    state.tracks[track] = len(state.defaults)
+    state.track_defaults[slot] = len(state.defaults)
     state.defaults.append(defaults)
 
 
@@ -88,11 +130,14 @@ def _load_fragment_defaults(data: list[int], movie: _Box, mvex: _Box, state: _Fr
     while at < movie.end:
         _read_box(data, at, movie.end, child)
         if child.kind == 0x7472616b:
-            track: int = _track_id(data, child)
-            if track in state.tracks:
-                raise ValueError("duplicate MP4 track ID")
-            state.tracks[track] = -1
+            state.track_ids.append(_track_id(data, child))
         at = child.end
+    _sort_track_ids(state.track_ids)
+    for i in range(len(state.track_ids)):
+        if i > 0 and state.track_ids[i] == state.track_ids[i - 1]:
+            raise ValueError("duplicate MP4 track ID")
+        state.track_defaults.append(-1)
+        state.selections.append(-1)
     at = mvex.body
     while at < mvex.end:
         _read_box(data, at, mvex.end, child)
@@ -105,7 +150,8 @@ def _load_fragment_defaults(data: list[int], movie: _Box, mvex: _Box, state: _Fr
 
 def _select_fragment_track(data: list[int], track: _Box, state: _FragmentState) -> None:
     number: int = len(state.indexes) - 1
-    state.selections[_track_id(data, track)] = number
+    slot: int = _track_slot(state, _track_id(data, track))
+    state.selections[slot] = number
     index: Mp4PacketIndex = state.indexes[number]
     next_dts: int = 0
     if len(index.packets) > 0:
@@ -115,7 +161,7 @@ def _select_fragment_track(data: list[int], track: _Box, state: _FragmentState) 
 
 
 class _Tfhd:
-    track: int
+    slot: int
     base: int
     description: int
     duration: int
@@ -124,7 +170,7 @@ class _Tfhd:
     empty: bool
 
     def __init__(self) -> None:
-        self.track = 0
+        self.slot = 0
         self.base = 0
         self.description = 0
         self.duration = 0
@@ -149,11 +195,11 @@ def _read_tfhd(data: list[int], box: _Box, state: _FragmentState, moof_at: int, 
     flags: int = _u32(data, at)
     if flags & 0xfffcffc4 != 0 or flags & 0x020001 == 0x020001 or box.end - at != _tfhd_length(flags):
         raise ValueError("invalid MP4 track fragment header flags or fields")
-    track: int = _u32(data, at + 4)
-    if track not in state.tracks or state.tracks[track] < 0:
+    slot: int = _track_slot(state, _u32(data, at + 4))
+    if slot < 0 or state.track_defaults[slot] < 0:
         raise ValueError("MP4 fragment references a track without defaults")
-    defaults: _Trex = state.defaults[state.tracks[track]]
-    out.track = track
+    defaults: _Trex = state.defaults[state.track_defaults[slot]]
+    out.slot = slot
     out.base = moof_at if flags & 0x020000 != 0 else previous
     out.empty = flags & 0x010000 != 0
     out.description = defaults.description
@@ -335,7 +381,7 @@ def _track_fragment(data: list[int], box: _Box, layout: _Layout, start: int, pre
                     header: _Tfhd, run: _Run) -> int:
     tfhd: _Box = _required_child(data, box, 0x74666864)
     _read_tfhd(data, tfhd, state, start, previous, header)
-    selected: int = state.selections[header.track] if header.track in state.selections else -1
+    selected: int = state.selections[header.slot]
     tfdt: _Box = _find_child(data, box, 0x74666474)
     if tfdt.kind != 0:
         dts: int = _tfdt(data, tfdt)
