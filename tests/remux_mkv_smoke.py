@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 
 from matroska_smoke import command as read_json
 from mp4_avc_smoke import avc_entry, lengths
+from mp4_fragments_smoke import NON_SYNC, VIDEO, moof, tfdt, tfhd, trex, trun
 from mp4_packets_smoke import box, movie, u32s
 
 
@@ -143,6 +144,82 @@ def check_sparse(dmiv, source, destination):
     destination.unlink()
 
 
+def fragment_initialization(initial=None, edit_start=None, second_track=False):
+    if initial is None:
+        entries = tables([], [])
+        entries.update({b"stsc": u32s(0, 0), b"stts": u32s(0, 0)})
+    else:
+        entries = tables([initial], [8])
+    headers = b""
+    clock = b""
+    if edit_start is not None:
+        headers += box(b"edts", box(b"elst", u32s(0, 1, 0, edit_start, 65536)))
+        clock = box(b"mvhd", u32s(0, 0, 0, 1000, 0, 0))
+    tracks = []
+    defaults = []
+    for track_id in range(VIDEO, VIDEO + (2 if second_track else 1)):
+        track_header = box(b"tkhd", u32s(0, 0, 0, track_id, 0))
+        tracks.append(box(b"trak", track_header + headers + movie(entries)[16:]))
+        defaults.append(trex(track_id, duration=120, flags=0))
+    return box(b"moov", clock + b"".join(tracks) + box(b"mvex", b"".join(defaults)))
+
+
+def check_fragmented(dmiv, source, destination):
+    samples = [lengths([nal], 4) for nal in (b"\x65first", b"\x41middle", b"\x65third")]
+    start = fragment_initialization(edit_start=120)
+    header = tfhd(moof=True) + tfdt(120)
+
+    def fragment(offset):
+        return moof(header + trun(3, offset=offset, size=[len(sample) for sample in samples],
+                                  flags=[0, NON_SYNC, 0], composition=[0, 120, -60], signed=True))
+
+    part = fragment(len(fragment(0)) + 8)
+    source.write_bytes(start + part + box(b"mdat", b"".join(samples)))
+    expect_success(dmiv, source, destination)
+    data, records = verify_spans(dmiv, destination, samples, [0, 200_000_000, 150_000_000], [100_000_000] * 3)
+    assert [packet["sync"] for packet in records] == [True, False, True]
+    check_seek_tables(data, [0, 1500])
+    destination.unlink()
+    expect_success(dmiv, source, destination, "--media-clock")
+    verify_spans(dmiv, destination, samples, [100_000_000, 300_000_000, 250_000_000], [100_000_000] * 3)
+    destination.unlink()
+
+    # The first fragment resumes the static sample's decode clock without tfdt.
+    start = box(b"mdat", samples[0]) + fragment_initialization(initial=samples[0])
+    header = tfhd(moof=True, size=len(samples[1]), sample_flags=NON_SYNC)
+    empty = moof(tfhd(moof=True, empty=True), sequence=1)
+    part = moof(header + trun(1, offset=len(moof(header + trun(1, offset=0))) + 8), sequence=2)
+    source.write_bytes(start + empty + part + box(b"mdat", samples[1]))
+    expect_success(dmiv, source, destination)
+    verify_spans(dmiv, destination, samples[:2], [0, 100_000_000], [100_000_000] * 2)
+    destination.unlink()
+
+
+def check_sparse_fragment(dmiv, source, destination):
+    start = fragment_initialization()
+    sample = lengths([b"\x65fragment past 4 GiB"], 4)
+    fragment_at = (1 << 32) + 81
+    skip = fragment_at - len(start)
+    header = tfhd(moof=True, size=len(sample))
+    part = moof(header + trun(1, offset=len(moof(header + trun(1, offset=0))) + 8))
+    with source.open("wb") as file:
+        file.write(start + struct.pack(">I4sQ", 1, b"free", skip))
+        file.seek(fragment_at)
+        file.write(part + box(b"mdat", sample))
+    assert source.stat().st_blocks * 512 < 65536
+    expect_success(dmiv, source, destination)
+    verify_spans(dmiv, destination, [sample], [0], [100_000_000])
+    destination.unlink()
+
+
+def exceeds_combined_budget():
+    def part(offset):
+        return moof(tfhd(moof=True, size=1) + trun(1, offset=offset),
+                    tfhd(VIDEO + 1, size=1) + trun(1_000_000))
+
+    return fragment_initialization(second_track=True) + part(len(part(0)) + 8) + box(b"mdat", b"xx")
+
+
 def check(dmiv, sparse, exclusive):
     with TemporaryDirectory(prefix="DMIV remux ") as folder:
         root = Path(folder)
@@ -174,11 +251,15 @@ def check(dmiv, sparse, exclusive):
             assert destination.read_bytes() == data and not list(root.glob("*.dmiv-tmp-*"))
             destination.unlink()
 
+        check_fragmented(dmiv, source, destination)
         invalid = [
             (fixture(samples[:1], descriptions=[sample_entry(kind=b"hev1")]), b"avc1 or avc3"),
             (fixture(samples[:1], descriptions=[sample_entry(), sample_entry()]), b"one sample description"),
             (fixture(samples[:1], descriptions=[sample_entry(aspect=(0, 1))]), b"aspect ratio"),
-            (fixture(samples[:1], fragmented=True), b"fragmented"),
+            (fragment_initialization(), b"nonempty tracks"),
+            (fragment_initialization() + moof(tfhd() + box(b"senc")), b"encrypted MP4 track fragment"),
+            (fragment_initialization() + moof(tfhd() + trun(1)), b"does not point into local mdat"),
+            (exceeds_combined_budget(), b"MP4 packet budget exceeded"),
             (fixture(samples[:1], external=True), b"data reference"),
             (fixture([b""]), b"nonempty, timed"),
             (fixture(samples[:1])[:-2], b"invalid ISO BMFF box size"),
@@ -190,7 +271,8 @@ def check(dmiv, sparse, exclusive):
             assert not destination.exists() and not list(root.glob("*.dmiv-tmp-*"))
         if sparse:
             check_sparse(dmiv, source, destination)
-    print("PASS Matroska remux packet bytes, signed/VFR clocks, cue offsets, limits and destination checks")
+            check_sparse_fragment(dmiv, source, destination)
+    print("PASS Matroska remux packet bytes, signed/VFR clocks, fragments, cue offsets, limits and destination checks")
 
 
 if __name__ == "__main__":

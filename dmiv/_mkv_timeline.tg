@@ -54,7 +54,7 @@ def _edit_media_time(data: list[int], at: int, wide: bool) -> int:
     return value
 
 
-def _track_edit(data: list[int], movie: _Box, track: _Box, timescale: int, media_clock: bool) -> _TrackEdit:
+def _track_edit(data: list[int], movie: _Box, track: _Box, timescale: int, media_clock: bool, fragmented: bool) -> _TrackEdit:
     edit: _TrackEdit = _TrackEdit()
     if media_clock:
         return edit
@@ -79,13 +79,16 @@ def _track_edit(data: list[int], movie: _Box, track: _Box, timescale: int, media
         at: int = table.body + 8 + i * stride
         span: int = _u64_offset(data, at) if wide else _u32(data, at)
         start: int = _edit_media_time(data, at + field, wide)
-        if _u32(data, at + field * 2) != 65536 or span == 0:
+        open_ended: bool = fragmented and i == count - 1 and start >= 0 and span == 0
+        if _u32(data, at + field * 2) != 65536 or (span == 0 and not open_ended):
             raise ValueError("Matroska remux requires nonempty MP4 edits at normal speed")
         if i == 0 and count == 2 and start == -1:
             edit.lead_ns = _media_ns(span, movie_clock.timescale)
         elif i == count - 1 and start >= 0:
             edit.start_ns = _media_ns(start, timescale)
-            edit.length_ns = _media_ns(span, movie_clock.timescale)
+            # A zero-duration media edit in an initialization movie maps the
+            # following fragments until the end of media.
+            edit.length_ns = _MAX_INT if open_ended else _media_ns(span, movie_clock.timescale)
         else:
             raise ValueError("unsupported MP4 edit list sequence")
     return edit

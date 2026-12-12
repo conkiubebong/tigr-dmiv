@@ -8,6 +8,8 @@ from pathlib import Path
 from subprocess import run
 from tempfile import TemporaryDirectory
 
+from mp4_fragments_ffprobe import CASES, fixture as fragment_fixture
+
 
 def execute(*args):
     result = run(args, capture_output=True, check=False, timeout=45)
@@ -48,7 +50,17 @@ def observe(ffprobe, source, media_clock=False):
                               "-show_data_hash", "sha256", "-of", "json", source))
 
 
-def check_packets(reference, candidate):
+def signed_video_shift(reference):
+    video = reference["streams"][0]
+    first = next(packet for packet in reference["packets"] if packet["stream_index"] == video["index"])
+    # The fixture's first video sample has a stored PTS of zero. FFprobe
+    # can add one frame to every PTS when a later composition offset is negative.
+    shift = first["pts"] * Fraction(video["time_base"])
+    assert shift in (Fraction(0), Fraction(1, 12)), shift
+    return shift
+
+
+def check_packets(reference, candidate, video_pts_shift=Fraction(0)):
     assert len(reference["streams"]) == len(candidate["streams"])
     total = 0
     priming = 0
@@ -64,11 +76,13 @@ def check_packets(reference, candidate):
         dst = [packet for packet in candidate["packets"] if packet["stream_index"] == i]
         assert len(src) == len(dst) > 0
         left_clock, right_clock = (Fraction(stream["time_base"]) for stream in (before, after))
+        pts_adjustment = video_pts_shift if before["codec_type"] == "video" else 0
         for old, new in zip(src, dst):
             assert (old["size"], old["data_hash"]) == (new["size"], new["data_hash"])
             assert ("K" in old["flags"]) == ("K" in new["flags"])
             left_pts, right_pts = (packet["pts"] * scale
                                    for packet, scale in ((old, left_clock), (new, right_clock)))
+            left_pts -= pts_adjustment
             skip_src = sum(int(entry.get("skip_samples", 0)) for entry in old.get("side_data_list", []))
             skip_dst = sum(int(entry.get("skip_samples", 0)) for entry in new.get("side_data_list", []))
             assert skip_src == skip_dst, (old, new)
@@ -118,9 +132,33 @@ def verify(dmiv, ffmpeg, ffprobe):
                   f"{count} packet hashes and clocks, {priming} priming samples, {', '.join(sizes)}")
 
 
+def verify_fragments(dmiv, ffmpeg, ffprobe):
+    with TemporaryDirectory(prefix="mkv-fragment-copy-") as directory:
+        root = Path(directory)
+        for name, flags, signed in CASES:
+            source = root / name
+            destination = source.with_suffix(".mkv")
+            fragment_fixture(ffmpeg, source, flags)
+            execute(dmiv, "remux-mkv", source, destination)
+            reference = observe(ffprobe, source, True)
+            shift = signed_video_shift(reference) if signed else 0
+            count, priming = check_packets(reference, observe(ffprobe, destination), shift)
+            assert priming == 0
+            pictures = decode(ffmpeg, source, True, "video")
+            pcm = decode(ffmpeg, source, True, "audio")
+            assert len(pictures) == 18 * 96 * 64 * 3 // 2 and pictures == decode(ffmpeg, destination, False, "video")
+            assert pcm and pcm == decode(ffmpeg, destination, False, "audio")
+            source_seek = decode(ffmpeg, source, True, "video", "-ss", "0.713")
+            output_seek = f"{float(Fraction('0.713') - shift):.6f}"
+            assert source_seek and source_seek == decode(ffmpeg, destination, False, "video", "-ss", output_seek)
+            print(f"{name}: {count} packet hashes and clocks, 18 exact I420 frames, {len(pcm)} exact PCM bytes")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("dmiv", "ffmpeg", "ffprobe"):
         parser.add_argument(name, type=Path)
     args = parser.parse_args()
-    verify(args.dmiv.resolve(), args.ffmpeg.resolve(), args.ffprobe.resolve())
+    tools = args.dmiv.resolve(), args.ffmpeg.resolve(), args.ffprobe.resolve()
+    verify(*tools)
+    verify_fragments(*tools)

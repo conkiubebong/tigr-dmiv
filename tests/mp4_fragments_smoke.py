@@ -219,9 +219,6 @@ def check(dmiv, sparse):
         config = START + SPS + START + PPS
         assert output.read_bytes() == config + START + b"\x65abc" + START + b"\x41def" + config + START + b"\x65last"
         output.unlink()
-        remux = root / "converted.mkv"
-        result = subprocess.run([dmiv, "remux-mkv", source, remux], capture_output=True, timeout=30)
-        assert result.returncode == 1 and b"unfragmented" in result.stderr and not remux.exists()
         check_hybrid(dmiv, source)
         check_errors(dmiv, source)
         if sparse:

@@ -22,19 +22,21 @@ class _Trex:
 
 
 class _FragmentState:
-    """Movie-fragment defaults and the next decode tick for the selected track."""
+    """Movie-fragment defaults, selected tracks and the shared packet budget."""
     tracks: dict[int, int]
     defaults: list[_Trex]
-    track_id: int
-    next_dts: int
-    budget: int
+    selections: dict[int, int]
+    indexes: list[Mp4PacketIndex]
+    decode_clocks: list[int]
+    remaining: int
 
     def __init__(self, budget: int) -> None:
         self.tracks = {}
         self.defaults = []
-        self.track_id = 0
-        self.next_dts = 0
-        self.budget = budget
+        self.selections = {}
+        self.indexes = []
+        self.decode_clocks = []
+        self.remaining = budget
 
 
 def _track_id(data: list[int], track: _Box) -> int:
@@ -68,10 +70,21 @@ def _add_trex(data: list[int], box: _Box, state: _FragmentState) -> None:
     state.defaults.append(defaults)
 
 
-def _read_fragment_defaults(data: list[int], movie: _Box, mvex: _Box, index: Mp4PacketIndex, state: _FragmentState) -> None:
+def _read_fragment_defaults(data: list[int], movie: _Box, layout: _Layout, state: _FragmentState) -> bool:
+    mvex: _Box = _find_child(data, movie, _MVEX)
+    if mvex.kind == 0:
+        if len(layout.fragment_starts) != 0:
+            raise ValueError("fragmented MP4 movie has no mvex")
+        if layout.insertion < 0:
+            raise ValueError("MP4 packet index requires moov and mdat")
+        return False
+    _load_fragment_defaults(data, movie, mvex, state)
+    return True
+
+
+def _load_fragment_defaults(data: list[int], movie: _Box, mvex: _Box, state: _FragmentState) -> None:
     child: _Box = _Box(0, 0, 0, 0)
     at: int = movie.body
-    number: int = 0
     while at < movie.end:
         _read_box(data, at, movie.end, child)
         if child.kind == 0x7472616b:
@@ -79,9 +92,6 @@ def _read_fragment_defaults(data: list[int], movie: _Box, mvex: _Box, index: Mp4
             if track in state.tracks:
                 raise ValueError("duplicate MP4 track ID")
             state.tracks[track] = -1
-            if number == index.track_index:
-                state.track_id = track
-            number += 1
         at = child.end
     at = mvex.body
     while at < mvex.end:
@@ -91,9 +101,17 @@ def _read_fragment_defaults(data: list[int], movie: _Box, mvex: _Box, index: Mp4
         at = child.end
     if len(state.defaults) == 0:
         raise ValueError("fragmented MP4 movie has no track defaults")
+
+
+def _select_fragment_track(data: list[int], track: _Box, state: _FragmentState) -> None:
+    number: int = len(state.indexes) - 1
+    state.selections[_track_id(data, track)] = number
+    index: Mp4PacketIndex = state.indexes[number]
+    next_dts: int = 0
     if len(index.packets) > 0:
         last: int = len(index.packets) - 1
-        state.next_dts = index.packets[last].dts + index.packets[last].duration
+        next_dts = index.packets[last].dts + index.packets[last].duration
+    state.decode_clocks.append(next_dts)
 
 
 class _Tfhd:
@@ -272,12 +290,11 @@ def _run_extent(data: list[int], run: _Run, header: _Tfhd, end: int) -> int:
     return position
 
 
-def _append_fragment_run(data: list[int], run: _Run, header: _Tfhd, end: int, state: _FragmentState, index: Mp4PacketIndex) -> int:
-    if run.count > state.budget - len(index.packets):
-        raise ValueError("MP4 packet budget exceeded")
+def _append_fragment_run(data: list[int], run: _Run, header: _Tfhd, end: int, state: _FragmentState, selected: int) -> int:
     position: int = run.offset
     at: int = run.start
-    dts: int = state.next_dts
+    index: Mp4PacketIndex = state.indexes[selected]
+    dts: int = state.decode_clocks[selected]
     flags: int = run.first_flags
     for i in range(run.count):
         size: int = _u32(data, at + run.size_at) if run.size_at >= 0 else header.size
@@ -299,7 +316,7 @@ def _append_fragment_run(data: list[int], run: _Run, header: _Tfhd, end: int, st
         dts += duration
         at += run.stride
         flags = header.sample_flags
-    state.next_dts = dts
+    state.decode_clocks[selected] = dts
     return position
 
 
@@ -315,16 +332,16 @@ def _encrypted_child(data: list[int], child: _Box) -> bool:
 
 
 def _track_fragment(data: list[int], box: _Box, layout: _Layout, start: int, previous: int, state: _FragmentState,
-                    index: Mp4PacketIndex, header: _Tfhd, run: _Run) -> int:
+                    header: _Tfhd, run: _Run) -> int:
     tfhd: _Box = _required_child(data, box, 0x74666864)
     _read_tfhd(data, tfhd, state, start, previous, header)
-    selected: bool = header.track == state.track_id
+    selected: int = state.selections[header.track] if header.track in state.selections else -1
     tfdt: _Box = _find_child(data, box, 0x74666474)
     if tfdt.kind != 0:
         dts: int = _tfdt(data, tfdt)
-        if selected:
-            state.next_dts = dts
-    if selected and header.description > len(index.descriptions):
+        if selected >= 0:
+            state.decode_clocks[selected] = dts
+    if selected >= 0 and header.description > len(state.indexes[selected].descriptions):
         raise ValueError("MP4 fragment sample description is out of range")
     position: int = header.base
     farthest: int = -1
@@ -339,19 +356,21 @@ def _track_fragment(data: list[int], box: _Box, layout: _Layout, start: int, pre
                 media_end: int = _media_end(layout.media_starts, layout.media_ends, position)
                 if position > media_end:
                     raise ValueError("MP4 fragment data offset does not point into local mdat")
-                if selected:
-                    position = _append_fragment_run(data, run, header, media_end, state, index)
+                if selected >= 0:
+                    if run.count > state.remaining:
+                        raise ValueError("MP4 packet budget exceeded")
+                    position = _append_fragment_run(data, run, header, media_end, state, selected)
+                    state.remaining -= run.count
                 else:
                     position = _run_extent(data, run, header, media_end)
                 farthest = max(farthest, position)
-        elif selected and _encrypted_child(data, child):
+        elif selected >= 0 and _encrypted_child(data, child):
             raise ValueError("encrypted MP4 track fragment is unsupported")
         at = child.end
     return farthest if farthest >= 0 else previous
 
 
-def _index_fragment(data: list[int], at: int, end: int, absolute: int, layout: _Layout, state: _FragmentState,
-                    index: Mp4PacketIndex) -> None:
+def _index_fragment(data: list[int], at: int, end: int, absolute: int, layout: _Layout, state: _FragmentState) -> None:
     if end - at > _MAX_MOOF_BYTES:
         raise ValueError("MP4 moof exceeds the 64 MiB metadata budget")
     root: _Box = _box(data, at, end)
@@ -367,7 +386,7 @@ def _index_fragment(data: list[int], at: int, end: int, absolute: int, layout: _
     while body < root.end:
         _read_box(data, body, root.end, child)
         if child.kind == 0x74726166: # traf
-            previous = _track_fragment(data, child, layout, absolute, previous, state, index, header, run)
+            previous = _track_fragment(data, child, layout, absolute, previous, state, header, run)
             found = True
         body = child.end
     if not found:

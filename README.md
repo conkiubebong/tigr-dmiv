@@ -1,6 +1,6 @@
 # Tigr DMIV
 
-DaoMai Image & Video is an independently developed multimedia toolkit written in Tigr. The CLI and library share PNG, JPEG, GIF and TIFF decoding, JPEG, PNG and GIF encoding, media inspection, MP4 and Matroska/WebM packet indexing, MP4 AVC extraction, and MP4-to-Matroska stream copy.
+DaoMai Image & Video is an independently developed multimedia toolkit written in Tigr. The CLI and library share PNG, JPEG, GIF and TIFF decoding, JPEG, PNG and GIF encoding, media inspection, MP4 and Matroska/WebM packet indexing, MP4 AVC extraction, and MP4-to-Matroska stream copy from regular and fragmented files.
 
 ## Build and use
 
@@ -127,7 +127,7 @@ The reader handles the first Segment, including unknown-size Segments and Cluste
 
 The muxer keeps each track's coded packet order and rounds presentation timestamps to the nearest 100 microseconds. It handles one normal-rate media edit and an optional leading gap, with AAC priming and end trimming represented as signed discard padding. A video edit that hides coded frames requires `--media-clock`, which uses the stored media timeline and shifts all tracks together only if an input timestamp is negative.
 
-The input must be a local unfragmented file with at most 32 nonempty AVC/AAC tracks, one sample description per track and at most one million packets. Metadata such as rotation matrices, chapters and arbitrary tags is outside the conversion. On Windows and Linux x64 the CLI loads a bounded movie index, copies payloads through one 1 MiB buffer and publishes the destination exclusively. The other entry point uses full-file I/O and a 128 MiB output limit.
+The input must be a self-contained file with at most 32 nonempty AVC/AAC tracks, one sample description per track and at most one million packets across all tracks. Fragmented and hybrid files carry the initialization and media fragments in the same file. A zero-duration normal-rate media edit in a fragmented initialization maps media from its start time through the last fragment. Metadata such as rotation matrices, chapters and arbitrary tags is outside the conversion. On Windows and Linux x64 the CLI loads a bounded movie index, reads one fragment at a time for all tracks, copies payloads through one 1 MiB buffer and publishes the destination exclusively. The other entry point uses full-file I/O and a 128 MiB output limit. [ISO BMFF byte stream format](https://www.w3.org/TR/mse-byte-stream-format-isobmff/#iso-init-segments)
 
 ## License
 

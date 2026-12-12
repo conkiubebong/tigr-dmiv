@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-from ._bmff import _Box, _Layout, _add_media_box, _box, _find_child, _media_end, _read_box, _required_child, _u32, _u64_offset, _validate_dref, _validate_stsd
+from ._bmff import _Box, _Layout, _add_media_box, _box, _media_end, _read_box, _required_child, _u32, _u64_offset, _validate_dref, _validate_stsd
 from ._mp4_tables import _Entries, _Sizes, _SyncSamples, _TimeRuns, _chunk_map, _offset_table, _sample_sizes, _sync_samples, _time_runs
 from ._mp4_packets import Mp4PacketIndex, Mp4SampleDescription, _MAX_CLOCK, _append_packet
-from ._mp4_fragments import _MAX_MOOFS, _MOOF, _MVEX, _FragmentState, _index_fragment, _read_fragment_defaults
+from ._mp4_fragments import _MAX_MOOFS, _MOOF, _FragmentState, _index_fragment, _read_fragment_defaults, _select_fragment_track
 from ._probe import MediaTrack, _read_clock, _read_handler
 
 _MAX_MP4_PACKETS: int = 1000000
@@ -93,21 +93,22 @@ def _walk_chunks(data: list[int], samples: _Box, layout: _Layout, sizes: _Sizes,
         raise ValueError("MP4 chunks contain fewer samples than declared")
 
 
-def _index_movie(data: list[int], movie_at: int, movie_end: int, layout: _Layout, track_index: int, fragments: _FragmentState) -> Mp4PacketIndex:
-    if track_index < 0 or fragments.budget < 0:
+def _index_movie(data: list[int], movie_at: int, movie_end: int, layout: _Layout, track_index: int, fragments: _FragmentState) -> None:
+    if track_index < 0 or fragments.remaining < 0:
         raise ValueError("MP4 track index and packet budget must be nonnegative")
     movie: _Box = _box(data, movie_at, movie_end)
-    mvex: _Box = _find_child(data, movie, _MVEX)
-    if mvex.kind == 0:
-        if len(layout.fragment_starts) != 0:
-            raise ValueError("fragmented MP4 movie has no mvex")
-        if layout.insertion < 0:
-            raise ValueError("MP4 packet index requires moov and mdat")
+    fragmented: bool = _read_fragment_defaults(data, movie, layout, fragments)
     track: _Box = _select_track(data, movie, track_index)
-    index: Mp4PacketIndex = _index_track(data, track, layout, layout.movie.start - movie_at, track_index, fragments.budget)
-    if mvex.kind != 0:
-        _read_fragment_defaults(data, movie, mvex, index, fragments)
-    return index
+    _collect_track_index(data, track, layout, layout.movie.start - movie_at, track_index, fragments, fragmented)
+
+
+def _collect_track_index(data: list[int], track: _Box, layout: _Layout, origin: int,
+                         number: int, fragments: _FragmentState, fragmented: bool) -> None:
+    index: Mp4PacketIndex = _index_track(data, track, layout, origin, number, fragments.remaining)
+    fragments.remaining -= len(index.packets)
+    fragments.indexes.append(index)
+    if fragmented:
+        _select_fragment_track(data, track, fragments)
 
 
 def _index_track(data: list[int], track: _Box, layout: _Layout, origin: int, track_index: int, max_packets: int) -> Mp4PacketIndex:
@@ -152,8 +153,8 @@ def mp4_track_packets(data: list[int], track_index: int = 0, max_packets: int = 
     """
     layout: _Layout = _memory_demux_layout(data)
     fragments: _FragmentState = _FragmentState(max_packets)
-    index: Mp4PacketIndex = _index_movie(data, layout.movie.start, layout.movie.end, layout, track_index, fragments)
+    _index_movie(data, layout.movie.start, layout.movie.end, layout, track_index, fragments)
     for i in range(len(layout.fragment_starts)):
         at: int = layout.fragment_starts[i]
-        _index_fragment(data, at, layout.fragment_ends[i], at, layout, fragments, index)
-    return index
+        _index_fragment(data, at, layout.fragment_ends[i], at, layout, fragments)
+    return fragments.indexes.pop()
