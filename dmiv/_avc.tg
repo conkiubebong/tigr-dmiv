@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 from ._bmff import _Box, _box, _required_child
-from ._mp4 import Mp4Packet, Mp4PacketIndex, Mp4SampleDescription, mp4_track_packets
+from ._mp4 import mp4_track_packets
+from ._mp4_packets import Mp4Packet, Mp4PacketIndex, Mp4SampleDescription
 
 
 class _AvcConfig:

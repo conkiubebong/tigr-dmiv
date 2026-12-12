@@ -1,0 +1,374 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._bmff import _Box, _Layout, _box, _find_child, _media_end, _read_box, _required_child, _u32, _u64_offset
+from ._mp4_packets import Mp4PacketIndex, _MAX_CLOCK, _append_packet
+
+_MAX_MOOF_BYTES: int = 67108864
+_MAX_MOOFS: int = 1000000
+_MVEX: int = 0x6d766578
+_MOOF: int = 0x6d6f6f66
+
+
+class _Trex:
+    description: int
+    duration: int
+    size: int
+    flags: int
+
+    def __init__(self, description: int, duration: int, size: int, flags: int) -> None:
+        self.description = description
+        self.duration = duration
+        self.size = size
+        self.flags = flags
+
+
+class _FragmentState:
+    """Movie-fragment defaults and the next decode tick for the selected track."""
+    tracks: dict[int, int]
+    defaults: list[_Trex]
+    track_id: int
+    next_dts: int
+    budget: int
+
+    def __init__(self, budget: int) -> None:
+        self.tracks = {}
+        self.defaults = []
+        self.track_id = 0
+        self.next_dts = 0
+        self.budget = budget
+
+
+def _track_id(data: list[int], track: _Box) -> int:
+    header: _Box = _find_child(data, track, 0x746b6864) # tkhd
+    if header.kind == 0 or header.end - header.body < 16:
+        raise ValueError("fragmented MP4 track needs a valid track ID")
+    version: int = data[header.body]
+    at: int = header.body + 12
+    if version == 1:
+        at += 8
+    elif version != 0:
+        raise ValueError("unsupported MP4 track header version")
+    if header.end - at < 4:
+        raise ValueError("truncated MP4 track ID")
+    result: int = _u32(data, at)
+    if result == 0:
+        raise ValueError("invalid MP4 track ID")
+    return result
+
+
+def _add_trex(data: list[int], box: _Box, state: _FragmentState) -> None:
+    at: int = box.body
+    if box.end - at != 24 or _u32(data, at) != 0:
+        raise ValueError("invalid MP4 track extends box")
+    track: int = _u32(data, at + 4)
+    desc: int = _u32(data, at + 8)
+    if track not in state.tracks or state.tracks[track] >= 0 or desc == 0:
+        raise ValueError("invalid or duplicate MP4 fragment defaults")
+    defaults: _Trex = _Trex(desc, _u32(data, at + 12), _u32(data, at + 16), _u32(data, at + 20))
+    state.tracks[track] = len(state.defaults)
+    state.defaults.append(defaults)
+
+
+def _read_fragment_defaults(data: list[int], movie: _Box, mvex: _Box, index: Mp4PacketIndex, state: _FragmentState) -> None:
+    child: _Box = _Box(0, 0, 0, 0)
+    at: int = movie.body
+    number: int = 0
+    while at < movie.end:
+        _read_box(data, at, movie.end, child)
+        if child.kind == 0x7472616b:
+            track: int = _track_id(data, child)
+            if track in state.tracks:
+                raise ValueError("duplicate MP4 track ID")
+            state.tracks[track] = -1
+            if number == index.track_index:
+                state.track_id = track
+            number += 1
+        at = child.end
+    at = mvex.body
+    while at < mvex.end:
+        _read_box(data, at, mvex.end, child)
+        if child.kind == 0x74726578:
+            _add_trex(data, child, state)
+        at = child.end
+    if len(state.defaults) == 0:
+        raise ValueError("fragmented MP4 movie has no track defaults")
+    if len(index.packets) > 0:
+        last: int = len(index.packets) - 1
+        state.next_dts = index.packets[last].dts + index.packets[last].duration
+
+
+class _Tfhd:
+    track: int
+    base: int
+    description: int
+    duration: int
+    size: int
+    sample_flags: int
+    empty: bool
+
+    def __init__(self) -> None:
+        self.track = 0
+        self.base = 0
+        self.description = 0
+        self.duration = 0
+        self.size = 0
+        self.sample_flags = 0
+        self.empty = False
+
+
+def _tfhd_length(flags: int) -> int:
+    base: int = 8 if flags & 1 != 0 else 0
+    description: int = 4 if flags & 2 != 0 else 0
+    duration: int = 4 if flags & 8 != 0 else 0
+    size: int = 4 if flags & 16 != 0 else 0
+    sample_flags: int = 4 if flags & 32 != 0 else 0
+    return 8 + base + description + duration + size + sample_flags
+
+
+def _read_tfhd(data: list[int], box: _Box, state: _FragmentState, moof_at: int, previous: int, out: _Tfhd) -> None:
+    at: int = box.body
+    if box.end - at < 8:
+        raise ValueError("truncated MP4 track fragment header")
+    flags: int = _u32(data, at)
+    if flags & 0xfffcffc4 != 0 or flags & 0x020001 == 0x020001 or box.end - at != _tfhd_length(flags):
+        raise ValueError("invalid MP4 track fragment header flags or fields")
+    track: int = _u32(data, at + 4)
+    if track not in state.tracks or state.tracks[track] < 0:
+        raise ValueError("MP4 fragment references a track without defaults")
+    defaults: _Trex = state.defaults[state.tracks[track]]
+    out.track = track
+    out.base = moof_at if flags & 0x020000 != 0 else previous
+    out.empty = flags & 0x010000 != 0
+    out.description = defaults.description
+    out.duration = defaults.duration
+    out.size = defaults.size
+    out.sample_flags = defaults.flags
+    at += 8
+    if flags & 1 != 0:
+        out.base = _u64_offset(data, at)
+        at += 8
+    if flags & 2 != 0:
+        out.description = _u32(data, at)
+        at += 4
+    if flags & 8 != 0:
+        out.duration = _u32(data, at)
+        at += 4
+    if flags & 16 != 0:
+        out.size = _u32(data, at)
+        at += 4
+    if flags & 32 != 0:
+        out.sample_flags = _u32(data, at)
+    if out.description == 0:
+        raise ValueError("invalid MP4 fragment sample-description index")
+
+
+def _tfdt(data: list[int], box: _Box) -> int:
+    at: int = box.body
+    size: int = box.end - at
+    if size == 8 and _u32(data, at) == 0:
+        return _u32(data, at + 4)
+    if size == 12 and _u32(data, at) == 16777216:
+        return _u64_offset(data, at + 4)
+    raise ValueError("invalid MP4 fragment decode-time box")
+
+
+def _signed32(value: int) -> int:
+    return value - 4294967296 if value >= 2147483648 else value
+
+
+def _relative_data_offset(base: int, delta: int) -> int:
+    if (delta < 0 and base < -delta) or (delta > 0 and base > _MAX_CLOCK - delta):
+        raise ValueError("MP4 fragment data offset exceeds supported range")
+    return base + delta
+
+
+class _Run:
+    count: int
+    offset: int
+    start: int
+    stride: int
+    first_flags: int
+    duration_at: int
+    size_at: int
+    flags_at: int
+    composition_at: int
+    signed_cts: bool
+
+    def __init__(self) -> None:
+        self.count = 0
+        self.offset = 0
+        self.start = 0
+        self.stride = 0
+        self.first_flags = 0
+        self.duration_at = -1
+        self.size_at = -1
+        self.flags_at = -1
+        self.composition_at = -1
+        self.signed_cts = False
+
+
+def _run_columns(flags: int, out: _Run) -> None:
+    width: int = 0
+    out.duration_at = -1
+    out.size_at = -1
+    out.flags_at = -1
+    out.composition_at = -1
+    if flags & 256 != 0:
+        out.duration_at = width
+        width += 4
+    if flags & 512 != 0:
+        out.size_at = width
+        width += 4
+    if flags & 1024 != 0:
+        out.flags_at = width
+        width += 4
+    if flags & 2048 != 0:
+        out.composition_at = width
+        width += 4
+    out.stride = width
+
+
+def _read_trun(data: list[int], box: _Box, header: _Tfhd, current: int, out: _Run) -> None:
+    at: int = box.body
+    if box.end - at < 8:
+        raise ValueError("truncated MP4 track fragment run")
+    flags: int = _u32(data, at)
+    if flags & 0xfefff0fa != 0 or flags & 1028 == 1028:
+        raise ValueError("invalid MP4 track fragment run flags")
+    out.signed_cts = flags >> 24 == 1
+    out.count = _u32(data, at + 4)
+    if header.empty and out.count != 0:
+        raise ValueError("empty MP4 track fragment contains samples")
+    at += 8
+    optional: int = (4 if flags & 1 != 0 else 0) + (4 if flags & 4 != 0 else 0)
+    if optional > box.end - at:
+        raise ValueError("truncated MP4 track fragment run header")
+    out.offset = current
+    if flags & 1 != 0:
+        out.offset = _relative_data_offset(header.base, _signed32(_u32(data, at)))
+        at += 4
+    out.first_flags = header.sample_flags
+    if flags & 4 != 0:
+        out.first_flags = _u32(data, at)
+        at += 4
+    out.start = at
+    _run_columns(flags, out)
+    if box.end - at != out.count * out.stride:
+        raise ValueError("invalid MP4 track fragment run count")
+
+
+def _run_extent(data: list[int], run: _Run, header: _Tfhd, end: int) -> int:
+    if run.size_at < 0:
+        if header.size > 0 and run.count > (end - run.offset) // header.size:
+            raise ValueError("MP4 fragment sample extends outside its local mdat")
+        return run.offset + run.count * header.size
+    position: int = run.offset
+    at: int = run.start + run.size_at
+    for i in range(run.count):
+        size: int = _u32(data, at)
+        if size > end - position:
+            raise ValueError("MP4 fragment sample extends outside its local mdat")
+        position += size
+        at += run.stride
+    return position
+
+
+def _append_fragment_run(data: list[int], run: _Run, header: _Tfhd, end: int, state: _FragmentState, index: Mp4PacketIndex) -> int:
+    if run.count > state.budget - len(index.packets):
+        raise ValueError("MP4 packet budget exceeded")
+    position: int = run.offset
+    at: int = run.start
+    dts: int = state.next_dts
+    flags: int = run.first_flags
+    for i in range(run.count):
+        size: int = _u32(data, at + run.size_at) if run.size_at >= 0 else header.size
+        duration: int = _u32(data, at + run.duration_at) if run.duration_at >= 0 else header.duration
+        composition: int = 0
+        if run.composition_at >= 0:
+            composition = _u32(data, at + run.composition_at)
+            if run.signed_cts:
+                composition = _signed32(composition)
+        if run.flags_at >= 0:
+            flags = _u32(data, at + run.flags_at)
+        if size > end - position:
+            raise ValueError("MP4 fragment sample extends outside its local mdat")
+        if duration > _MAX_CLOCK - dts or composition > _MAX_CLOCK - dts:
+            raise ValueError("MP4 sample timestamp exceeds supported range")
+        sync: bool = flags & 65536 == 0 and (flags >> 24) & 3 != 1
+        _append_packet(index, position, size, dts, dts + composition, duration, header.description, sync)
+        position += size
+        dts += duration
+        at += run.stride
+        flags = header.sample_flags
+    state.next_dts = dts
+    return position
+
+
+def _encrypted_child(data: list[int], child: _Box) -> bool:
+    if child.kind == 0x73656e63: # senc
+        return True
+    if child.kind == 0x73677064 or child.kind == 0x73626770: # sgpd, sbgp
+        return child.end - child.body >= 8 and _u32(data, child.body + 4) == 0x73656967 # seig
+    if child.kind == 0x75756964: # PIFF sample-encryption UUID
+        at: int = child.body - 16
+        return _u32(data, at) == 0xa2394f52 and _u32(data, at + 4) == 0x5a9b4f14 and _u32(data, at + 8) == 0xa2446c42 and _u32(data, at + 12) == 0x7c648df4
+    return False
+
+
+def _track_fragment(data: list[int], box: _Box, layout: _Layout, start: int, previous: int, state: _FragmentState,
+                    index: Mp4PacketIndex, header: _Tfhd, run: _Run) -> int:
+    tfhd: _Box = _required_child(data, box, 0x74666864)
+    _read_tfhd(data, tfhd, state, start, previous, header)
+    selected: bool = header.track == state.track_id
+    tfdt: _Box = _find_child(data, box, 0x74666474)
+    if tfdt.kind != 0:
+        dts: int = _tfdt(data, tfdt)
+        if selected:
+            state.next_dts = dts
+    if selected and header.description > len(index.descriptions):
+        raise ValueError("MP4 fragment sample description is out of range")
+    position: int = header.base
+    farthest: int = -1
+    at: int = box.body
+    child: _Box = _Box(0, 0, 0, 0)
+    while at < box.end:
+        _read_box(data, at, box.end, child)
+        if child.kind == 0x7472756e: # trun
+            _read_trun(data, child, header, position, run)
+            position = run.offset
+            if run.count != 0:
+                media_end: int = _media_end(layout.media_starts, layout.media_ends, position)
+                if position > media_end:
+                    raise ValueError("MP4 fragment data offset does not point into local mdat")
+                if selected:
+                    position = _append_fragment_run(data, run, header, media_end, state, index)
+                else:
+                    position = _run_extent(data, run, header, media_end)
+                farthest = max(farthest, position)
+        elif selected and _encrypted_child(data, child):
+            raise ValueError("encrypted MP4 track fragment is unsupported")
+        at = child.end
+    return farthest if farthest >= 0 else previous
+
+
+def _index_fragment(data: list[int], at: int, end: int, absolute: int, layout: _Layout, state: _FragmentState,
+                    index: Mp4PacketIndex) -> None:
+    if end - at > _MAX_MOOF_BYTES:
+        raise ValueError("MP4 moof exceeds the 64 MiB metadata budget")
+    root: _Box = _box(data, at, end)
+    header_box: _Box = _required_child(data, root, 0x6d666864) # mfhd
+    if header_box.end - header_box.body != 8 or _u32(data, header_box.body) != 0:
+        raise ValueError("invalid MP4 movie fragment header")
+    child: _Box = _Box(0, 0, 0, 0)
+    header: _Tfhd = _Tfhd()
+    run: _Run = _Run()
+    previous: int = absolute
+    body: int = root.body
+    found: bool = False
+    while body < root.end:
+        _read_box(data, body, root.end, child)
+        if child.kind == 0x74726166: # traf
+            previous = _track_fragment(data, child, layout, absolute, previous, state, index, header, run)
+            found = True
+        body = child.end
+    if not found:
+        raise ValueError("MP4 movie fragment has no track fragments")

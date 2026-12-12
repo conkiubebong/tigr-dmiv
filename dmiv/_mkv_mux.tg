@@ -5,7 +5,8 @@ from ._ebml import _SEGMENT, _CLUSTER
 from ._ebml_write import _append_be, _append_bytes, _patch_element_size, _write_element, _write_uint
 from ._matroska_write import _MuxFormat, _mkv_cue, _mkv_document_header, _mkv_frame_header, _mkv_seek_head, _mkv_segment_info, _mkv_track_entry
 from ._mkv_timeline import _FrameTime, _TrackEdit, _clock_sum, _map_frame_time, _media_ns, _mkv_ticks, _track_edit
-from ._mp4 import _MAX_MP4_PACKETS, Mp4Packet, Mp4PacketIndex, Mp4SampleDescription, _index_track, _memory_demux_layout
+from ._mp4 import _MAX_MP4_PACKETS, _index_track, _memory_demux_layout
+from ._mp4_packets import Mp4Packet, Mp4PacketIndex, Mp4SampleDescription
 from ._mp4_aac import _AacDescription, _read_aac_description
 
 _CLUSTER_SPAN: int = 10000 # one second at the chosen segment tick
@@ -335,6 +336,8 @@ def mp4_to_matroska(data: list[int], media_clock: bool = False, max_output: int 
     Invalid or unsupported inputs and an exceeded output budget raise ValueError.
     """
     layout: _Layout = _memory_demux_layout(data)
+    if len(layout.fragment_starts) != 0:
+        raise ValueError("Matroska remux requires unfragmented MP4")
     plan: _MkvPlan = _make_remux_plan(data, layout.movie.start, layout.movie.end, layout, media_clock)
     if plan.total_size > max_output:
         raise ValueError("Matroska output exceeds the portable byte budget")

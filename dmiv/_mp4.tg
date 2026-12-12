@@ -1,70 +1,27 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-from ._bmff import _Box, _Layout, _add_media_box, _box, _media_end, _read_box, _required_child, _u32, _u64_offset, _validate_dref, _validate_stsd
+from ._bmff import _Box, _Layout, _add_media_box, _box, _find_child, _media_end, _read_box, _required_child, _u32, _u64_offset, _validate_dref, _validate_stsd
 from ._mp4_tables import _Entries, _Sizes, _SyncSamples, _TimeRuns, _chunk_map, _offset_table, _sample_sizes, _sync_samples, _time_runs
+from ._mp4_packets import Mp4PacketIndex, Mp4SampleDescription, _MAX_CLOCK, _append_packet
+from ._mp4_fragments import _MAX_MOOFS, _MOOF, _MVEX, _FragmentState, _index_fragment, _read_fragment_defaults
 from ._probe import MediaTrack, _read_clock, _read_handler
 
 _MAX_MP4_PACKETS: int = 1000000
-_MAX_CLOCK: int = 9223372036854775807
-
-
-class Mp4SampleDescription:
-    """An stsd entry's FourCC as a big-endian integer, with its file span."""
-    format: int
-    offset: int
-    size: int
-
-    def __init__(self, format: int, offset: int, size: int) -> None:
-        self.format = format
-        self.offset = offset
-        self.size = size
-
-
-class Mp4Packet:
-    """One compressed sample, with its span and timestamps in media ticks."""
-    offset: int
-    size: int
-    dts: int
-    pts: int
-    duration: int
-    description: int
-    sync: bool
-
-    def __init__(self, offset: int, size: int, dts: int, pts: int, duration: int, description: int, sync: bool) -> None:
-        self.offset = offset
-        self.size = size
-        self.dts = dts
-        self.pts = pts
-        self.duration = duration
-        self.description = description
-        self.sync = sync
-
-
-class Mp4PacketIndex:
-    """Track metadata and its decode-order packets. Offsets refer to the original file."""
-    track_index: int
-    kind: str
-    timescale: int
-    descriptions: list[Mp4SampleDescription]
-    packets: list[Mp4Packet]
-
-    def __init__(self, track_index: int, kind: str, timescale: int) -> None:
-        self.track_index = track_index
-        self.kind = kind
-        self.timescale = timescale
-        self.descriptions = []
-        self.packets = []
 
 
 def _add_demux_box(layout: _Layout, box: _Box) -> None:
-    if box.kind == 0x6d6f6f66: # moof
-        raise ValueError("fragmented MP4 is unsupported")
+    if box.kind == _MOOF:
+        if len(layout.fragment_starts) >= _MAX_MOOFS:
+            raise ValueError("MP4 movie fragment limit exceeded")
+        layout.fragment_starts.append(box.start)
+        layout.fragment_ends.append(box.end)
+        return
     if box.kind == 0x66747970 and (box.end - box.body < 8 or (box.end - box.body) % 4 != 0):
         raise ValueError("invalid ISO BMFF file type box")
     _add_media_box(layout, box)
 
 
 def _require_demux_layout(layout: _Layout) -> None:
-    if layout.movie.kind == 0 or layout.insertion < 0:
+    if layout.movie.kind == 0:
         raise ValueError("MP4 packet index requires moov and mdat")
 
 
@@ -75,8 +32,6 @@ def _select_track(data: list[int], movie: _Box, track_index: int) -> _Box:
     index: int = 0
     while at < movie.end:
         _read_box(data, at, movie.end, child)
-        if child.kind == 0x6d766578: # mvex
-            raise ValueError("fragmented MP4 is unsupported")
         if child.kind == 0x7472616b: # trak
             if index == track_index:
                 selected.set_from(child)
@@ -97,12 +52,6 @@ def _describe(data: list[int], samples: _Box, refs: int, delta: int, result: Mp4
         desc: Mp4SampleDescription = Mp4SampleDescription(box.kind, at + delta, box.end - at)
         result.descriptions.append(desc)
         at = box.end
-
-
-def _append_packet(result: Mp4PacketIndex, offset: int, size: int, dts: int, pts: int, duration: int, description: int, sync: bool) -> None:
-    # Keep ownership of each packet local while the table walker can raise.
-    packet: Mp4Packet = Mp4Packet(offset, size, dts, pts, duration, description, sync)
-    result.packets.append(packet)
 
 
 def _walk_chunks(data: list[int], samples: _Box, layout: _Layout, sizes: _Sizes, result: Mp4PacketIndex) -> None:
@@ -144,12 +93,21 @@ def _walk_chunks(data: list[int], samples: _Box, layout: _Layout, sizes: _Sizes,
         raise ValueError("MP4 chunks contain fewer samples than declared")
 
 
-def _index_movie(data: list[int], movie_at: int, movie_end: int, layout: _Layout, track_index: int, max_packets: int) -> Mp4PacketIndex:
-    if track_index < 0 or max_packets < 0:
+def _index_movie(data: list[int], movie_at: int, movie_end: int, layout: _Layout, track_index: int, fragments: _FragmentState) -> Mp4PacketIndex:
+    if track_index < 0 or fragments.budget < 0:
         raise ValueError("MP4 track index and packet budget must be nonnegative")
     movie: _Box = _box(data, movie_at, movie_end)
+    mvex: _Box = _find_child(data, movie, _MVEX)
+    if mvex.kind == 0:
+        if len(layout.fragment_starts) != 0:
+            raise ValueError("fragmented MP4 movie has no mvex")
+        if layout.insertion < 0:
+            raise ValueError("MP4 packet index requires moov and mdat")
     track: _Box = _select_track(data, movie, track_index)
-    return _index_track(data, track, layout, layout.movie.start - movie_at, track_index, max_packets)
+    index: Mp4PacketIndex = _index_track(data, track, layout, layout.movie.start - movie_at, track_index, fragments.budget)
+    if mvex.kind != 0:
+        _read_fragment_defaults(data, movie, mvex, index, fragments)
+    return index
 
 
 def _index_track(data: list[int], track: _Box, layout: _Layout, origin: int, track_index: int, max_packets: int) -> Mp4PacketIndex:
@@ -185,7 +143,7 @@ def _memory_demux_layout(data: list[int]) -> _Layout:
 
 
 def mp4_track_packets(data: list[int], track_index: int = 0, max_packets: int = 1000000) -> Mp4PacketIndex:
-    """Index one zero-based track in a local unfragmented MP4 or MOV.
+    """Index one zero-based track in a local MP4 or MOV, including fragments.
 
     The result contains byte ranges into the original octets, with timestamps
     in the track's native timescale before movie edits. Description numbers
@@ -193,4 +151,9 @@ def mp4_track_packets(data: list[int], track_index: int = 0, max_packets: int = 
     ValueError.
     """
     layout: _Layout = _memory_demux_layout(data)
-    return _index_movie(data, layout.movie.start, layout.movie.end, layout, track_index, max_packets)
+    fragments: _FragmentState = _FragmentState(max_packets)
+    index: Mp4PacketIndex = _index_movie(data, layout.movie.start, layout.movie.end, layout, track_index, fragments)
+    for i in range(len(layout.fragment_starts)):
+        at: int = layout.fragment_starts[i]
+        _index_fragment(data, at, layout.fragment_ends[i], at, layout, fragments, index)
+    return index

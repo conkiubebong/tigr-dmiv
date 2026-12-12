@@ -4,7 +4,7 @@ from dmiv._image import _RasterOutput
 from dmiv._matroska import MatroskaInfo
 from dmiv._matroska_blocks import MatroskaPacketIndex
 from dmiv._matroska_stream import _EBML_PAGE_BYTES, _seekable_ebml, _seekable_matroska_packets, _seekable_matroska_probe
-from dmiv._mp4 import Mp4PacketIndex
+from dmiv._mp4_packets import Mp4PacketIndex
 from dmiv._mkv_mux import _MkvPlan
 from dmiv._probe import _matroska_media_info
 from dmiv._stream import _COPY_BYTES, _Plan, _read_mkv_plan, _read_packet_index, _read_plan, _write_avc_track, _write_mkv_plan, _write_plan

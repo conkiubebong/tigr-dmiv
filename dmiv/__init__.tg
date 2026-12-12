@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 from ._probe import MediaInfo, MediaTrack, probe_bytes, probe_file
 from ._faststart import mp4_faststart
-from ._mp4 import Mp4Packet, Mp4PacketIndex, Mp4SampleDescription, mp4_track_packets
+from ._mp4 import mp4_track_packets
+from ._mp4_packets import Mp4Packet, Mp4PacketIndex, Mp4SampleDescription
 from ._matroska import MatroskaInfo, matroska_track_packets, probe_matroska
 from ._matroska_blocks import MatroskaPacket, MatroskaPacketIndex
 from ._matroska_tracks import MatroskaTrack

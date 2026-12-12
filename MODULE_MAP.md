@@ -21,7 +21,8 @@
 | `dmiv/_vendor/jpeg/` | Pinned Tigr JPEG codec and adjacent license notices |
 | `dmiv/_vendor/png/` | Pinned PNG decoder and DEFLATE, checksum and hex dependencies |
 | `dmiv/_faststart.tg` | MP4 movie box relocation and chunk offset repair |
-| `dmiv/_mp4.tg`, `dmiv/_mp4_tables.tg` | Local packet indexing, chunk runs and media clocks |
+| `dmiv/_mp4.tg`, `dmiv/_mp4_tables.tg`, `dmiv/_mp4_fragments.tg` | Local packet indexing, chunk and fragment runs, defaults and media clocks |
+| `dmiv/_mp4_packets.tg` | MP4 packet and description types shared by static and fragmented indexing |
 | `dmiv/_avc.tg` | AVC configuration records and Annex B framing |
 | `dmiv/_stream.tg` | Seekable metadata and bounded fast-start or AVC payload copy |
 | `cli/_dispatch.tg` | Command parsing, dispatch, help and probe output |
@@ -45,6 +46,7 @@
 | `tests/faststart_ffmpeg.py` | External packet, time-base and timestamp comparison |
 | `tests/mp4_packets_smoke.py`, `tests/mp4_avc_smoke.py` | Packet spans, tables, AVC framing and malformed input checks |
 | `tests/mp4_packets_ffmpeg.py` | External packet clocks, payload hashes and exact decoded frames |
+| `tests/mp4_fragments_smoke.py`, `tests/mp4_fragments_ffprobe.py` | Fragment defaults, absolute and relative addressing, signed clocks, sparse offsets, malformed inputs and independent packet and decode checks |
 | `tests/matroska_smoke.py`, `tests/matroska_ffprobe.py` | Matroska/WebM fixtures, sparse offsets and independent FFprobe comparisons |
 | `tests/matroska_api.tg` | Borrowed input, packet limits and public fields |
 | `tests/remux_mkv_smoke.py`, `tests/remux_mkv_ffprobe.py` | Stream-copy structure, large offsets, publication, packet hashes and decoded samples |

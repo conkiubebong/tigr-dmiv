@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 from ._bmff import _Box, _find_child, _required_child, _u32, _u64_offset
 from ._ebml import _MAX_INT
-from ._mp4 import Mp4Packet
+from ._mp4_packets import Mp4Packet
 from ._probe import MediaTrack, _read_clock
 
 _TICK_NS: int = 100000

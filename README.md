@@ -31,6 +31,8 @@ python3 tests/gif_smoke.py out/dmiv --exclusive
 python3 tests/gif_encode_smoke.py out/dmiv --exclusive
 python3 tests/tiff_smoke.py out/dmiv --exclusive
 python3 tests/mp4_packets_smoke.py out/dmiv --sparse
+python3 tests/mp4_fragments_smoke.py out/dmiv --sparse
+python3 tests/mp4_fragments_ffprobe.py out/dmiv /path/to/ffmpeg /path/to/ffprobe
 python3 tests/matroska_smoke.py out/dmiv --sparse
 python3 tests/matroska_ffprobe.py out/dmiv /path/to/ffmpeg /path/to/ffprobe
 python3 tests/remux_mkv_smoke.py out/dmiv --exclusive --sparse
@@ -105,11 +107,13 @@ The implementation handles unfragmented MP4 with local URL data references and s
 
 `dmiv packets movie.mp4 0` selects the first track by its position in the movie. Stdout contains a newline-delimited JSON track record, followed by description records and decode-order packet records. Each description reports the sample entry's byte span and its FourCC as a big-endian integer. Each packet reports its zero-based index, offset, size, description number, DTS, PTS, duration and sync-sample flag. Clocks use native track ticks before edits, with seconds represented by ticks divided by the track timescale.
 
-The parser handles local unfragmented MP4 and MOV with `stco` or `co64`, fixed or variable `stsz` and compact `stz2`. It checks chunk and timing runs, signed composition offsets and sample spans inside `mdat`. Edit lists are outside this media-clock interface. The index rejects fragmented layouts, external references and encrypted sample entries. The CLI caps the index at one million packets. [QuickTime sample tables](https://developer.apple.com/documentation/quicktime-file-format/sample_atoms)
+The parser handles local MP4 and MOV with `stco` or `co64`, fixed or variable `stsz` and compact `stz2`. It checks chunk and timing runs, signed composition offsets and sample spans inside `mdat`. Edit lists are outside this media-clock interface. External references, encrypted sample entries and encrypted selected fragments raise an error. The CLI caps the index at one million packets. [QuickTime sample tables](https://developer.apple.com/documentation/quicktime-file-format/sample_atoms)
+
+Fragmented input may contain an initialization movie and multiple `moof` boxes, including a movie with ordinary samples before the first fragment. The reader handles `trex` defaults, `tfhd` overrides, explicit and fragment-relative data bases, consecutive runs and optional `tfdt` decode times. An absent `tfdt` continues that track's decode clock from the previous sample. Signed version-1 composition offsets are used as stored. An initialization-only file reports zero packets for an empty track. Supply the initialization and media fragments in the same local file. [ISO BMFF byte stream format](https://www.w3.org/TR/mse-byte-stream-format-isobmff/)
 
 `dmiv avc-extract movie.mp4 0 video.h264` writes Annex B from `avc1` and `avc3` tracks. It converts 1-, 2- and 4-byte NAL lengths and emits configuration parameter sets at the start and when the sample description changes. The output is still compressed AVC and can be passed into [Tigr H.264](https://github.com/conkiubebong/tigr-h264). [ISO AVC carriage specification](https://www.iso.org/standard/89118.html)
 
-The x64 Windows and Linux builds index only movie metadata and reuse one 1 MiB I/O buffer for extraction. They publish the output without replacing existing files. These builds cap `moov` at 64 MiB. The portable build on macOS and Android loads the whole input and output in memory. Use separate destinations for concurrent portable writers.
+The x64 Windows and Linux builds index movie and fragment metadata and reuse one 1 MiB I/O buffer for extraction. They publish the output without replacing existing files. These builds cap `moov` and each `moof` at 64 MiB. The portable build on macOS and Android loads the whole input and output in memory. Use separate destinations for concurrent portable writers.
 
 ## Matroska and WebM packets
 

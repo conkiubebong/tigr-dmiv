@@ -26,6 +26,8 @@ class _Layout:
     movie: _Box
     media_starts: list[int]
     media_ends: list[int]
+    fragment_starts: list[int]
+    fragment_ends: list[int]
     insertion: int
     shift: int
 
@@ -33,6 +35,8 @@ class _Layout:
         self.movie = _Box(0, 0, 0, 0)
         self.media_starts = []
         self.media_ends = []
+        self.fragment_starts = []
+        self.fragment_ends = []
         self.insertion = -1
         self.shift = 0
 

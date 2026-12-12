@@ -127,9 +127,11 @@ jobs:
           python "$tests/mp4_avc_smoke.py" "$executable"
           if [[ "$TARGET" == linux-x64 ]]; then
             python "$tests/mp4_packets_smoke.py" "$executable" --sparse
+            python "$tests/mp4_fragments_smoke.py" "$executable" --sparse
             python "$tests/matroska_smoke.py" "$executable" --sparse
           else
             python "$tests/mp4_packets_smoke.py" "$executable"
+            python "$tests/mp4_fragments_smoke.py" "$executable"
             python "$tests/matroska_smoke.py" "$executable"
           fi
           case "$TARGET" in
@@ -174,6 +176,7 @@ jobs:
             sudo apt-get -qq install ffmpeg
           fi
           python tests/mp4_packets_ffmpeg.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg"
+          python tests/mp4_fragments_ffprobe.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg" "$(command -v ffprobe)"
           python tests/matroska_ffprobe.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg" "$(command -v ffprobe)"
           python tests/remux_mkv_ffprobe.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg" "$(command -v ffprobe)"
           python tests/png_encode_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --pillow

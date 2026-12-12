@@ -4,7 +4,9 @@ from ._avc import _AvcConfig, _avc_configurations, _nal_size
 from ._bmff import _Box, _Layout, _read_box_header
 from ._faststart import _add_box, _finish_layout, _patch_movie
 from ._mkv_mux import _MkvPlan, _make_remux_plan
-from ._mp4 import Mp4Packet, Mp4PacketIndex, _MAX_MP4_PACKETS, _add_demux_box, _index_movie, _require_demux_layout
+from ._mp4 import _MAX_MP4_PACKETS, _add_demux_box, _index_movie, _require_demux_layout
+from ._mp4_fragments import _MAX_MOOF_BYTES, _FragmentState, _index_fragment
+from ._mp4_packets import Mp4Packet, Mp4PacketIndex
 
 _COPY_BYTES: int = 1048576
 
@@ -52,25 +54,29 @@ def _scan_layout(source: int, size: int, buffer: int, read_at: Callable[[int, in
     return layout
 
 
-def _read_movie_bytes(source: int, buffer: int, layout: _Layout, read_at: Callable[[int, int, int, int], None]) -> list[int]:
-    movie: list[int] = []
-    movie_size: int = layout.movie.end - layout.movie.start
-    movie.resize(movie_size)
+def _load_metadata_bytes(source: int, buffer: int, start: int, size: int, data: list[int],
+                         read_at: Callable[[int, int, int, int], None]) -> None:
+    data.resize(size)
     at: int = 0
-    while at < movie_size:
-        count2: int = movie_size - at
+    while at < size:
+        count2: int = size - at
         if count2 > _COPY_BYTES:
             count2 = _COPY_BYTES
-        read_at(source, buffer, layout.movie.start + at, count2)
+        read_at(source, buffer, start + at, count2)
         for i in range(count2):
-            movie[at + i] = mem.read_u8(buffer + i)
+            data[at + i] = mem.read_u8(buffer + i)
         at += count2
-    return movie
+
+
+def _read_metadata_bytes(source: int, buffer: int, start: int, size: int, read_at: Callable[[int, int, int, int], None]) -> list[int]:
+    data: list[int] = []
+    _load_metadata_bytes(source, buffer, start, size, data, read_at)
+    return data
 
 
 def _read_plan(source: int, size: int, buffer: int, read_at: Callable[[int, int, int, int], None]) -> _Plan:
     layout: _Layout = _scan_layout(source, size, buffer, read_at, True)
-    movie: list[int] = _read_movie_bytes(source, buffer, layout, read_at)
+    movie: list[int] = _read_metadata_bytes(source, buffer, layout.movie.start, layout.movie.end - layout.movie.start, read_at)
     _patch_movie(movie, 0, layout)
     return _Plan(layout, movie, size)
 
@@ -78,13 +84,33 @@ def _read_plan(source: int, size: int, buffer: int, read_at: Callable[[int, int,
 def _read_demux_movie(source: int, buffer: int, layout: _Layout, read_at: Callable[[int, int, int, int], None]) -> list[int]:
     if layout.movie.end - layout.movie.start > 67108864:
         raise ValueError("MP4 moov exceeds the 64 MiB metadata budget")
-    return _read_movie_bytes(source, buffer, layout, read_at)
+    return _read_metadata_bytes(source, buffer, layout.movie.start, layout.movie.end - layout.movie.start, read_at)
+
+
+def _read_one_fragment(source: int, buffer: int, i: int, layout: _Layout, state: _FragmentState,
+                       index: Mp4PacketIndex, data: list[int], read_at: Callable[[int, int, int, int], None]) -> None:
+    at: int = layout.fragment_starts[i]
+    size: int = layout.fragment_ends[i] - at
+    if size > _MAX_MOOF_BYTES:
+        raise ValueError("MP4 moof exceeds the 64 MiB metadata budget")
+    _load_metadata_bytes(source, buffer, at, size, data, read_at)
+    _index_fragment(data, 0, len(data), at, layout, state, index)
+
+
+def _read_index_from_layout(source: int, buffer: int, layout: _Layout, movie: list[int],
+                            track: int, read_at: Callable[[int, int, int, int], None]) -> Mp4PacketIndex:
+    state: _FragmentState = _FragmentState(_MAX_MP4_PACKETS)
+    index: Mp4PacketIndex = _index_movie(movie, 0, len(movie), layout, track, state)
+    fragment_data: list[int] = []
+    for i in range(len(layout.fragment_starts)):
+        _read_one_fragment(source, buffer, i, layout, state, index, fragment_data, read_at)
+    return index
 
 
 def _read_packet_index(source: int, size: int, buffer: int, read_at: Callable[[int, int, int, int], None], track: int) -> Mp4PacketIndex:
     layout: _Layout = _scan_layout(source, size, buffer, read_at, False)
     movie: list[int] = _read_demux_movie(source, buffer, layout, read_at)
-    return _index_movie(movie, 0, len(movie), layout, track, _MAX_MP4_PACKETS)
+    return _read_index_from_layout(source, buffer, layout, movie, track, read_at)
 
 
 def _copy_range(source: int, target: int, buffer: int, at: int, end: int, read_at: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
@@ -111,6 +137,8 @@ def _write_octets(target: int, buffer: int, octets: list[int], write: Callable[[
 
 def _read_mkv_plan(source: int, size: int, buffer: int, read_at: Callable[[int, int, int, int], None], media_clock: bool) -> _MkvPlan:
     layout: _Layout = _scan_layout(source, size, buffer, read_at, False)
+    if len(layout.fragment_starts) != 0:
+        raise ValueError("Matroska remux requires unfragmented MP4")
     movie: list[int] = _read_demux_movie(source, buffer, layout, read_at)
     return _make_remux_plan(movie, 0, len(movie), layout, media_clock)
 
@@ -197,7 +225,7 @@ def _write_avc_sample(source: int, target: int, buffer: int, packet: Mp4Packet, 
 def _write_avc_track(source: int, target: int, size: int, buffer: int, track: int, read_at: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
     layout: _Layout = _scan_layout(source, size, buffer, read_at, False)
     movie: list[int] = _read_demux_movie(source, buffer, layout, read_at)
-    index: Mp4PacketIndex = _index_movie(movie, 0, len(movie), layout, track, _MAX_MP4_PACKETS)
+    index: Mp4PacketIndex = _read_index_from_layout(source, buffer, layout, movie, track, read_at)
     configs: list[_AvcConfig] = _avc_configurations(movie, index, layout.movie.start)
     length: list[int] = [0, 0, 0, 0]
     active: int = 0
