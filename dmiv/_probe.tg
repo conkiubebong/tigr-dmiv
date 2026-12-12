@@ -1,0 +1,199 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import fs
+
+class MediaTrack:
+    """A media handler and its duration in native clock ticks."""
+    kind: str
+    timescale: int
+    duration_ticks: int
+
+    def __init__(self) -> None:
+        self.kind = "unknown"
+        self.timescale = 0
+        self.duration_ticks = -1
+
+class MediaInfo:
+    """Container metadata. Tracks may have unknown durations."""
+    container: str
+    size_bytes: int
+    tracks: list[MediaTrack]
+
+    def __init__(self, container: str, size_bytes: int) -> None:
+        self.container = container
+        self.size_bytes = size_bytes
+        self.tracks = []
+
+def _u32(data: list[int], at: int) -> int:
+    return (data[at] << 24) | (data[at + 1] << 16) | (data[at + 2] << 8) | data[at + 3]
+
+def _le32(data: list[int], at: int) -> int:
+    return data[at] | (data[at + 1] << 8) | (data[at + 2] << 16) | (data[at + 3] << 24)
+
+class _Box:
+    kind: int
+    body: int
+    end: int
+
+    def __init__(self, kind: int, body: int, end: int) -> None:
+        self.kind = kind
+        self.body = body
+        self.end = end
+
+def _box(data: list[int], at: int, end: int) -> _Box:
+    if end - at < 8:
+        raise ValueError("truncated ISO BMFF box header")
+    size: int = _u32(data, at)
+    kind: int = _u32(data, at + 4)
+    header: int = 8
+    if size == 1:
+        if end - at < 16:
+            raise ValueError("truncated extended ISO BMFF box header")
+        high: int = _u32(data, at + 8)
+        if high > 2147483647:
+            raise ValueError("ISO BMFF box too large")
+        size = (high << 32) | _u32(data, at + 12)
+        header = 16
+    elif size == 0:
+        size = end - at
+    if kind == 0x75756964: # uuid
+        header += 16
+    if size < header or size > end - at:
+        raise ValueError("invalid ISO BMFF box size")
+    return _Box(kind, at + header, at + size)
+
+def _read_clock(data: list[int], box: _Box, track: MediaTrack) -> None:
+    at: int = box.body
+    if box.end - at < 24:
+        raise ValueError("truncated ISO BMFF media header")
+    version: int = data[at]
+    if version == 0:
+        track.timescale = _u32(data, at + 12)
+        duration: int = _u32(data, at + 16)
+        if duration != 4294967295:
+            track.duration_ticks = duration
+    elif version == 1:
+        if box.end - at < 36:
+            raise ValueError("truncated ISO BMFF v1 media header")
+        track.timescale = _u32(data, at + 20)
+        high: int = _u32(data, at + 24)
+        low: int = _u32(data, at + 28)
+        if high <= 2147483647:
+            track.duration_ticks = (high << 32) | low
+        elif high != 4294967295 or low != 4294967295:
+            raise ValueError("ISO BMFF duration too large")
+    else:
+        raise ValueError("unsupported ISO BMFF media header version")
+    if track.timescale == 0:
+        raise ValueError("invalid ISO BMFF timescale")
+
+def _read_handler(data: list[int], box: _Box, track: MediaTrack) -> None:
+    if box.end - box.body < 24:
+        raise ValueError("truncated ISO BMFF handler")
+    handler: int = _u32(data, box.body + 8)
+    if handler == 0x76696465: # vide
+        track.kind = "video"
+    elif handler == 0x736f756e: # soun
+        track.kind = "audio"
+    elif handler == 0x74657874 or handler == 0x73756274 or handler == 0x7362746c:
+        track.kind = "subtitle"
+
+def _read_media(data: list[int], media: _Box, track: MediaTrack) -> None:
+    at: int = media.body
+    while at < media.end:
+        box: _Box = _box(data, at, media.end)
+        if box.kind == 0x6d646864: # mdhd
+            _read_clock(data, box, track)
+        elif box.kind == 0x68646c72: # hdlr
+            _read_handler(data, box, track)
+        at = box.end
+
+def _read_movie(data: list[int], movie: _Box, info: MediaInfo) -> None:
+    at: int = movie.body
+    while at < movie.end:
+        box: _Box = _box(data, at, movie.end)
+        if box.kind == 0x7472616b: # trak
+            track: MediaTrack = MediaTrack()
+            child: int = box.body
+            while child < box.end:
+                part: _Box = _box(data, child, box.end)
+                if part.kind == 0x6d646961: # mdia
+                    _read_media(data, part, track)
+                child = part.end
+            info.tracks.append(track)
+        at = box.end
+
+def _probe_bmff(data: list[int]) -> MediaInfo:
+    info: MediaInfo = MediaInfo("isobmff", len(data))
+    at: int = 0
+    movie_found: bool = False
+    while at < len(data):
+        box: _Box = _box(data, at, len(data))
+        if box.kind == 0x66747970 and (box.end - box.body < 8 or (box.end - box.body) % 4 != 0):
+            raise ValueError("invalid ISO BMFF file type box")
+        if box.kind == 0x6d6f6f76: # moov
+            if movie_found:
+                raise ValueError("duplicate ISO BMFF movie box")
+            movie_found = True
+            _read_movie(data, box, info)
+        at = box.end
+    if not movie_found:
+        raise ValueError("missing ISO BMFF movie box")
+    return info
+
+def _probe_wave(data: list[int]) -> MediaInfo:
+    end: int = 8 + _le32(data, 4)
+    if end < 12 or end > len(data):
+        raise ValueError("invalid RIFF WAVE size")
+    track: MediaTrack = MediaTrack()
+    track.kind = "audio"
+    at: int = 12
+    alignment: int = 0
+    data_size: int = -1
+    while at < end:
+        if end - at < 8:
+            raise ValueError("truncated RIFF chunk header")
+        size: int = _le32(data, at + 4)
+        body: int = at + 8
+        if size + size % 2 > end - body:
+            raise ValueError("invalid RIFF chunk size")
+        kind: int = _u32(data, at)
+        if kind == 0x666d7420: # fmt
+            if size < 16:
+                raise ValueError("truncated WAVE format chunk")
+            track.timescale = _le32(data, body + 4)
+            if track.timescale == 0:
+                raise ValueError("invalid WAVE sample rate")
+            tag: int = data[body] | (data[body + 1] << 8)
+            if tag == 1 or tag == 3:
+                alignment = data[body + 12] | (data[body + 13] << 8)
+                if alignment == 0:
+                    raise ValueError("invalid WAVE block alignment")
+        elif kind == 0x64617461: # data
+            data_size = size
+        at = body + size + size % 2
+    if track.timescale == 0 or data_size < 0:
+        raise ValueError("missing WAVE format or data chunk")
+    if alignment > 0:
+        if data_size % alignment != 0:
+            raise ValueError("incomplete WAVE sample frame")
+        track.duration_ticks = data_size // alignment
+    info: MediaInfo = MediaInfo("wave", len(data))
+    info.tracks.append(track)
+    return info
+
+def probe_bytes(data: list[int]) -> MediaInfo:
+    """Inspect WAVE and recognized ISO BMFF files. Input values must be octets."""
+    if len(data) >= 12 and _u32(data, 0) == 0x52494646 and _u32(data, 8) == 0x57415645:
+        return _probe_wave(data)
+    if len(data) >= 8:
+        first: int = _u32(data, 4)
+        if first == 0x66747970 or first == 0x6d6f6f76 or first == 0x6d646174 or first == 0x77696465 or first == 0x66726565 or first == 0x736b6970:
+            return _probe_bmff(data)
+    raise ValueError("unknown media container")
+
+def probe_file(path: str) -> MediaInfo:
+    """Read an entire local file and inspect its container metadata."""
+    if not fs.exists(path) or fs.exists(path + "/"):
+        raise ValueError("expected an existing media file")
+    data: list[int] = fs.read_bytes(path)
+    return probe_bytes(data)

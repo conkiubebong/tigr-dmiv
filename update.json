@@ -1,0 +1,9 @@
+{
+  "name": "tigr-dmiv",
+  "description": "Independent multimedia toolkit written in Tigr",
+  "imports": [
+    "dmiv"
+  ],
+  "verified_targets": [],
+  "versions": {}
+}

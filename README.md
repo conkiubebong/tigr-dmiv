@@ -1,0 +1,32 @@
+# Tigr DMIV
+
+DaoMai Image & Video is an independently developed multimedia toolkit written in Tigr. It begins with container inspection. The `dmiv` CLI and Tigr library share the same parser.
+
+## Build and use
+
+Use DaoMai 0.2.4 or newer. From the checkout, run:
+
+```sh
+daomai run --path . cli/main.tg -- probe sample.mp4
+daomai build --path . cli/main.tg -o dmiv
+daomai run --path . tests/probe.tg
+```
+
+On Windows, build with `-o dmiv.exe`. The CLI writes JSON to stdout and errors to stderr. It returns 0 for success, 1 for rejected media or a missing path, and 2 for an invalid command. A lower-level read failure may exit with the DaoMai runtime status.
+
+## Public API
+
+Use `from dmiv import MediaInfo, MediaTrack, probe_bytes, probe_file`. Build with the checkout on the import path or place the `dmiv/` directory in the consumer's `modules/` directory.
+
+- `probe_bytes(data)` inspects a borrowed list of octets. Invalid or unsupported container structure raises `ValueError`.
+- `probe_file(path)` loads the whole local file and calls the same parser. Large production inputs need a future seekable reader.
+- `MediaInfo` contains `container`, `size_bytes` and `tracks`.
+- `MediaTrack` contains `kind`, `timescale` and `duration_ticks`. A duration of -1 represents an unknown duration and is reported as JSON null.
+
+The preview inspects RIFF/WAVE and the ISO BMFF structures used by MP4/MOV. WAVE duration is derived for basic PCM and IEEE float. ISO BMFF reports media-clock duration from track headers. The preview does not verify compressed media samples, edit lists or fragment durations. Remux, decoding and encoding are future milestones.
+
+The parser follows the public [RIFF description](https://learn.microsoft.com/en-us/windows/win32/xaudio2/resource-interchange-file-format--riff-) and [QuickTime file format documentation](https://developer.apple.com/documentation/quicktime-file-format/quicktime_movie_files). DMIV does not include or link FFmpeg code.
+
+## License
+
+Use the code under MIT or Apache-2.0, at your option. See [LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE) and [TRADEMARKS.md](TRADEMARKS.md).

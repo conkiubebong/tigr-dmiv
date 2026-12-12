@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from dmiv import MediaInfo, MediaTrack, probe_bytes
+
+wave: list[int] = [
+    82, 73, 70, 70, 40, 0, 0, 0, 87, 65, 86, 69,
+    102, 109, 116, 32, 16, 0, 0, 0, 1, 0, 1, 0, 64, 31, 0, 0,
+    128, 62, 0, 0, 2, 0, 16, 0, 100, 97, 116, 97, 4, 0, 0, 0, 0, 0, 1, 0
+]
+info: MediaInfo = probe_bytes(wave)
+assert info.container == "wave"
+assert info.size_bytes == 48
+assert len(info.tracks) == 1
+audio: MediaTrack = info.tracks[0]
+assert audio.kind == "audio" and audio.timescale == 8000 and audio.duration_ticks == 2
+
+movie: list[int] = [
+    0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0,
+    0, 0, 0, 1, 109, 111, 111, 118, 0, 0, 0, 0, 0, 0, 0, 96,
+    0, 0, 0, 80, 116, 114, 97, 107, 0, 0, 0, 72, 109, 100, 105, 97,
+    0, 0, 0, 32, 109, 100, 104, 100, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 3, 232, 0, 0, 7, 208, 0, 0, 0, 0,
+    0, 0, 0, 32, 104, 100, 108, 114, 0, 0, 0, 0, 0, 0, 0, 0,
+    118, 105, 100, 101, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+]
+video_info: MediaInfo = probe_bytes(movie)
+assert video_info.container == "isobmff" and len(video_info.tracks) == 1
+video: MediaTrack = video_info.tracks[0]
+assert video.kind == "video" and video.timescale == 1000 and video.duration_ticks == 2000
+
+def rejected(data: list[int]) -> bool:
+    try:
+        probe_bytes(data)
+    except ValueError:
+        return True
+    return False
+
+movie[31] = 97
+assert rejected(movie)
+wave[4] = 41
+assert rejected(wave)
+assert rejected([1, 2, 3, 4])
+print("probe checks passed")

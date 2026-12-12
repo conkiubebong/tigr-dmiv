@@ -1,0 +1,8 @@
+work/
+planning/
+__tgcache__/
+package/
+modules/
+out/
+*.exe
+*.zip
