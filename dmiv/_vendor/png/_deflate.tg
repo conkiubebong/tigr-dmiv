@@ -662,12 +662,12 @@ class Inflater:
         self.in_total += len(data)
         rc: int = 0
         if len(self.pend) == 0:
-            rc = _inflate_run(self, data, 0, self.hist)
+            rc = _inflate_run_list(self, data, 0, self.hist)
             self.pend = data[rc:]
         else:
             joined: list[int] = self.pend[:]
             joined.extend(data)
-            rc = _inflate_run(self, joined, 0, self.hist)
+            rc = _inflate_run_list(self, joined, 0, self.hist)
             self.pend = joined[rc:]
         if self.status == 4:
             _raise_inflate(self.err)
@@ -870,13 +870,13 @@ FAST_DIST_TAB: list[int] = _TAB[:]
 FAST_DIST_CNT: list[int] = _CNT[:]
 FAST_DIST_SYM: list[int] = _SYM[:]
 
-def _inflate_run(st: Inflater, buf: list[int], start: int, hist: list[int]) -> int:
-    """Run the decoder over buf[start:] and return the first unconsumed index.
+def _inflate_run(st: Inflater, buf: list[int], start: int, end: int, hist: list[int], packed: bytearray, fixed: bool) -> int:
+    """Decode buf[start:end] and return the first unconsumed index.
 
-    Writes history into the caller-owned buffer. Stops once the stream is
+    A fixed-size byte buffer holds history for exact-size decodes. The list
+    path grows history as needed. Stops once the stream is
     complete, the input is exhausted or st.err records a decoding error.
     """
-    end: int = len(buf)
     pos: int = start
     bitbuf: int = st.bitbuf
     bitcnt: int = st.bitcnt
@@ -972,13 +972,17 @@ def _inflate_run(st: Inflater, buf: list[int], start: int, hist: list[int]) -> i
                     stop = 1
                     n = 0
             if n > 0:
-                if hn + n > hcap:
+                if not fixed and hn + n > hcap:
                     hist.resize(hcap + n + 4096)
                     hcap = len(hist)
-                j0: int = 0
-                while j0 < n:
-                    hist[hn + j0] = buf[pos + j0] & 255
-                    j0 += 1
+                if fixed:
+                    for at in range(n):
+                        packed[hn + at] = u8(buf[pos + at] & 255)
+                else:
+                    j0: int = 0
+                    while j0 < n:
+                        hist[hn + j0] = buf[pos + j0] & 255
+                        j0 += 1
                 hn += n
                 pos += n
                 st.stored_left -= n
@@ -1001,7 +1005,7 @@ def _inflate_run(st: Inflater, buf: list[int], start: int, hist: list[int]) -> i
                 spos = pos
                 sbuf = bitbuf
                 scnt = bitcnt
-                if hn + 260 > hcap:
+                if not fixed and hn + 260 > hcap:
                     hist.resize(hcap + grow)
                     hcap = len(hist)
                     if grow < 4194304:
@@ -1058,7 +1062,10 @@ def _inflate_run(st: Inflater, buf: list[int], start: int, hist: list[int]) -> i
                         status = 4
                         stop = 1
                         break
-                    hist[hn] = sym
+                    if fixed:
+                        packed[hn] = u8(sym)
+                    else:
+                        hist[hn] = sym
                     hn += 1
                 elif sym == 256:
                     if final != 0:
@@ -1156,10 +1163,14 @@ def _inflate_run(st: Inflater, buf: list[int], start: int, hist: list[int]) -> i
                         stop = 1
                         break
                     src: int = hn - dist
-                    j: int = 0
-                    while j < mlen:
-                        hist[hn + j] = hist[src + j]
-                        j += 1
+                    if fixed:
+                        for j in range(mlen):
+                            packed[hn + j] = packed[src + j]
+                    else:
+                        k2: int = 0
+                        while k2 < mlen:
+                            hist[hn + k2] = hist[src + k2]
+                            k2 += 1
                     hn += mlen
         else:
             stop = 1
@@ -1184,6 +1195,11 @@ def _inflate_run(st: Inflater, buf: list[int], start: int, hist: list[int]) -> i
     return pos
 
 
+def _inflate_run_list(st: Inflater, buf: list[int], start: int, hist: list[int]) -> int:
+    unused: bytearray = bytearray(0)
+    return _inflate_run(st, buf, start, len(buf), hist, unused, False)
+
+
 # ---------------------------------------------------------------------
 # One-shot API (unchanged signatures)
 # ---------------------------------------------------------------------
@@ -1195,7 +1211,7 @@ def _inflate_state(state: State) -> None:
     st.keep_all = 1
     start: int = state.pos
     output: list[int] = []
-    end: int = _inflate_run(st, state.data, start, output)
+    end: int = _inflate_run_list(st, state.data, start, output)
     state.error = st.err
     if st.status != 3:
         if st.err == 0:
@@ -1253,6 +1269,24 @@ def inflate_at_window(state: State, start: int, max_output: int, max_distance: i
     _inflate_state(state)
 
 
+def inflate_into(data: list[int], start: int, end: int, output: bytearray, max_distance: int = 32768) -> int:
+    """Decode a raw stream inside [start, end) into an exact-size buffer.
+
+    Returns the first unused input index. The output length stays fixed.
+    Raises ValueError on an invalid range or window, invalid input, or a
+    mismatched output size. On failure the output may contain a partial decode.
+    """
+    if start < 0 or end <= start or end > len(data) or max_distance < 1 or max_distance > 32768:
+        raise ValueError("tigr-deflate: invalid input range or window")
+    st: Inflater = inflater(len(output))
+    st.max_distance = max_distance
+    unused: list[int] = []
+    pos: int = _inflate_run(st, data, start, end, unused, output, True)
+    if st.status != ST_DONE or st.hn != len(output):
+        _raise_inflate(st.err)
+    return pos
+
+
 def inflate_all(data: list[int], max_output: int) -> list[int]:
     """Decode a whole raw DEFLATE buffer; trailing bytes after the stream are ignored."""
     if max_output < 0:
@@ -1260,7 +1294,7 @@ def inflate_all(data: list[int], max_output: int) -> list[int]:
     st: Inflater = inflater(max_output)
     st.keep_all = 1
     output: list[int] = []
-    _inflate_run(st, data, 0, output)
+    _inflate_run_list(st, data, 0, output)
     if st.status != 3:
         if st.err == 0:
             st.err = 1

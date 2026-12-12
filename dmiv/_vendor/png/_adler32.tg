@@ -32,6 +32,22 @@ def adler32_update(previous: int, data: list[int]) -> int:
         b = b % ADLER_MOD
     return (b << 16) | a
 
+def adler32_bytes(data: bytearray) -> int:
+    """Return the Adler-32 of a packed byte buffer without making an integer list."""
+    a: int = 1
+    b: int = 0
+    n: int = len(data)
+    pos: int = 0
+    while pos < n:
+        end: int = min(n, pos + ADLER_BLOCK)
+        while pos < end:
+            a += int(data[pos])
+            b += a
+            pos += 1
+        a %= ADLER_MOD
+        b %= ADLER_MOD
+    return (b << 16) | a
+
 def adler32_combine(left: int, right: int, right_length: int) -> int:
     """Combine valid Adler-32 values using the right byte count.
 

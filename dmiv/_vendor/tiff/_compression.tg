@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-from dmiv._vendor.png._adler32 import adler32
-from dmiv._vendor.png._deflate import State, inflate_at_window
+from dmiv._vendor.png._adler32 import adler32_bytes
+from dmiv._vendor.png._deflate import inflate_into
 from ._ifd import _byte, _u32
 
 
@@ -55,17 +55,12 @@ def _zlib(data: list[int], start: int, size: int, expected: int) -> bytearray:
         raise ValueError("invalid TIFF zlib wrapper")
     # Limit the inflater to this segment. A corrupt segment cannot borrow
     # the following strip, tile or directory as compressed input.
-    packed: list[int] = data[start:start + size]
-    state: State = State()
-    state.data = packed
-    inflate_at_window(state, 2, expected, 1 << (window + 8))
-    if len(state.out) != expected or state.pos != size - 4:
-        raise ValueError("TIFF Deflate produced the wrong segment size")
-    if adler32(state.out) != _u32(data, start + size - 4, False):
-        raise ValueError("TIFF Deflate segment checksum mismatch")
     out: bytearray = bytearray(expected)
-    for i in range(expected):
-        out[i] = u8(state.out[i])
+    end: int = start + size - 4
+    if inflate_into(data, start + 2, end, out, 1 << (window + 8)) != end:
+        raise ValueError("TIFF Deflate produced the wrong segment size")
+    if adler32_bytes(out) != _u32(data, end, False):
+        raise ValueError("TIFF Deflate segment checksum mismatch")
     return out
 
 
