@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
+from ._vendor.bmp import encode_bmp
 from ._vendor.gif import encode_gif
 from ._vendor.jpeg import jpeg_encode
 from ._vendor.png._encoder import encode_png, encode_png_compressed
@@ -277,6 +278,20 @@ def encode_pnm_gif(data: list[int], alpha_threshold: int = 128,
     raster: _PnmRaster = _read_gif_raster(data, max_pixels)
     return encode_gif(raster.pixels, raster.width, raster.height, raster.channels,
                       raster.width * raster.channels, alpha_threshold, max_pixels)
+
+def encode_pnm_bmp(data: list[int], max_pixels: int = 16777216) -> bytearray:
+    """Encode binary PGM, PPM or PAM with maxval 255 as BMP.
+
+    Grayscale uses an 8-bit palette. RGB uses 24-bit pixels. Gray-alpha
+    and RGBA use a 32-bit V5 header with explicit alpha.
+    """
+    layout: _RasterLayout = _netpbm_layout(data, max_pixels, True)
+    if layout.depth != 8:
+        raise ValueError("BMP encoding requires Netpbm maxval 255")
+    raster: _PnmRaster = _raster(data, layout.start, layout.width, layout.height, layout.channels)
+    return encode_bmp(raster.pixels, raster.width, raster.height, raster.channels,
+                      raster.width * raster.channels, max_pixels)
+
 
 def _png_samples(data: list[int], layout: _RasterLayout) -> list[int]:
     if layout.depth == 8:

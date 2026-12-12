@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 from ._probe import _has_gif_signature, _has_tiff_signature
+from ._vendor.bmp import BmpInfo, has_bmp_signature
+from ._vendor.bmp._decode import _decode_bmp_pixels
 from ._vendor.gif import GifDecoder
 from ._vendor.jpeg import JpegImage, jpeg_decode
 from ._vendor.png import PngImage, PngInfo, _has_png_signature, decode_png_bounded, probe_png
@@ -98,7 +100,19 @@ def _tiff_output(data: list[int], page: int, max_pixels: int = _MAX_IMAGE_PIXELS
     return raster
 
 
+def _bmp_output(data: list[int], max_pixels: int) -> _RasterOutput:
+    info: BmpInfo = BmpInfo()
+    pixels: bytearray = _decode_bmp_pixels(data, info, max_pixels)
+    empty_jpeg: JpegImage = JpegImage(0, 0, 0)
+    empty_png: PngImage = PngImage()
+    raster: _RasterOutput = _RasterOutput(info.width, info.height, info.channels, 8, empty_jpeg, empty_png)
+    raster.packed = pixels
+    return raster
+
+
 def _raster_output(data: list[int], max_pixels: int = _MAX_IMAGE_PIXELS) -> _RasterOutput:
+    if has_bmp_signature(data):
+        return _bmp_output(data, max_pixels)
     if _has_gif_signature(data):
         return _gif_output(data, 0, max_pixels)
     if _has_tiff_signature(data):

@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+
+def _write_u16(out: bytearray, at: int, word: int) -> None:
+    out[at] = u8(word & 255)
+    out[at + 1] = u8((word >> 8) & 255)
+
+
+def _write_u32(out: bytearray, at: int, word: int) -> None:
+    _write_u16(out, at, word)
+    _write_u16(out, at + 2, word >> 16)
+
+
+def _write_bmp_header(out: bytearray, width: int, height: int, depth: int, offset: int, dib: int) -> None:
+    out[0] = u8(66)
+    out[1] = u8(77)
+    _write_u32(out, 2, len(out))
+    _write_u32(out, 10, offset)
+    _write_u32(out, 14, dib)
+    _write_u32(out, 18, width)
+    _write_u32(out, 22, height)
+    _write_u16(out, 26, 1)
+    _write_u16(out, 28, depth)
+    _write_u32(out, 34, len(out) - offset)
+    if depth == 8:
+        _write_u32(out, 46, 256)
+        for value in range(256):
+            at: int = 54 + value * 4
+            out[at] = u8(value)
+            out[at + 1] = u8(value)
+            out[at + 2] = u8(value)
+    elif depth == 32:
+        _write_u32(out, 30, 3) # BI_BITFIELDS
+        _write_u32(out, 54, 0x00ff0000)
+        _write_u32(out, 58, 0x0000ff00)
+        _write_u32(out, 62, 0x000000ff)
+        _write_u32(out, 66, 0xff000000)
+        _write_u32(out, 70, 0x73524742) # LCS_sRGB
+        _write_u32(out, 122, 4) # LCS_GM_IMAGES
+
+
+def _write_rows(data: bytearray, out: bytearray, width: int, height: int, channels: int,
+                stride: int, output_stride: int, offset: int) -> None:
+    if channels == 1:
+        for row in range(height):
+            out.copy_from(data, (height - row - 1) * stride, offset + row * output_stride, width)
+        return
+    for row in range(height):
+        at: int = (height - row - 1) * stride
+        target: int = offset + row * output_stride
+        if channels == 2:
+            for x in range(width):
+                gray: u8 = data[at]
+                out[target] = gray
+                out[target + 1] = gray
+                out[target + 2] = gray
+                out[target + 3] = data[at + 1]
+                at += 2
+                target += 4
+        else:
+            for x in range(width):
+                out[target] = data[at + 2]
+                out[target + 1] = data[at + 1]
+                out[target + 2] = data[at]
+                if channels == 4:
+                    out[target + 3] = data[at + 3]
+                at += channels
+                target += channels
+
+
+def encode_bmp(data: bytearray, width: int, height: int, channels: int, stride: int,
+               max_pixels: int = 16777216) -> bytearray:
+    """Encode borrowed Gray8, GrayAlpha8, RGB8 or RGBA8 pixels as BMP.
+
+    Rows are supplied top-to-bottom with stride measured in bytes. Grayscale
+    uses a palette. GrayAlpha expands to RGBA and both alpha modes write a
+    V5 header with explicit straight-alpha masks. Returns owned file bytes.
+    Raises ValueError for invalid geometry, layout or exhausted pixel budget.
+    """
+    if width < 1 or height < 1 or width > 2147483647 or height > 2147483647 or max_pixels < 1 or width > max_pixels // height:
+        raise ValueError("invalid BMP geometry or exceeded pixel budget")
+    if channels < 1 or channels > 4 or stride < width * channels:
+        raise ValueError("invalid BMP input channels or stride")
+    row_bytes: int = width * channels
+    if len(data) < row_bytes or (height > 1 and stride > (len(data) - row_bytes) // (height - 1)):
+        raise ValueError("truncated BMP input pixels")
+    output_channels: int = 4 if channels == 2 else channels
+    dib: int = 124 if output_channels == 4 else 40
+    offset: int = 14 + dib + (1024 if channels == 1 else 0)
+    output_stride: int = ((width * output_channels + 3) // 4) * 4
+    if height > (4294967295 - offset) // output_stride:
+        raise ValueError("BMP output exceeds the format size limit")
+    output: bytearray = bytearray(offset + height * output_stride)
+    _write_bmp_header(output, width, height, 8 * output_channels, offset, dib)
+    _write_rows(data, output, width, height, channels, stride, output_stride, offset)
+    return output

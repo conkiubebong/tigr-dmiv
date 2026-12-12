@@ -1,6 +1,6 @@
 # Tigr DMIV
 
-DaoMai Image & Video is an independently developed multimedia toolkit written in Tigr. The CLI and library share PNG, JPEG, GIF and TIFF decoding, JPEG, PNG and GIF encoding, media inspection, MP4 and Matroska/WebM packet indexing, MP4 AVC extraction, and MP4-to-Matroska stream copy from regular and fragmented files.
+DaoMai Image & Video is an independently developed multimedia toolkit written in Tigr. The CLI and library share PNG, JPEG, GIF, TIFF and BMP decoding, JPEG, PNG, GIF and BMP encoding, media inspection, MP4 and Matroska/WebM packet indexing, MP4 AVC extraction, and MP4-to-Matroska stream copy from regular and fragmented files.
 
 ## Build and use
 
@@ -18,6 +18,7 @@ daomai build --release --strict --path . cli/linux.tg -o out/dmiv
 ./out/dmiv gif-frame animation.gif 2 frame.pam
 ./out/dmiv gif-encode 10 0 animation.gif first.ppm second.pam
 ./out/dmiv tiff-page document.tif 1 page.pgm
+./out/dmiv bmp-encode photo.ppm photo.bmp
 ./out/dmiv packets movie.mp4 0
 ./out/dmiv packets video.webm 0
 ./out/dmiv remux-mkv movie.mp4 movie.mkv
@@ -30,6 +31,7 @@ python3 tests/png_smoke.py out/dmiv
 python3 tests/gif_smoke.py out/dmiv --exclusive
 python3 tests/gif_encode_smoke.py out/dmiv --exclusive
 python3 tests/tiff_smoke.py out/dmiv --exclusive
+python3 tests/bmp_smoke.py out/dmiv --exclusive
 python3 tests/mp4_packets_smoke.py out/dmiv --sparse
 python3 tests/mp4_fragments_smoke.py out/dmiv --sparse
 python3 tests/mp4_fragments_ffprobe.py out/dmiv /path/to/ffmpeg /path/to/ffprobe
@@ -63,6 +65,7 @@ Build with the checkout on the import path or place the complete `dmiv/` directo
 - `composite_image_over(background, foreground, x, y, max_pixels=16777216)` returns an RGBA raster the size of the background. Signed coordinates position the foreground, and the overlap clips at the canvas edge. Either 16-bit input selects 16-bit output. Colors are composited in their stored sample space.
 - `crop_image(data, x, y, width, height, max_pixels=16777216)` copies a rectangle from the stored raster. `resize_image_area(data, width, height, max_pixels=16777216)` shrinks it with exact area averaging. Both return `ImageRaster` with tightly packed pixels and retain the input channel count and sample depth.
 - `encode_pnm_png(data, stored=False, adam7=False, max_pixels=16777216)` encodes binary PGM, PPM or PAM with 8-bit or 16-bit samples. It returns PNG bytes and raises `ValueError` for invalid input.
+- `probe_bmp(data)` returns `BmpInfo`, including source bit count and row order. `decode_bmp(data, max_pixels=16777216)` returns top-to-bottom RGB8 or RGBA8. `encode_pnm_bmp(data, max_pixels=16777216)` converts PGM, PPM or PAM with maxval 255 to BMP. `encode_bmp(data, width, height, channels, stride, max_pixels=16777216)` accepts a packed or padded Gray8, GrayAlpha8, RGB8 or RGBA8 byte buffer.
 - `probe_tiff(data, page_index=0)` reads classic TIFF or BigTIFF page metadata. `decode_tiff(data, page_index=0, max_pixels=16777216)` returns stored-order grayscale, RGB or alpha-bearing samples with a bound on the page and tile sizes. Sixteen-bit samples are big-endian. [TIFF source snapshot](dmiv/_vendor/tiff/README.md)
 - `encode_pnm_jpeg(data, quality=85, subsample_420=False, max_pixels=16777216)` accepts the octets of a single binary P5 or P6 raster with maxval 255. It returns baseline JPEG in an independently owned `bytearray`. Quality is 1 through 100, and 4:2:0 is available for P6. Invalid options, a malformed header, truncated or extra raster data, and a nonpositive or exceeded budget raise `ValueError`.
 - `mp4_track_packets(data, track_index=0, max_packets=1000000)` returns an `Mp4PacketIndex` with time base, `Mp4SampleDescription` records and `Mp4Packet` records in decode order. The file offsets refer to the input octets. Each packet's `description` is a one-based index into the descriptions table. Invalid layouts and exceeded budgets raise `ValueError`.
@@ -130,6 +133,10 @@ The reader handles the first Segment, including unknown-size Segments and Cluste
 The muxer keeps each track's coded packet order and rounds presentation timestamps to the nearest 100 microseconds. It handles one normal-rate media edit and an optional leading gap. It represents AAC priming and end trimming as signed Matroska discard padding, including the remainder of a 960- or 1,024-sample AAC frame when the final MP4 packet declares a shorter duration. Opus maps its MP4 edit start to Matroska codec delay with up to 80 ms of preceding packets plus the packet that crosses the preroll boundary. Without an edit, the leading coded samples are kept. The final Opus packet uses its coded duration and discard padding for any declared end trim. FLAC keeps the decoder metadata and derives the channel count, sample rate and bit depth from STREAMINFO. Use `--media-clock` to use the stored timeline and retain the full coded AAC and Opus tails. This is required when a video edit hides coded frames. If a stored timestamp is negative, all tracks shift together. [QuickTime AAC priming](https://developer.apple.com/documentation/quicktime-file-format/appendix_g_audio_priming_handling_encoder_delay_in_aac) · [Matroska discard padding](https://www.rfc-editor.org/rfc/rfc9559.html#name-discardpadding-element) · [Opus in ISO BMFF](https://www.opus-codec.org/docs/opus_in_isobmff.html) · [FLAC in ISO BMFF](https://github.com/xiph/flac/blob/master/doc/isoflac.txt)
 
 The input must be a self-contained file with at most 32 nonempty supported tracks, one sample description per track and at most one million packets across all tracks. Fragmented and hybrid files carry the initialization and media fragments in the same file. A zero-duration normal-rate media edit in a fragmented initialization maps media from its start time through the last fragment. For a packet stored with duration zero, the muxer uses the next positive DTS interval or the track's first established duration. Metadata such as rotation matrices, chapters and arbitrary tags is outside the conversion. On Windows and Linux x64 the CLI loads a bounded movie index, reads one fragment at a time for all tracks, copies payloads through one 1 MiB buffer and publishes the destination exclusively. The other entry point uses full-file I/O and a 128 MiB output limit. [ISO BMFF byte stream format](https://www.w3.org/TR/mse-byte-stream-format-isobmff/#iso-init-segments)
+
+## BMP rasters
+
+`image-decode` accepts Windows BMP palette, RGB555, BGR, BGRX, RLE4, RLE8 and 16/32-bit bitfield rasters, including explicit alpha, plus uncompressed OS/2 1.x core headers. The output uses top-to-bottom PPM or RGBA PAM. Crop, resize and compositing accept the same BMP inputs. Windows and Linux x64 probe the header from a bounded prefix and export uncompressed BGR24 and BGRX32 scanlines through two 1 MiB regions when the source row fits. Other encodings use the portable decoder. `bmp-encode` writes an 8-bit grayscale palette, 24-bit BGR, or V5 bitfields with explicit alpha from 8-bit binary Netpbm. [BMP format](https://learn.microsoft.com/en-us/windows/win32/gdi/bitmap-storage)
 
 ## License
 

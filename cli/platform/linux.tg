@@ -6,9 +6,10 @@ from dmiv._matroska_blocks import MatroskaPacketIndex
 from dmiv._matroska_stream import _EBML_PAGE_BYTES, _seekable_ebml, _seekable_matroska_packets, _seekable_matroska_probe
 from dmiv._mp4_packets import Mp4PacketIndex
 from dmiv._mkv_mux import _MkvPlan
-from dmiv._probe import _matroska_media_info
+from dmiv._probe import MediaInfo, _matroska_media_info
 from dmiv._stream import _COPY_BYTES, _Plan, _read_mkv_plan, _read_packet_index, _read_plan, _write_avc_track, _write_mkv_plan, _write_plan
-from _dispatch import _IMAGE_CROP, _IMAGE_OVER, _IMAGE_RESIZE, CropRequest, _position, crop_request, decode_file, decode_gif_file, decode_tiff_file, encode_file, encode_gif_files, encode_png_file, print_gif_frame, print_tiff_page, transform_file
+from _dispatch import _IMAGE_CROP, _IMAGE_OVER, _IMAGE_RESIZE, CropRequest, _position, crop_request, decode_file, decode_gif_file, decode_tiff_file, encode_bmp_file, encode_file, encode_gif_files, encode_png_file, print_gif_frame, print_tiff_page, transform_file
+from ._bmp import BmpRows, read_bmp_probe, read_bmp_rows, write_bmp_rows
 from ._pnm import CropPlan, read_crop_plan, read_netpbm_layout, write_byte_list, write_crop, write_octets, write_pnm, write_transformed
 from dmiv._transforms import ImageRaster
 from dmiv._pnm import _RasterLayout
@@ -188,6 +189,12 @@ def probe_media_file(path: str) -> None:
                     raise ValueError("Matroska source size changed during probe")
                 print_probe(_matroska_media_info(info))
                 return
+            bmp: MediaInfo = read_bmp_probe(source, size, buffer, _read_exact)
+            if bmp.container == "bmp":
+                if _input_size(source) != size:
+                    raise ValueError("BMP source size changed during probe")
+                print_probe(bmp)
+                return
         finally:
             mem.free(buffer)
     finally:
@@ -271,9 +278,34 @@ def _publish_raster(image: _RasterOutput, target: str) -> None:
         mem.free(buffer)
 
 
+def _decode_bmp_rows(path: str, target: str) -> bool:
+    source: int = _open_input(path)
+    try:
+        buffer: int = mem.alloc(_COPY_BYTES * 2)
+        try:
+            size: int = _input_size(source)
+            plan: BmpRows = read_bmp_rows(source, size, buffer, _read_exact)
+            if plan.width == 0:
+                return False
+            output: _Output = _Output(target)
+            try:
+                write_bmp_rows(source, output.fd, buffer, plan, _read_exact, _write_exact)
+                if _input_size(source) != size:
+                    raise ValueError("BMP source size changed during decoding")
+                output.publish()
+            finally:
+                output.discard()
+            return True
+        finally:
+            mem.free(buffer)
+    finally:
+        _close(i32(source))
+
+
 def image_decode_file(path: str, target: str) -> None:
-    image: _RasterOutput = decode_file(path, target)
-    _publish_raster(image, target)
+    if not _decode_bmp_rows(path, target):
+        image: _RasterOutput = decode_file(path, target)
+        _publish_raster(image, target)
 
 
 def gif_frame_file(path: str, index: int, target: str) -> None:
@@ -413,6 +445,11 @@ def image_encode_file(path: str, quality: str, sampling: str, target: str) -> No
 def gif_encode_file(args: list[str], first: int) -> None:
     encoded: bytearray = encode_gif_files(args, first)
     _publish_octets(encoded, args[first + 3])
+
+def bmp_encode_file(path: str, target: str) -> None:
+    encoded: bytearray = encode_bmp_file(path, target)
+    _publish_octets(encoded, target)
+
 
 def png_encode_file(args: list[str], first: int) -> None:
     encoded: list[int] = encode_png_file(args, first)

@@ -7,7 +7,7 @@ from dmiv._image import _RasterOutput, _pnm_bytes, _pnm_header
 from dmiv._transforms import ImageRaster
 from dmiv._probe import _read_local_file
 from _dispatch import _AVC_EXTRACT, _FASTSTART, _GIF_ENCODE, _GIF_FRAME, _HELP, _IMAGE_CROP, _IMAGE_DECODE, _IMAGE_ENCODE, _IMAGE_OVER, _IMAGE_RESIZE, _INVALID, _PACKETS, _PNG_ENCODE, _TIFF_PAGE, command, decode_file, decode_gif_file, decode_tiff_file, encode_file, encode_gif_files, encode_png_file, first_argument, gif_frame_number, print_gif_frame, print_matroska_packets, print_packets, print_tiff_page, probe, tiff_page_number, track_number, transform_file
-from _dispatch import _REMUX_MKV
+from _dispatch import _BMP_ENCODE, _REMUX_MKV, encode_bmp_file
 
 def faststart_file(path: str, target: str) -> None:
     if fs.exists(target):
@@ -116,6 +116,9 @@ def main(args: list[str]) -> int:
             image_decode_file(args[first + 1], args[first + 2])
         elif action == _IMAGE_ENCODE:
             image_encode_file(args[first + 1], args[first + 2], args[first + 3], args[first + 4])
+        elif action == _BMP_ENCODE:
+            encoded: bytearray = encode_bmp_file(args[first + 1], args[first + 2])
+            _publish_octets(encoded, args[first + 2])
         elif action == _PNG_ENCODE:
             png_encode_file(args, first)
         elif action == _GIF_FRAME:

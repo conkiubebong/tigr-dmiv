@@ -8,6 +8,7 @@ Extract the entire bundle. Open a terminal in the extracted directory and use `.
 ./dmiv image-decode photo.jpg photo.ppm
 ./dmiv image-encode photo.ppm 90 420 output.jpg
 ./dmiv image-decode transparent.png transparent.pam
+./dmiv bmp-encode photo.ppm photo.bmp
 ./dmiv png-encode transparent.pam reencoded.png --adam7
 ./dmiv gif-frame animation.gif 2 frame.pam
 ./dmiv gif-encode 10 0 animation.gif first.ppm second.pam

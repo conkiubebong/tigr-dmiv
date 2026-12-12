@@ -1,0 +1,180 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+_RGB: int = 0
+_RLE8: int = 1
+_RLE4: int = 2
+_BITFIELDS: int = 3
+_ALPHA_BITFIELDS: int = 6
+
+
+def _u8(data: list[int], at: int) -> int:
+    value: int = data[at]
+    if value < 0 or value > 255:
+        raise ValueError("BMP input contains a non-octet")
+    return value
+
+
+def _u16(data: list[int], at: int) -> int:
+    return _u8(data, at) | (_u8(data, at + 1) << 8)
+
+
+def _u32(data: list[int], at: int) -> int:
+    return _u16(data, at) | (_u16(data, at + 2) << 16)
+
+
+def _signed32(value: int) -> int:
+    return value if value < 2147483648 else value - 4294967296
+
+
+class BmpInfo:
+    """BMP dimensions, stored bits per pixel, decoded channels and layout."""
+    width: int
+    height: int
+    bit_depth: int
+    channels: int
+    compression: int
+    top_down: bool
+
+    def __init__(self) -> None:
+        self.width = 0
+        self.height = 0
+        self.bit_depth = 0
+        self.channels = 3
+        self.compression = 0
+        self.top_down = False
+
+
+class _Mask:
+    bits: int
+    shift: int
+    levels: int
+
+    def __init__(self, bits: int) -> None:
+        self.bits = bits
+        self.shift = 0
+        self.levels = bits
+        if bits != 0:
+            while self.levels & 1 == 0:
+                self.levels >>= 1
+                self.shift += 1
+            if self.levels & (self.levels + 1) != 0:
+                raise ValueError("BMP channel masks must be contiguous")
+
+
+class _BmpLayout:
+    offset: int
+    limit: int
+    encoded_size: int
+    palette_start: int
+    palette_entries: int
+    palette_stride: int
+    masks: list[_Mask]
+
+    def __init__(self) -> None:
+        self.offset = 0
+        self.limit = 0
+        self.encoded_size = 0
+        self.palette_start = 0
+        self.palette_entries = 0
+        self.palette_stride = 4
+        self.masks = []
+
+
+def has_bmp_signature(data: list[int]) -> bool:
+    """Return whether the first two octets are the Windows BMP file signature."""
+    return len(data) >= 2 and data[0] == 66 and data[1] == 77
+
+
+def _read_masks(data: list[int], layout: _BmpLayout, info: BmpInfo, dib: int) -> int:
+    compression: int = info.compression
+    slots: int = 4 if dib >= 56 or compression == _ALPHA_BITFIELDS else 3
+    if dib == 52 and slots == 4:
+        raise ValueError("BMP alpha mask is absent")
+    end: int = 54 + slots * 4
+    if end > min(len(data), layout.offset):
+        raise ValueError("truncated BMP channel masks")
+    used: int = 0
+    for i in range(slots):
+        bits: int = _u32(data, 54 + i * 4)
+        required: bool = i < 3 or compression == _ALPHA_BITFIELDS
+        if (required and bits == 0) or bits >> info.bit_depth != 0 or bits & used != 0:
+            raise ValueError("invalid or overlapping BMP channel masks")
+        used |= bits
+        layout.masks.append(_Mask(bits))
+        if i == 3 and bits != 0:
+            info.channels = 4
+    return end
+
+
+def _check_mode(info: BmpInfo) -> None:
+    depth: int = info.bit_depth
+    compression: int = info.compression
+    if compression == _RGB:
+        if depth == 1 or depth == 4 or depth == 8 or depth == 16 or depth == 24 or depth == 32:
+            return
+    elif compression == _BITFIELDS or compression == _ALPHA_BITFIELDS:
+        if depth == 16 or depth == 32:
+            return
+    elif not info.top_down and ((compression == _RLE4 and depth == 4) or (compression == _RLE8 and depth == 8)):
+        return
+    raise ValueError("unsupported BMP depth or compression")
+
+
+def _read_layout(data: list[int], info: BmpInfo) -> _BmpLayout:
+    if len(data) < 26 or not has_bmp_signature(data):
+        raise ValueError("truncated or invalid BMP file header")
+    layout: _BmpLayout = _BmpLayout()
+    layout.offset = _u32(data, 10)
+    layout.limit = _u32(data, 2)
+    dib: int = _u32(data, 14)
+    if dib != 12 and dib != 40 and dib != 52 and dib != 56 and dib != 108 and dib != 124:
+        raise ValueError("unsupported BMP DIB header size")
+    header_end: int = 14 + dib
+    if header_end > len(data) or layout.offset < header_end or (layout.limit != 0 and layout.offset > layout.limit):
+        raise ValueError("invalid BMP header or pixel offset")
+    planes: int = 0
+    if dib == 12:
+        info.width = _u16(data, 18)
+        info.height = _u16(data, 20)
+        planes = _u16(data, 22)
+        info.bit_depth = _u16(data, 24)
+        layout.palette_stride = 3
+        if info.bit_depth != 1 and info.bit_depth != 4 and info.bit_depth != 8 and info.bit_depth != 24:
+            raise ValueError("unsupported BMP core-header depth")
+    else:
+        info.width = _signed32(_u32(data, 18))
+        info.height = _signed32(_u32(data, 22))
+        planes = _u16(data, 26)
+        info.bit_depth = _u16(data, 28)
+        info.compression = _u32(data, 30)
+        layout.encoded_size = _u32(data, 34)
+        if info.height < 0:
+            info.top_down = True
+            info.height = -info.height
+    if planes != 1 or info.width <= 0 or info.height <= 0 or info.height > 2147483647:
+        raise ValueError("invalid BMP dimensions or plane count")
+    _check_mode(info)
+    if info.compression == _BITFIELDS or info.compression == _ALPHA_BITFIELDS:
+        header_end = max(header_end, _read_masks(data, layout, info, dib))
+    elif info.bit_depth == 16:
+        layout.masks.append(_Mask(0x7c00))
+        layout.masks.append(_Mask(0x03e0))
+        layout.masks.append(_Mask(0x001f))
+    if info.bit_depth <= 8:
+        capacity: int = 1 << info.bit_depth
+        used: int = _u32(data, 46) if dib != 12 else 0
+        layout.palette_entries = capacity if used == 0 else used
+        layout.palette_start = header_end
+        if layout.palette_entries > capacity or header_end + layout.palette_entries * layout.palette_stride > min(layout.offset, len(data)):
+            raise ValueError("invalid or truncated BMP palette")
+    return layout
+
+
+def probe_bmp(data: list[int]) -> BmpInfo:
+    """Inspect a BMP header, including its palette extent and channel masks.
+
+    Borrows the input. Pixel bytes may be absent. Raises ValueError for
+    invalid or unsupported headers.
+    """
+    info: BmpInfo = BmpInfo()
+    layout: _BmpLayout = _read_layout(data, info)
+    return info

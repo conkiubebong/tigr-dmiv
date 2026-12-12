@@ -76,7 +76,7 @@ def crop_image(data: list[int], x: int, y: int, width: int, height: int,
                max_pixels: int = _MAX_IMAGE_PIXELS) -> ImageRaster:
     """Decode a supported image and copy a rectangle in stored pixel order.
 
-    Accepts JPEG, PNG, GIF, TIFF and binary PGM, PPM or PAM. Selects the
+    Accepts JPEG, PNG, GIF, TIFF, BMP and binary PGM, PPM or PAM. Selects the
     default raster, GIF frame or TIFF page. Invalid input or a rectangle
     outside the image raises ValueError.
     """

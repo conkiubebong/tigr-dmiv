@@ -4,7 +4,7 @@
 | --- | --- |
 | `dmiv/__init__.tg` | Public import `dmiv` |
 | `dmiv/_bmff.tg` | Shared ISO BMFF bounds, media spans and local sample descriptions |
-| `dmiv/_probe.tg` | JPEG, PNG, GIF, TIFF, WAVE, ISO BMFF and Matroska/WebM metadata dispatch |
+| `dmiv/_probe.tg` | JPEG, PNG, GIF, TIFF, BMP, WAVE, ISO BMFF and Matroska/WebM metadata dispatch |
 | `dmiv/_ebml.tg` | EBML integers, bounded element headers and exact binary clock conversion |
 | `dmiv/_media_input.tg`, `dmiv/_media_stream.tg` | In-memory and seekable paged octet access shared by container readers |
 | `dmiv/_matroska.tg`, `dmiv/_matroska_tracks.tg` | First Segment metadata, track entries and public container APIs |
@@ -19,6 +19,7 @@
 | `dmiv/_composite.tg` | Mixed-layout image compositing with sample depth preservation |
 | `dmiv/_transforms.tg` | Format-independent crop and area resize for packed still-image rasters |
 | `dmiv/_vendor/pixels/` | Tigr Pixels interleaved crop and area kernels |
+| `dmiv/_vendor/bmp/` | Tigr Image BMP probe, pixel decoding and encoding |
 | `dmiv/_vendor/tiff/` | Tigr Image TIFF and BigTIFF directory and raster decoding |
 | `dmiv/_pnm.tg` | Binary PGM or PPM parsing and bounded JPEG encoding |
 | `dmiv/_image.tg` | Still-image decoding entry points and Netpbm headers |
@@ -33,6 +34,7 @@
 | `cli/main.tg` | Portable CLI with whole-file I/O |
 | `cli/linux.tg`, `cli/windows.tg` | Streaming CLI entry points |
 | `cli/platform/linux.tg`, `cli/platform/windows.tg` | Seekable file handles, synchronous block I/O and exclusive publication |
+| `cli/platform/_bmp.tg` | Bounded header probing and BGR/BGRX raster export |
 | `cli/platform/_pnm.tg` | Bounded PGM, PPM and PAM output for the desktop writers |
 | `cli/platform/_gray_resize.tg` | Packed row-pair averaging and buffered Gray8 and Gray16 Netpbm resizing |
 | `packaging/bundle.py` | Portable archives, identity and checksum verification |
@@ -46,6 +48,7 @@
 | `tests/png_encode_smoke.py` | PNG chunk, raster, external decoder and exclusive publication checks |
 | `tests/composite_smoke.py` | Signed layer positioning, alpha arithmetic, decoder inputs and destination checks |
 | `tests/transform_smoke.py` | Crop and area resize across codecs, alpha, bit depths and atomic output |
+| `tests/bmp_smoke.py` | Whole-file and streaming BMP export, transform integration and exclusive output |
 | `tests/tiff_smoke.py` | TIFF page selection, Deflate predictor, orientation, 16-bit samples and exclusive publication |
 | `tests/faststart_smoke.py` | Binary layout, rejection, block boundaries and concurrent publication |
 | `tests/faststart_ffmpeg.py` | External packet, time-base and timestamp comparison |

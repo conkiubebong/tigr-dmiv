@@ -11,6 +11,7 @@ from ._avc import mp4_avc_annexb
 from ._image import JpegImage, PngImage, decode_image, decode_png_image
 from ._composite import composite_image_over
 from ._transforms import ImageRaster, crop_image, resize_image_area
-from ._pnm import encode_pnm_gif, encode_pnm_jpeg, encode_pnm_png
+from ._pnm import encode_pnm_bmp, encode_pnm_gif, encode_pnm_jpeg, encode_pnm_png
+from ._vendor.bmp import BmpImage, BmpInfo, decode_bmp, encode_bmp, probe_bmp
 from ._vendor.gif import GifAnimation, GifDecoder, GifEncoder, GifFrame, GifInfo, GifPalette, decode_gif, encode_gif, probe_gif, quantize_gif
 from ._vendor.tiff import TiffImage, TiffInfo, decode_tiff, probe_tiff

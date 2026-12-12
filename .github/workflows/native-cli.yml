@@ -150,6 +150,7 @@ jobs:
               python "$tests/composite_smoke.py" "$executable" --exclusive
               python "$tests/transform_smoke.py" "$executable" --exclusive
               python "$tests/tiff_smoke.py" "$executable" --exclusive
+              python "$tests/bmp_smoke.py" "$executable" --exclusive
               ;;
             *)
               python "$tests/remux_mkv_smoke.py" "$executable"
@@ -162,6 +163,7 @@ jobs:
               python "$tests/composite_smoke.py" "$executable"
               python "$tests/transform_smoke.py" "$executable"
               python "$tests/tiff_smoke.py" "$executable"
+              python "$tests/bmp_smoke.py" "$executable"
               ;;
           esac
       - name: Compare media containers and images with independent tools

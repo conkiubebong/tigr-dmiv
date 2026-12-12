@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from dmiv._image import _MAX_IMAGE_PIXELS, _pnm_header
+from dmiv._probe import MediaInfo, _bmp_media_info
+from dmiv._stream import _COPY_BYTES, _read_octets
+from dmiv._vendor.bmp import BmpInfo, has_bmp_signature
+from dmiv._vendor.bmp._header import _BmpLayout, _read_layout
+from ._pnm import write_pnm_header
+
+
+_BMP_PREFIX_BYTES: int = 1162 # 14-byte file header, V5 header and 256 RGBQUAD entries
+
+
+class BmpRows:
+    width: int
+    height: int
+    stride: int
+    step: int
+    offset: int
+    top_down: bool
+
+    def __init__(self) -> None:
+        self.width = 0
+        self.height = 0
+        self.stride = 0
+        self.step = 0
+        self.offset = 0
+        self.top_down = False
+
+
+def _read_prefix(source: int, size: int, buffer: int, read: Callable[[int, int, int, int], None]) -> list[int]:
+    data: list[int] = []
+    if size >= 2:
+        read(source, buffer, 0, 2)
+        if mem.read_u16(buffer) == 0x4d42:
+            count: int = min(size, _BMP_PREFIX_BYTES)
+            data.resize(count)
+            _read_octets(source, 0, count, buffer, data, read)
+    return data
+
+
+def read_bmp_probe(source: int, size: int, buffer: int, read: Callable[[int, int, int, int], None]) -> MediaInfo:
+    """Inspect only the BMP header, returning an empty container for other inputs."""
+    data: list[int] = _read_prefix(source, size, buffer, read)
+    if not has_bmp_signature(data):
+        return MediaInfo("", size)
+    return _bmp_media_info(data, size)
+
+
+def read_bmp_rows(source: int, size: int, buffer: int, read: Callable[[int, int, int, int], None]) -> BmpRows:
+    """Plan a bounded export of uncompressed BGR/BGRX scanlines."""
+    plan: BmpRows = BmpRows()
+    data: list[int] = _read_prefix(source, size, buffer, read)
+    if not has_bmp_signature(data):
+        return plan
+    info: BmpInfo = BmpInfo()
+    layout: _BmpLayout = _read_layout(data, info)
+    if info.compression != 0 or (info.bit_depth != 24 and info.bit_depth != 32):
+        return plan
+    if info.width > _MAX_IMAGE_PIXELS // info.height:
+        raise ValueError("BMP image exceeds the pixel budget")
+    step: int = info.bit_depth // 8
+    stride: int = ((info.width * step + 3) // 4) * 4
+    end: int = size if layout.limit == 0 else layout.limit
+    if end > size or layout.offset > end or info.height > (end - layout.offset) // stride:
+        raise ValueError("truncated BMP scanlines")
+    if stride > _COPY_BYTES:
+        return plan
+    plan.width = info.width
+    plan.height = info.height
+    plan.stride = stride
+    plan.step = step
+    plan.offset = layout.offset
+    plan.top_down = info.top_down
+    return plan
+
+
+def _row24(source: int, target: int, width: int) -> None:
+    # Each group of four BGR pixels becomes three little-endian words.
+    groups: int = width // 4
+    for i in range(groups):
+        a: int = mem.read_u32(source)
+        b: int = mem.read_u32(source + 4)
+        c: int = mem.read_u32(source + 8)
+        mem.write_u32(target, (a & 0xff00) | ((a >> 16) & 255) | ((a & 255) << 16) | ((b & 0xff00) << 16))
+        mem.write_u32(target + 4, (b & 255) | ((a >> 16) & 0xff00) | ((c & 255) << 16) | (b & 0xff000000))
+        mem.write_u32(target + 8, ((b >> 16) & 255) | ((c >> 16) & 0xff00) | (c & 0xff0000) | ((c & 0xff00) << 16))
+        source += 12
+        target += 12
+    for i in range(width % 4):
+        mem.write_u16(target, mem.read_u8(source + 2) | (mem.read_u8(source + 1) << 8))
+        mem.write_u8(target + 2, mem.read_u8(source))
+        source += 3
+        target += 3
+
+
+def _row32(source: int, target: int, width: int) -> None:
+    for i in range(width):
+        word: int = mem.read_u32(source)
+        mem.write_u16(target, ((word >> 16) & 255) | (word & 0xff00))
+        mem.write_u8(target + 2, word & 255)
+        source += 4
+        target += 3
+
+
+def write_bmp_rows(source: int, target: int, buffer: int, plan: BmpRows,
+                   read: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
+    """Write a PPM from validated BMP scanlines using two bounded I/O regions."""
+    output: int = buffer + _COPY_BYTES
+    write_pnm_header(target, output, _pnm_header(plan.width, plan.height, 3, 8), write)
+    capacity: int = _COPY_BYTES // plan.stride
+    output_stride: int = plan.width * 3
+    y: int = 0
+    while y < plan.height:
+        count: int = min(capacity, plan.height - y)
+        first: int = y if plan.top_down else plan.height - y - count
+        read(source, buffer, plan.offset + first * plan.stride, count * plan.stride)
+        for row in range(count):
+            index: int = row if plan.top_down else count - row - 1
+            at: int = buffer + index * plan.stride
+            dest: int = output + row * output_stride
+            if plan.step == 3:
+                _row24(at, dest, plan.width)
+            else:
+                _row32(at, dest, plan.width)
+        write(target, output, count * output_stride)
+        y += count

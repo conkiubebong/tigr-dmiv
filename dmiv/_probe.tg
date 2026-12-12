@@ -4,6 +4,7 @@ from ._bmff import _Box, _read_box, _u32
 from ._ebml import _has_ebml_signature
 from ._matroska import MatroskaInfo, probe_matroska
 from ._matroska_tracks import MatroskaTrack
+from ._vendor.bmp import BmpInfo, has_bmp_signature, probe_bmp
 from ._vendor.gif import GifInfo, probe_gif
 from ._vendor.jpeg import JpegInfo, jpeg_probe
 from ._vendor.png import PngInfo, _has_png_signature, probe_png
@@ -214,8 +215,18 @@ def _matroska_media_info(info: MatroskaInfo) -> MediaInfo:
     return media
 
 
+def _bmp_media_info(data: list[int], size: int) -> MediaInfo:
+    bmp: BmpInfo = probe_bmp(data)
+    info: MediaInfo = MediaInfo("bmp", size)
+    info.width = bmp.width
+    info.height = bmp.height
+    info.components = bmp.channels
+    info.sample_depth = 8
+    return info
+
+
 def probe_bytes(data: list[int]) -> MediaInfo:
-    """Inspect JPEG, PNG, GIF, TIFF, WAVE, Matroska, WebM and ISO BMFF."""
+    """Inspect JPEG, PNG, GIF, TIFF, BMP, WAVE, Matroska, WebM and ISO BMFF."""
     if len(data) >= 2 and data[0] == 255 and data[1] == 216:
         header: JpegInfo = jpeg_probe(data)
         info: MediaInfo = MediaInfo("jpeg", len(data))
@@ -249,6 +260,8 @@ def probe_bytes(data: list[int]) -> MediaInfo:
         tiff_info.components = tiff.samples
         tiff_info.sample_depth = tiff.bits_per_sample
         return tiff_info
+    if has_bmp_signature(data):
+        return _bmp_media_info(data, len(data))
     if len(data) >= 12 and _u32(data, 0) == 0x52494646 and _u32(data, 8) == 0x57415645:
         return _probe_wave(data)
     if _has_ebml_signature(data):
