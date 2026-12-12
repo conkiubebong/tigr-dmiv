@@ -19,6 +19,7 @@ Extract the entire bundle. Open a terminal in the extracted directory and use `.
 ./dmiv packets movie.mp4 0
 ./dmiv avc-extract movie.mp4 0 video.h264
 ./dmiv avc-decode movie.mp4 0 video.y4m 30 1
+./dmiv flac-decode recording.flac recording.wav
 ./dmiv y4m-edit video.y4m clip.y4m --trim 24 48 --crop 32 16 640 360 --flip-v
 ./dmiv faststart movie.mp4 movie-web.mp4
 ```
@@ -42,5 +43,7 @@ Layer compositing writes a straight-alpha RGBA PAM the size of the background. I
 `h264-decode` and `avc-decode` decode supported H.264 to progressive 8-bit I420 in YUV4MPEG2. Provide positive frame-rate numerator and denominator arguments. Use `h264-decode INPUT OUTPUT FPS_NUM FPS_DEN` for an Annex B file. Windows and Linux write by blocks and publish exclusively. The portable CLI caps buffered output at 64 MiB.
 
 `y4m-edit` applies a lossless crop, zero-based frame trim or vertical flip to YUV4MPEG2. Align the crop origin to the chroma grid. Use progressive, vertically symmetric chroma layouts for flipping. The Windows and Linux x64 executables stream the edit. The portable entry point caps buffered output at 64 MiB.
+
+`flac-decode` converts a native FLAC file to PCM WAVE with the original sample rate, channel ordering and valid sample depth. Windows and Linux x64 stream the decoded blocks and finalize the RIFF header after decoding. The portable CLI caps buffered output at 64 MiB.
 
 The package includes the DMIV and codec dependency license notices. `BUILD.json` identifies the target and source revisions. Match the archive against the SHA-256 provided with the bundles.

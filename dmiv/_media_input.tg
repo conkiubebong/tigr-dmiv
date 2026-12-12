@@ -13,6 +13,14 @@ class _MediaInput:
             raise ValueError("media input contains a value outside the byte range")
         return value
 
+    def be16(self, data: list[int], at: int) -> int:
+        first: int = data[at]
+        second: int = data[at + 1]
+        combined: int = first | second
+        if combined < 0 or combined > 255:
+            raise ValueError("media input contains a value outside the byte range")
+        return (first << 8) | second
+
     def copy_chunk(self, data: list[int], at: int, count: int, dest: list[int]) -> None:
         dest.resize(count)
         for i in range(count):

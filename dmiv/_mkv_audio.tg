@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 from ._bmff import _Box, _required_child, _u32
 from ._ebml_write import _append_be, _append_bytes
+from ._flac_meta import FlacInfo, _flac_streaminfo
 from ._matroska_write import _MuxFormat
+from ._media_input import _MediaInput
 from ._mp4_aac import _AacDescription, _read_aac_description
 from ._mp4_audio import _audio_sample_children
 from ._mp4_packets import Mp4SampleDescription
@@ -54,6 +56,14 @@ def _read_opus(data: list[int], dops: _Box, format: _MuxFormat) -> None:
     _append_bytes(format.config, data, at + 10, size - 10)
 
 
+def _apply_flac_info(data: list[int], at: int, format: _MuxFormat) -> None:
+    source: _MediaInput = _MediaInput(len(data))
+    info: FlacInfo = _flac_streaminfo(source, data, at)
+    format.audio.sample_rate = info.sample_rate
+    format.audio.channels = info.channels
+    format.audio.bit_depth = info.bit_depth
+
+
 def _read_flac(data: list[int], dfla: _Box, format: _MuxFormat) -> None:
     """Check each native metadata block and prepend the Matroska fLaC marker."""
     at: int = dfla.body
@@ -77,16 +87,7 @@ def _read_flac(data: list[int], dfla: _Box, format: _MuxFormat) -> None:
         if first:
             if kind != 0 or size != 34:
                 raise ValueError("FLAC configuration requires a 34-byte STREAMINFO block")
-            min_block: int = (data[at] << 8) | data[at + 1]
-            max_block: int = (data[at + 2] << 8) | data[at + 3]
-            packed: int = _u32(data, at + 10)
-            rate: int = packed >> 12
-            depth: int = ((packed >> 4) & 31) + 1
-            if min_block < 16 or max_block < min_block or rate == 0 or depth < 4:
-                raise ValueError("invalid FLAC STREAMINFO fields")
-            format.audio.sample_rate = rate
-            format.audio.channels = ((packed >> 9) & 7) + 1
-            format.audio.bit_depth = depth
+            _apply_flac_info(data, at, format)
         elif kind == 0:
             raise ValueError("duplicate FLAC STREAMINFO block")
         at += size

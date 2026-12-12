@@ -24,6 +24,7 @@ daomai build --release --strict --path . cli/linux.tg -o out/dmiv
 ./out/dmiv remux-mkv movie.mp4 movie.mkv
 ./out/dmiv avc-extract movie.mp4 0 video.h264
 ./out/dmiv avc-decode movie.mp4 0 video.y4m 30000 1001
+./out/dmiv flac-decode recording.flac recording.wav
 ./out/dmiv y4m-edit video.y4m clip.y4m --trim 24 48 --crop 32 16 640 360 --flip-v
 ./out/dmiv h264-decode video.h264 video-30fps.y4m 30 1
 daomai run --path . tests/probe.tg
@@ -78,7 +79,7 @@ Build with the checkout on the import path or place the complete `dmiv/` directo
 - `matroska_track_packets(data, track_index, max_packets=2000000)` returns a `MatroskaPacketIndex` with byte spans and presentation metadata in storage order. Each `MatroskaPacket` has `has_pts`, `pts_ns`, `duration_ns` and `discard_padding_ns`; a missing frame duration is −1. Malformed selected blocks and exceeded budgets raise `ValueError`.
 - `mp4_to_matroska(data, media_clock=False, max_output=134217728)` returns a new Matroska byte list from supported video, AAC-LC, Opus and FLAC tracks. It borrows the MP4/MOV input and raises `ValueError` on unsupported structures or exhausted budgets.
 
-WAVE duration is derived for basic PCM and IEEE float. ISO BMFF reports media-clock duration from track headers. Reported track duration omits edit-list effects and fragment durations. JPEG and PNG probe output contains an `image` object with the fields above. PNG probing validates the signature and IHDR without decoding pixels. See the [capability matrix](CAPABILITIES.md) for supported operations and verification.
+WAVE duration is derived for basic PCM, extensible integer PCM and IEEE float. Native FLAC probing reads sample rate, channels, bit depth and the declared sample count. ISO BMFF reports media-clock duration from track headers. Reported track duration omits edit-list effects and fragment durations. JPEG and PNG probe output contains an `image` object with the fields above. PNG probing validates the signature and IHDR without decoding pixels. See the [capability matrix](CAPABILITIES.md) for supported operations and verification.
 
 The parser follows the public [RIFF description](https://learn.microsoft.com/en-us/windows/win32/xaudio2/resource-interchange-file-format--riff-) and [QuickTime file format documentation](https://developer.apple.com/documentation/quicktime-file-format/quicktime_movie_files). DMIV does not include or link FFmpeg code.
 
@@ -125,6 +126,12 @@ Fragmented input may contain an initialization movie and multiple `moof` boxes, 
 `dmiv h264-decode INPUT OUTPUT FPS_NUM FPS_DEN` reads Annex B. `dmiv avc-decode INPUT TRACK OUTPUT FPS_NUM FPS_DEN` reads an `avc1` or `avc3` track from conventional or fragmented MP4/MOV directly. Both write progressive YUV4MPEG2 with cropped 8-bit I420 planes. The caller specifies a constant output rate. The Y4M header uses MPEG-2 chroma siting and leaves the sample aspect ratio unspecified. Container edits, presentation clocks and color metadata are outside this output path. [H.264 specification](https://www.itu.int/rec/T-REC-H.264)
 
 The vendored Tigr decoder accepts the progressive 4:2:0 CAVLC subset with I and P slices. It rejects unsupported tools such as CABAC, B slices and interlacing. Y4M requires consistent cropped dimensions. The desktop decode path uses 1 MiB input and output buffers with exclusive publication. The portable CLI uses buffered output with a 64 MiB limit. The public `h264_annexb_y4m` and `mp4_avc_y4m` APIs accept a caller-selected byte budget for their owned result. [Source snapshot](dmiv/_vendor/h264/README.md)
+
+### Lossless FLAC audio
+
+`dmiv flac-decode INPUT OUTPUT` decodes native FLAC to integer PCM RIFF WAVE. It handles 4–32 bits and one to eight channels, including fixed and variable block sizes, constant and verbatim subframes, fixed and linear predictors, both Rice methods, wasted bits and the three stereo decorrelation modes. WAVEFORMATEXTENSIBLE output preserves valid-bit depth and speaker masks when required. Frame headers and payloads are checked with CRC-8 and CRC-16 and the declared sample count is checked when present. [FLAC specification](https://www.rfc-editor.org/rfc/rfc9639.html)
+
+Windows and Linux x64 read from a 1 MiB input page and reuse one output PCM block. They finalize the WAVE header after decoding and publish the completed file exclusively. The portable CLI buffers output with a 64 MiB budget. `flac_to_wave(data, max_output=67108864)` takes a byte list and returns an owned byte list. `probe_flac(data)` reads metadata into `FlacInfo`, with `sample_count == 0` representing an unknown count. Invalid input and outputs beyond the RIFF or buffered size limits raise `ValueError`. The input format starts with the native `fLaC` marker. Whole-stream validation uses the frame checks and the sample count. The pinned compiler retains allocations when a long-running caller repeatedly catches decode errors.
 
 ### Lossless YUV4MPEG2 edits
 

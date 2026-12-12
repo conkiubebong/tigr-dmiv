@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from ._flac_meta import FlacInfo, _probe_native_flac
+from ._flac_wave import _WaveLayout, _WaveSink, _decode_flac_wave, _wave_header
+from ._media_stream import _PagedMediaInput
+from ._probe import MediaInfo, _flac_media_info
+from ._stream import _COPY_BYTES
+
+
+class _FileWaveSink(_WaveSink):
+    target: int
+    buffer: int
+    write: Callable[[int, int, int], None]
+    rewind: Callable[[int], None]
+
+    def __init__(self, target: int, buffer: int, write: Callable[[int, int, int], None],
+                 rewind: Callable[[int], None]) -> None:
+        super().__init__(0x100000007)
+        self.target = target
+        self.buffer = buffer
+        self.write = write
+        self.rewind = rewind
+
+    def _header(self, layout: _WaveLayout, frames: int) -> None:
+        header: list[int] = _wave_header(layout, frames)
+        for i in range(len(header)):
+            mem.write_u8(self.buffer + i, header[i])
+        self.write(self.target, self.buffer, len(header))
+
+    def begin(self, layout: _WaveLayout) -> None:
+        self._header(layout, 0)
+
+    def emit(self, layout: _WaveLayout, samples: list[int], frames: int) -> None:
+        width: int = layout.width
+        stride: int = layout.stride
+        if stride == 4 and layout.channels == 2 and layout.depth == 16:
+            for i in range(frames):
+                packed: int = (samples[i] & 65535) | ((samples[frames + i] & 65535) << 16)
+                mem.write_u32(self.buffer + 4 * i, packed)
+        else:
+            at: int = self.buffer
+            for i in range(frames):
+                for channel in range(layout.channels):
+                    word: int = (samples[channel * frames + i] << layout.shift) + layout.bias
+                    if width == 1:
+                        mem.write_u8(at, word)
+                    elif width == 2:
+                        mem.write_u16(at, word)
+                    elif width == 3:
+                        mem.write_u16(at, word)
+                        mem.write_u8(at + 2, word >> 16)
+                    else:
+                        mem.write_u32(at, word)
+                    at += width
+        self.write(self.target, self.buffer, frames * stride)
+
+    def finish(self, layout: _WaveLayout, frames: int) -> None:
+        if ((frames * layout.stride) & 1) != 0:
+            mem.write_u8(self.buffer, 0)
+            self.write(self.target, self.buffer, 1)
+        self.rewind(self.target)
+        self._header(layout, frames)
+
+
+def _write_flac_wave(source: int, target: int, size: int, buffer: int,
+                    read_at: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None],
+                    rewind: Callable[[int], None]) -> None:
+    input: _PagedMediaInput = _PagedMediaInput(source, size, buffer, read_at, _COPY_BYTES)
+    empty: list[int] = []
+    info: FlacInfo = _probe_native_flac(input, empty)
+    layout: _WaveLayout = _WaveLayout(info)
+    pcm: int = mem.alloc(max(layout.header_size, info.max_block * layout.stride))
+    try:
+        sink: _FileWaveSink = _FileWaveSink(target, pcm, write, rewind)
+        _decode_flac_wave(input, empty, info, layout, sink)
+    finally:
+        mem.free(pcm)
+
+
+def _seekable_flac_probe(source: int, size: int, buffer: int, page: int,
+                         read_at: Callable[[int, int, int, int], None]) -> MediaInfo:
+    if size >= 4:
+        read_at(source, buffer, 0, 4)
+        if mem.read_u32(buffer) == 0x43614c66:
+            input: _PagedMediaInput = _PagedMediaInput(source, size, buffer, read_at, page)
+            empty: list[int] = []
+            parsed: FlacInfo = _probe_native_flac(input, empty)
+            return _flac_media_info(parsed, size)
+    return MediaInfo("unknown", size)

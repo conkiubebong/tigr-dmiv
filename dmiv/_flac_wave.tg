@@ -1,0 +1,163 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._flac_bits import _FlacBits
+from ._flac_frames import _FlacFrame, _read_flac_header, _read_flac_samples
+from ._flac_meta import FlacInfo, _probe_native_flac
+from ._media_input import _MediaInput
+
+
+_MAX_BUFFERED_WAVE_BYTES: int = 67108864
+_PCM_GUID: list[int] = [1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]
+
+
+class _WaveLayout:
+    rate: int
+    channels: int
+    depth: int
+    mask: int
+    width: int
+    stride: int
+    header_size: int
+    shift: int
+    bias: int
+    extended: bool
+
+    def __init__(self, info: FlacInfo) -> None:
+        self.rate = info.sample_rate
+        self.channels = info.channels
+        self.depth = info.bit_depth
+        self.mask = info.channel_mask
+        self.width = (self.depth + 7) // 8
+        self.stride = self.channels * self.width
+        self.shift = self.width * 8 - self.depth
+        self.bias = 0
+        if self.width == 1:
+            self.bias = 128
+        self.extended = self.channels > 2 or self.depth > 16 or self.shift != 0 or info.explicit_mask
+        self.header_size = 44
+        if self.extended:
+            self.header_size = 68
+
+
+def _le(out: list[int], word: int, width: int) -> None:
+    for i in range(width):
+        out.append((word >> (8 * i)) & 255)
+
+
+def _wave_header(layout: _WaveLayout, frames: int) -> list[int]:
+    payload: int = frames * layout.stride
+    out: list[int] = [82, 73, 70, 70]  # RIFF
+    _le(out, layout.header_size - 8 + payload + (payload & 1), 4)
+    _le(out, 0x45564157, 4)  # WAVE
+    _le(out, 0x20746d66, 4)  # fmt
+    _le(out, layout.header_size - 28, 4)
+    tag: int = 1
+    if layout.extended:
+        tag = 0xfffe
+    _le(out, tag, 2)
+    _le(out, layout.channels, 2)
+    _le(out, layout.rate, 4)
+    _le(out, layout.rate * layout.stride, 4)
+    _le(out, layout.stride, 2)
+    _le(out, layout.width * 8, 2)
+    if layout.extended:
+        _le(out, 22, 2)
+        _le(out, layout.depth, 2)
+        _le(out, layout.mask, 4)
+        out.extend(_PCM_GUID)
+    _le(out, 0x61746164, 4)  # data
+    _le(out, payload, 4)
+    return out
+
+
+class _WaveSink:
+    storage: list[list[int]]
+    budget: int
+
+    def __init__(self, budget: int) -> None:
+        self.storage = []
+        out: list[int] = []
+        self.storage.append(out)
+        self.budget = budget
+
+    def validate(self, layout: _WaveLayout, frames: int) -> None:
+        payload: int = frames * layout.stride
+        length: int = layout.header_size + payload + (payload & 1)
+        if length - 8 > 0xffffffff:
+            raise ValueError("decoded audio exceeds the RIFF WAVE size limit")
+        if length > self.budget:
+            raise ValueError("buffered WAVE exceeds its output budget")
+
+    def begin(self, layout: _WaveLayout) -> None:
+        header: list[int] = _wave_header(layout, 0)
+        self.storage[0].extend(header)
+
+    def emit(self, layout: _WaveLayout, samples: list[int], frames: int) -> None:
+        out: list[int] = self.storage[0]
+        at: int = len(out)
+        out.resize(at + frames * layout.stride)
+        for i in range(frames):
+            for channel in range(layout.channels):
+                word: int = (samples[channel * frames + i] << layout.shift) + layout.bias
+                for b in range(layout.width):
+                    out[at] = (word >> (8 * b)) & 255
+                    at += 1
+
+    def finish(self, layout: _WaveLayout, frames: int) -> None:
+        header: list[int] = _wave_header(layout, frames)
+        out: list[int] = self.storage[0]
+        if ((frames * layout.stride) & 1) != 0:
+            out.append(0)
+        out.copy_from(header)
+
+    def take(self) -> list[int]:
+        return self.storage.pop()
+
+
+def _decode_flac_wave(source: _MediaInput, data: list[int], info: FlacInfo, layout: _WaveLayout, sink: _WaveSink) -> None:
+    sink.validate(layout, info.sample_count)
+    sink.begin(layout)
+    bits: _FlacBits = _FlacBits(info.first_frame)
+    frame: _FlacFrame = _FlacFrame()
+    samples: list[int] = []
+    samples.resize(info.max_block * info.channels)
+    coefficients: list[int] = []
+    coefficients.resize(32)
+    count: int = 0
+    index: int = 0
+    strategy: int = -1
+    fixed_block: int = 0
+    while bits.at < source.size:
+        _read_flac_header(bits, source, data, info, frame)
+        if index == 0:
+            strategy = frame.strategy
+            fixed_block = frame.block
+        if frame.strategy != strategy or (strategy == 0 and frame.number != index) or (strategy == 1 and frame.number != count):
+            raise ValueError("FLAC frames have inconsistent numbering or blocking strategy")
+        count += frame.block
+        if info.sample_count > 0 and count > info.sample_count:
+            raise ValueError("FLAC frame count exceeds the declared sample count")
+        sink.validate(layout, count)
+        _read_flac_samples(bits, source, data, info, frame, samples, coefficients)
+        if bits.at < source.size and (frame.block < info.min_block or (strategy == 0 and frame.block != fixed_block)):
+            raise ValueError("short FLAC block before the final frame")
+        if strategy == 0 and frame.block > fixed_block:
+            raise ValueError("fixed-block FLAC ends with an oversized frame")
+        sink.emit(layout, samples, frame.block)
+        index += 1
+    if index == 0:
+        raise ValueError("FLAC stream contains no audio frames")
+    if info.sample_count > 0 and count != info.sample_count:
+        raise ValueError("FLAC sample count disagrees with STREAMINFO")
+    sink.finish(layout, count)
+
+
+def flac_to_wave(data: list[int], max_output: int = _MAX_BUFFERED_WAVE_BYTES) -> list[int]:
+    """Decode a native FLAC byte list to an owned PCM RIFF WAVE byte list."""
+    if max_output < 0:
+        raise ValueError("buffered WAVE exceeds its output budget")
+    source: _MediaInput = _MediaInput(len(data))
+    info: FlacInfo = _probe_native_flac(source, data)
+    layout: _WaveLayout = _WaveLayout(info)
+    sink: _WaveSink = _WaveSink(max_output)
+    _decode_flac_wave(source, data, info, layout, sink)
+    return sink.take()

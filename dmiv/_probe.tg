@@ -2,6 +2,7 @@
 import fs
 from ._bmff import _Box, _read_box, _u32
 from ._ebml import _has_ebml_signature
+from ._flac_meta import FlacInfo, probe_flac
 from ._matroska import MatroskaInfo, probe_matroska
 from ._matroska_tracks import MatroskaTrack
 from ._vendor.bmp import BmpInfo, has_bmp_signature, probe_bmp
@@ -21,6 +22,7 @@ class MediaTrack:
     height: int
     sample_rate: int
     channels: int
+    sample_depth: int
 
     def __init__(self) -> None:
         self.kind = "unknown"
@@ -32,6 +34,7 @@ class MediaTrack:
         self.height = 0
         self.sample_rate = 0
         self.channels = 0
+        self.sample_depth = 0
 
 class MediaInfo:
     """Container metadata with track and still-image fields."""
@@ -144,6 +147,15 @@ def _probe_bmff(data: list[int]) -> MediaInfo:
         raise ValueError("missing ISO BMFF movie box")
     return info
 
+def _wave_extensible_pcm(data: list[int], body: int, size: int) -> bool:
+    if size < 40:
+        return False
+    extension: int = data[body + 16] | (data[body + 17] << 8)
+    return (extension >= 22 and extension <= size - 18 and _le32(data, body + 24) == 1 and
+            _u32(data, body + 28) == 0x00001000 and _u32(data, body + 32) == 0x800000aa and
+            _u32(data, body + 36) == 0x00389b71)
+
+
 def _probe_wave(data: list[int]) -> MediaInfo:
     end: int = 8 + _le32(data, 4)
     if end < 12 or end > len(data):
@@ -168,7 +180,8 @@ def _probe_wave(data: list[int]) -> MediaInfo:
             if track.timescale == 0:
                 raise ValueError("invalid WAVE sample rate")
             tag: int = data[body] | (data[body + 1] << 8)
-            if tag == 1 or tag == 3:
+            extensible_pcm: bool = tag == 0xfffe and _wave_extensible_pcm(data, body, size)
+            if tag == 1 or tag == 3 or extensible_pcm:
                 alignment = data[body + 12] | (data[body + 13] << 8)
                 if alignment == 0:
                     raise ValueError("invalid WAVE block alignment")
@@ -225,8 +238,24 @@ def _bmp_media_info(data: list[int], size: int) -> MediaInfo:
     return info
 
 
+def _flac_media_info(header: FlacInfo, size: int) -> MediaInfo:
+    info: MediaInfo = MediaInfo("flac", size)
+    track: MediaTrack = MediaTrack()
+    track.kind = "audio"
+    track.codec = "flac"
+    track.number = 1
+    track.channels = header.channels
+    track.sample_rate = header.sample_rate
+    track.sample_depth = header.bit_depth
+    track.timescale = header.sample_rate
+    if header.sample_count > 0:
+        track.duration_ticks = header.sample_count
+    info.tracks.append(track)
+    return info
+
+
 def probe_bytes(data: list[int]) -> MediaInfo:
-    """Inspect JPEG, PNG, GIF, TIFF, BMP, WAVE, Matroska, WebM and ISO BMFF."""
+    """Inspect JPEG, PNG, GIF, TIFF, BMP, WAVE, FLAC, Matroska, WebM and ISO BMFF."""
     if len(data) >= 2 and data[0] == 255 and data[1] == 216:
         header: JpegInfo = jpeg_probe(data)
         info: MediaInfo = MediaInfo("jpeg", len(data))
@@ -262,6 +291,9 @@ def probe_bytes(data: list[int]) -> MediaInfo:
         return tiff_info
     if has_bmp_signature(data):
         return _bmp_media_info(data, len(data))
+    if len(data) >= 4 and _u32(data, 0) == 0x664c6143:
+        flac: FlacInfo = probe_flac(data)
+        return _flac_media_info(flac, len(data))
     if len(data) >= 12 and _u32(data, 0) == 0x52494646 and _u32(data, 8) == 0x57415645:
         return _probe_wave(data)
     if _has_ebml_signature(data):

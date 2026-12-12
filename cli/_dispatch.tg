@@ -35,6 +35,7 @@ _IMAGE_MATCH: int = 20
 _H264_DECODE: int = 21
 _AVC_DECODE: int = 22
 _Y4M_EDIT: int = 23
+_FLAC_DECODE: int = 24
 
 def first_argument(args: list[str]) -> int:
     # Source runs and native Windows builds include an executable slot.
@@ -68,9 +69,10 @@ def command(args: list[str], first: int) -> int:
         print("       dmiv avc-extract FILE TRACK OUTPUT")
         print("       dmiv h264-decode INPUT OUTPUT FPS_NUM FPS_DEN")
         print("       dmiv avc-decode INPUT TRACK OUTPUT FPS_NUM FPS_DEN")
+        print("       dmiv flac-decode INPUT OUTPUT")
         print("       dmiv y4m-edit INPUT OUTPUT [--crop X Y WIDTH HEIGHT] [--trim START COUNT] [--flip-v]")
         print("       dmiv remux-mkv INPUT OUTPUT [--media-clock]")
-        print("Inspect JPEG, PNG, GIF, TIFF, BMP, WAVE, MP4, MOV, Matroska or WebM and write JSON.")
+        print("Inspect JPEG, PNG, GIF, TIFF, BMP, WAVE, FLAC, MP4, MOV, Matroska or WebM and write JSON.")
         print("Move an unfragmented MP4 movie box before its media data.")
         print("Decode JPEG, PNG, BMP, the first GIF frame or the first TIFF page to PGM, PPM or PAM.")
         print("Encode an 8-bit binary PGM or PPM image to baseline JPEG at quality 1..100.")
@@ -88,6 +90,7 @@ def command(args: list[str], first: int) -> int:
         print("List compressed samples in an MP4, MOV, Matroska or WebM track as newline-delimited JSON.")
         print("Extract an MP4 or MOV AVC track as an Annex B elementary stream.")
         print("Decode supported H.264 Annex B or MP4/MOV AVC to YUV4MPEG2 at an explicit constant rate.")
+        print("Decode native FLAC audio to lossless PCM WAVE.")
         print("Crop, trim or vertically flip local YUV4MPEG2 video.")
         print("Copy AVC, HEVC, VP9, AV1, ProRes, AAC-LC, Opus and FLAC from MP4 or MOV into Matroska.")
         return _HELP
@@ -133,6 +136,8 @@ def command(args: list[str], first: int) -> int:
         return _AVC_DECODE
     if len(args) >= first + 3 and args[first] == "y4m-edit":
         return _Y4M_EDIT
+    if len(args) == first + 3 and args[first] == "flac-decode":
+        return _FLAC_DECODE
     if len(args) == first + 3 and args[first] == "remux-mkv":
         return _REMUX_MKV
     if len(args) == first + 4 and args[first] == "remux-mkv" and args[first + 3] == "--media-clock":
@@ -177,6 +182,8 @@ def print_probe(info: MediaInfo) -> None:
                 payload += ',"width":' + str(track.width) + ',"height":' + str(track.height)
             elif track.kind == "audio":
                 payload += ',"sample_rate":' + str(track.sample_rate) + ',"channels":' + str(track.channels)
+                if track.sample_depth > 0:
+                    payload += ',"sample_depth":' + str(track.sample_depth)
         payload += "}"
         i += 1
     payload += "]"
@@ -542,7 +549,7 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             inspect_file: Callable[[str], None],
             remux: Callable[[str, str, bool], None], write_bmp: Callable[[str, str], None],
             store_raster: Callable[[ImageRaster, str], None], decode_h264: Callable[[str, int, str, int, int], None],
-            edit_y4m: Callable[[str, str, Y4mEdit], None]) -> int:
+            edit_y4m: Callable[[str, str, Y4mEdit], None], decode_flac: Callable[[str, str], None]) -> int:
     first: int = first_argument(args)
     action: int = command(args, first)
     if action == _HELP:
@@ -582,6 +589,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
         elif action == _Y4M_EDIT:
             edit: Y4mEdit = y4m_edit_options(args, first)
             edit_y4m(args[first + 1], args[first + 2], edit)
+        elif action == _FLAC_DECODE:
+            decode_flac(args[first + 1], args[first + 2])
         elif action == _REMUX_MKV:
             remux(args[first + 1], args[first + 2], len(args) == first + 4)
         else:

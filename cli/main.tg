@@ -2,6 +2,7 @@
 import fs
 import sys
 from dmiv import matroska_track_packets, mp4_avc_annexb, mp4_faststart, mp4_to_matroska, mp4_track_packets
+from dmiv._flac_wave import flac_to_wave
 from dmiv._h264_frames import h264_annexb_y4m, mp4_avc_y4m
 from dmiv._y4m_edit import Y4mEdit, y4m_edit
 from dmiv._ebml import _has_ebml_signature
@@ -10,7 +11,7 @@ from dmiv._transforms import ImageRaster
 from dmiv._probe import _read_local_file
 from _dispatch import _AVC_EXTRACT, _FASTSTART, _GIF_ENCODE, _GIF_FRAME, _HELP, _IMAGE_DECODE, _IMAGE_ENCODE, _IMAGE_FIND, _IMAGE_MATCH, _INVALID, _PACKETS, _PNG_ENCODE, _TIFF_PAGE, command, decode_file, decode_gif_file, decode_tiff_file, encode_file, encode_gif_files, encode_png_file, first_argument, gif_frame_number, print_gif_frame, print_matroska_packets, print_packets, print_tiff_page, probe, tiff_page_number, track_number, transform_file
 from _dispatch import _AVC_DECODE, _H264_DECODE, _BMP_ENCODE, H264DecodeRequest, h264_decode_request, _REMUX_MKV, encode_bmp_file, image_find_file, uses_image_transform
-from _dispatch import _Y4M_EDIT, y4m_edit_options
+from _dispatch import _FLAC_DECODE, _Y4M_EDIT, y4m_edit_options
 
 def faststart_file(path: str, target: str) -> None:
     if fs.exists(target):
@@ -53,7 +54,7 @@ def avc_extract_file(path: str, track: int, target: str) -> None:
     fs.write_bytes(target, output)
 
 
-def _publish_y4m(target: str, data: list[int]) -> None:
+def _publish_bytes(target: str, data: list[int]) -> None:
     if fs.exists(target):
         raise ValueError("output path already exists")
     fs.write_bytes(target, data)
@@ -65,10 +66,10 @@ def h264_decode_file(path: str, track: int, target: str, numerator: int, denomin
     data: list[int] = _read_local_file(path)
     if track >= 0:
         output: list[int] = mp4_avc_y4m(data, track, numerator, denominator)
-        _publish_y4m(target, output)
+        _publish_bytes(target, output)
     else:
         decoded: list[int] = h264_annexb_y4m(data, numerator, denominator)
-        _publish_y4m(target, decoded)
+        _publish_bytes(target, decoded)
 
 
 def _decode_h264(args: list[str], first: int, action: int) -> None:
@@ -81,7 +82,15 @@ def _edit_y4m_file(path: str, target: str, edit: Y4mEdit) -> None:
         raise ValueError("output path already exists")
     data: list[int] = _read_local_file(path)
     output: list[int] = y4m_edit(data, edit)
-    _publish_y4m(target, output)
+    _publish_bytes(target, output)
+
+
+def _decode_flac_file(path: str, target: str) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    output: list[int] = flac_to_wave(data)
+    _publish_bytes(target, output)
 
 
 def remux_mkv_file(path: str, target: str, media_clock: bool) -> None:
@@ -184,6 +193,8 @@ def main(args: list[str]) -> int:
         elif action == _Y4M_EDIT:
             edit: Y4mEdit = y4m_edit_options(args, first)
             _edit_y4m_file(args[first + 1], args[first + 2], edit)
+        elif action == _FLAC_DECODE:
+            _decode_flac_file(args[first + 1], args[first + 2])
         elif action == _REMUX_MKV:
             remux_mkv_file(args[first + 1], args[first + 2], len(args) == first + 4)
         else:

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import mem
+from dmiv._flac_stream import _seekable_flac_probe, _write_flac_wave
 from dmiv._h264_stream import _write_h264_y4m
 from dmiv._y4m_edit import Y4mEdit
 from dmiv._y4m_stream import _Y4M_EDIT_BUFFER_BYTES, _write_y4m_edit
@@ -178,6 +179,12 @@ def probe_media_file(path: str) -> None:
                     raise ValueError("Matroska source size changed during probe")
                 print_probe(_matroska_media_info(info))
                 return
+            flac: MediaInfo = _seekable_flac_probe(source, size, buffer, _EBML_PAGE_BYTES, _read_exact)
+            if flac.container == "flac":
+                if _input_size(source, buffer) != size:
+                    raise ValueError("FLAC source size changed during probe")
+                print_probe(flac)
+                return
             bmp: MediaInfo = read_bmp_probe(source, size, buffer, _read_exact)
             if bmp.container == "bmp":
                 if _input_size(source, buffer) != size:
@@ -259,6 +266,31 @@ def y4m_edit_file(path: str, target: str, edit: Y4mEdit) -> None:
                 _write_y4m_edit(source, output.handle, size, buffer, edit, _read_exact, _write_exact)
                 if _input_size(source, buffer) != size:
                     raise ValueError("source size changed during Y4M editing")
+                output.publish()
+            finally:
+                output.discard()
+        finally:
+            mem.free(buffer)
+    finally:
+        _close(source)
+
+
+def _rewind_wave(target: int) -> None:
+    if _seek(target, 0, 0, u32(0)) == i32(0):
+        raise ValueError("could not rewind WAVE output")
+
+
+def flac_decode_file(path: str, target: str) -> None:
+    source: int = _open_input(path)
+    try:
+        buffer: int = mem.alloc(_COPY_BYTES)
+        try:
+            size: int = _input_size(source, buffer)
+            output: _Output = _Output(target)
+            try:
+                _write_flac_wave(source, output.handle, size, buffer, _read_exact, _write_exact, _rewind_wave)
+                if _input_size(source, buffer) != size:
+                    raise ValueError("FLAC source size changed during decode")
                 output.publish()
             finally:
                 output.discard()

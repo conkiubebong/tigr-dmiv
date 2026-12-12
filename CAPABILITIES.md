@@ -4,7 +4,8 @@ This table records implemented behavior and the evidence required to expand each
 
 | Capability | Current implementation | Verification |
 | --- | --- | --- |
-| Probe RIFF/WAVE | Audio track and sample rate. Duration for basic PCM and IEEE float | Public API fixtures and native CLI on Windows x64, Linux x64, and physical Android ARM64 and ARMv7 |
+| Probe RIFF/WAVE | Audio track and sample rate. Duration for basic PCM, extensible integer PCM and IEEE float | Public API fixtures and native CLI on Windows x64, Linux x64, and physical Android ARM64 and ARMv7 |
+| Native FLAC probe and audio decode | Native FLAC to integer PCM RIFF WAVE, 4–32 bits, one to eight channels, LPC and Rice partitions, stereo decorrelation, CRC-8 and CRC-16, speaker masks and unknown sample counts. Bounded native I/O | Independent PCM fixtures and FFmpeg comparison, variable and fixed blocks, 33-bit side samples, invalid CRC and sample counts, page boundaries and exclusive publication |
 | Probe MP4/MOV metadata | ISO BMFF media handler, track time scale and duration | Public API fixtures and native CLI on Windows x64, Linux x64, and physical Android ARM64 and ARMv7 |
 | Relocate an MP4 movie box | Unfragmented self-contained MP4, `stco` and `co64`, including multiple `mdat` boxes | Native layout tests on Windows x64, Linux x64, and physical Android ARM64 and ARMv7. FFmpeg packet time-base, timestamp and SHA-256 comparison on Linux x64 |
 | Stream MP4 fast-start output | Seekable input, 1 MiB copy buffer plus metadata, exclusive destination publication | Windows x64 and Linux x64 block-boundary and concurrent publication tests. FFmpeg packet comparison and end-to-end benchmark on Linux x64 |

@@ -34,6 +34,15 @@ class _PagedMediaInput(_MediaInput):
         self._ensure(at)
         return mem.read_u8(self.buffer + at - self.start)
 
+    def be16(self, data: list[int], at: int) -> int:
+        self._ensure(at)
+        address: int = self.buffer + at - self.start
+        if at + 1 < self.end:
+            word: int = mem.read_u16(address)
+            return ((word & 255) << 8) | (word >> 8)
+        first: int = mem.read_u8(address)
+        return (first << 8) | self.octet(data, at + 1)
+
     def copy_chunk(self, data: list[int], at: int, count: int, dest: list[int]) -> None:
         dest.resize(count)
         written: int = 0

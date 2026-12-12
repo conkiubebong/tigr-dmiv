@@ -1,0 +1,242 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._flac_bits import _FlacBits
+from ._flac_meta import FlacInfo
+from ._media_input import _MediaInput
+
+
+_FLAC_RATES: list[int] = [0, 88200, 176400, 192000, 8000, 16000, 22050, 24000, 32000, 44100, 48000, 96000]
+_FLAC_DEPTHS: list[int] = [0, 8, 12, -1, 16, 20, 24, 32]
+
+
+class _FlacFrame:
+    block: int
+    assignment: int
+    strategy: int
+    number: int
+
+    def __init__(self) -> None:
+        self.block = 0
+        self.assignment = 0
+        self.strategy = 0
+        self.number = 0
+
+
+def _coded_number(bits: _FlacBits, source: _MediaInput, data: list[int], strategy: int) -> int:
+    first: int = bits.unsigned(source, data, 8)
+    if first < 128:
+        return first
+    count: int = 0
+    mask: int = 128
+    while mask != 0 and (first & mask) != 0:
+        count += 1
+        mask >>= 1
+    if count < 2 or count > 7 or (count == 7 and strategy == 0):
+        raise ValueError("invalid FLAC frame or sample number")
+    number: int = first & (127 >> count)
+    for i in range(count - 1):
+        part: int = bits.unsigned(source, data, 8)
+        if (part & 0xc0) != 128:
+            raise ValueError("invalid FLAC frame number continuation")
+        number = (number << 6) | (part & 63)
+    minimum_bits: int = 7
+    if count > 2:
+        minimum_bits = 5 * count - 4
+    if number < (1 << minimum_bits):
+        raise ValueError("overlong FLAC frame number")
+    return number
+
+
+def _block_size(bits: _FlacBits, source: _MediaInput, data: list[int], code: int) -> int:
+    if code == 0:
+        raise ValueError("reserved FLAC block size code")
+    if code == 1:
+        return 192
+    if code <= 5:
+        return 576 << (code - 2)
+    if code <= 7:
+        return bits.unsigned(source, data, 8 * (code - 5)) + 1
+    return 256 << (code - 8)
+
+
+def _sample_rate(bits: _FlacBits, source: _MediaInput, data: list[int], code: int, rate: int) -> int:
+    if code == 0:
+        return rate
+    if code < 12:
+        return _FLAC_RATES[code]
+    if code == 12:
+        return bits.unsigned(source, data, 8) * 1000
+    if code == 13:
+        return bits.unsigned(source, data, 16)
+    if code == 14:
+        return bits.unsigned(source, data, 16) * 10
+    raise ValueError("reserved FLAC sample rate code")
+
+
+def _read_flac_header(bits: _FlacBits, source: _MediaInput, data: list[int], info: FlacInfo, frame: _FlacFrame) -> None:
+    bits.begin_frame()
+    if bits.unsigned(source, data, 15) != 32764:
+        raise ValueError("invalid FLAC frame sync")
+    frame.strategy = bits.unsigned(source, data, 1)
+    block_code: int = bits.unsigned(source, data, 4)
+    rate_code: int = bits.unsigned(source, data, 4)
+    frame.assignment = bits.unsigned(source, data, 4)
+    depth_code: int = bits.unsigned(source, data, 3)
+    if bits.unsigned(source, data, 1) != 0 or frame.assignment > 10:
+        raise ValueError("reserved FLAC frame header value")
+    channels: int = min(frame.assignment + 1, 8)
+    if frame.assignment >= 8:
+        channels = 2
+    if channels != info.channels or (depth_code != 0 and _FLAC_DEPTHS[depth_code] != info.bit_depth):
+        raise ValueError("FLAC frame channels or bit depth disagree with STREAMINFO")
+    strategy: int = frame.strategy
+    frame.number = _coded_number(bits, source, data, strategy)
+    frame.block = _block_size(bits, source, data, block_code)
+    if frame.block > info.max_block:
+        raise ValueError("FLAC frame block exceeds STREAMINFO maximum")
+    if _sample_rate(bits, source, data, rate_code, info.sample_rate) != info.sample_rate:
+        raise ValueError("FLAC frame sample rate disagrees with STREAMINFO")
+    bits.end_header(source, data)
+
+
+def _read_residual(bits: _FlacBits, source: _MediaInput, data: list[int], samples: list[int],
+                   start: int, count: int, order: int) -> None:
+    method: int = bits.unsigned(source, data, 2)
+    if method > 1:
+        raise ValueError("reserved FLAC residual coding method")
+    param_bits: int = 4 + method
+    escape: int = (1 << param_bits) - 1
+    partitions: int = 1 << bits.unsigned(source, data, 4)
+    size: int = count // partitions
+    if count % partitions != 0 or size <= order:
+        raise ValueError("invalid FLAC Rice partition sizes")
+    at: int = start + order
+    end: int = start
+    for partition in range(partitions):
+        end += size
+        rice: int = bits.unsigned(source, data, param_bits)
+        if rice == escape:
+            raw_width: int = bits.unsigned(source, data, 5)
+            for i in range(at, end):
+                samples[i] = bits.signed(source, data, raw_width)
+        else:
+            limit: int = 4294967294 >> rice
+            for i in range(at, end):
+                quotient: int = bits.unary(source, data, limit)
+                folded: int = (quotient << rice) | bits.unsigned(source, data, rice)
+                if folded > 4294967294:
+                    raise ValueError("FLAC residual exceeds signed 32-bit magnitude")
+                samples[i] = (folded >> 1) ^ -(folded & 1)
+        at = end
+
+
+def _fixed_prediction(samples: list[int], at: int, order: int) -> int:
+    if order == 0:
+        return 0
+    a: int = samples[at - 1]
+    if order == 1:
+        return a
+    b: int = samples[at - 2]
+    if order == 2:
+        return 2 * a - b
+    c: int = samples[at - 3]
+    if order == 3:
+        return 3 * (a - b) + c
+    return 4 * (a + c) - 6 * b - samples[at - 4]
+
+
+def _restore(samples: list[int], coefficients: list[int], start: int, count: int, order: int,
+             shift: int, fixed: bool, depth: int, wasted: int) -> None:
+    bound: int = 1 << (depth - 1)
+    for i in range(start + order, start + count):
+        prediction: int = 0
+        if fixed:
+            prediction = _fixed_prediction(samples, i, order)
+        else:
+            for j in range(order):
+                prediction += coefficients[j] * samples[i - j - 1]
+            prediction >>= shift
+        value: int = samples[i] + prediction
+        if value < -bound or value >= bound:
+            raise ValueError("FLAC reconstructed sample exceeds its bit depth")
+        samples[i] = value
+    if wasted > 0:
+        for k in range(start, start + count):
+            samples[k] <<= wasted
+
+
+def _read_subframe(bits: _FlacBits, source: _MediaInput, data: list[int], samples: list[int],
+                   coefficients: list[int], start: int, count: int, depth: int) -> None:
+    tag: int = bits.unsigned(source, data, 8)
+    if (tag & 128) != 0:
+        raise ValueError("reserved FLAC subframe bit")
+    kind: int = tag >> 1
+    wasted: int = 0
+    if (tag & 1) != 0:
+        wasted = 1 + bits.unary(source, data, depth - 2)
+    width: int = depth - wasted
+    if kind == 0:
+        value: int = bits.signed(source, data, width) << wasted
+        for i in range(start, start + count):
+            samples[i] = value
+        return
+    if kind == 1:
+        if width == 16 and wasted == 0 and bits.bits == 0:
+            bits.verbatim16(source, data, samples, start, count)
+            return
+        for i in range(start, start + count):
+            samples[i] = bits.signed(source, data, width) << wasted
+        return
+
+    fixed: bool = kind >= 8 and kind <= 12
+    order: int = kind - 8
+    if not fixed:
+        if kind < 32:
+            raise ValueError("reserved FLAC subframe type")
+        order = kind - 31
+    if order >= count:
+        raise ValueError("FLAC predictor is longer than the subframe")
+    for i in range(start, start + order):
+        samples[i] = bits.signed(source, data, width)
+    shift: int = 0
+    if not fixed:
+        precision: int = bits.unsigned(source, data, 4) + 1
+        shift = bits.signed(source, data, 5)
+        if precision == 16 or shift < 0:
+            raise ValueError("invalid FLAC linear predictor precision or shift")
+        for i in range(order):
+            coefficients[i] = bits.signed(source, data, precision)
+    _read_residual(bits, source, data, samples, start, count, order)
+    _restore(samples, coefficients, start, count, order, shift, fixed, width, wasted)
+
+
+def _restore_stereo(samples: list[int], count: int, depth: int, assignment: int) -> None:
+    bound: int = 1 << (depth - 1)
+    for i in range(count):
+        left: int = samples[i]
+        right: int = samples[count + i]
+        if assignment == 8:
+            right = left - right
+        elif assignment == 9:
+            left += right
+        else:
+            side: int = right
+            right = left - (side >> 1)
+            left = right + side
+        if left < -bound or left >= bound or right < -bound or right >= bound:
+            raise ValueError("FLAC stereo reconstruction exceeds its bit depth")
+        samples[i] = left
+        samples[count + i] = right
+
+
+def _read_flac_samples(bits: _FlacBits, source: _MediaInput, data: list[int], info: FlacInfo,
+                       frame: _FlacFrame, samples: list[int], coefficients: list[int]) -> None:
+    block: int = frame.block
+    assignment: int = frame.assignment
+    for channel in range(info.channels):
+        depth: int = info.bit_depth
+        if (channel == 0 and assignment == 9) or (channel == 1 and (assignment == 8 or assignment == 10)):
+            depth += 1
+        _read_subframe(bits, source, data, samples, coefficients, channel * block, block, depth)
+    bits.end_frame(source, data)
+    if assignment >= 8:
+        _restore_stereo(samples, block, info.bit_depth, assignment)

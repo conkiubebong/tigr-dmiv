@@ -4,7 +4,10 @@
 | --- | --- |
 | `dmiv/__init__.tg` | Public import `dmiv` |
 | `dmiv/_bmff.tg` | Shared ISO BMFF bounds, media spans and local sample descriptions |
-| `dmiv/_probe.tg` | JPEG, PNG, GIF, TIFF, BMP, WAVE, ISO BMFF and Matroska/WebM metadata dispatch |
+| `dmiv/_probe.tg` | JPEG, PNG, GIF, TIFF, BMP, WAVE, FLAC, ISO BMFF and Matroska/WebM metadata dispatch |
+| `dmiv/_flac_meta.tg` | Native FLAC metadata and STREAMINFO shared with the Matroska remux path |
+| `dmiv/_flac_bits.tg`, `dmiv/_flac_frames.tg` | FLAC frame integrity, predictors, residuals and sample reconstruction |
+| `dmiv/_flac_wave.tg`, `dmiv/_flac_stream.tg` | PCM WAVE layout, buffered API and native block output |
 | `dmiv/_ebml.tg` | EBML integers, bounded element headers and exact binary clock conversion |
 | `dmiv/_media_input.tg`, `dmiv/_media_stream.tg` | In-memory and seekable paged octet access shared by container readers |
 | `dmiv/_matroska.tg`, `dmiv/_matroska_tracks.tg` | First Segment metadata, track entries and public container APIs |
@@ -61,6 +64,7 @@
 | `tests/faststart_ffmpeg.py` | External packet, time-base and timestamp comparison |
 | `tests/mp4_packets_smoke.py`, `tests/mp4_avc_smoke.py` | Packet spans, tables, AVC framing and malformed input checks |
 | `tests/h264_decode_ffmpeg.py` | FFmpeg frame oracle for Annex B, MP4 and MOV decode plus publication tests |
+| `tests/flac_decode_smoke.py`, `tests/flac_decode_api.tg` | Lossless PCM, bit depths, block coding, speaker masks, integrity, byte budgets and publication |
 | `tests/y4m_edit_smoke.py`, `tests/y4m_edit_api.tg` | Independent planar oracle, FFmpeg filter comparison, metadata, output budget, large offsets and publication |
 | `tests/mp4_packets_ffmpeg.py` | External packet clocks, payload hashes and exact decoded frames |
 | `tests/mp4_fragments_smoke.py`, `tests/mp4_fragments_ffprobe.py` | Fragment defaults, absolute and relative addressing, signed clocks, sparse offsets, malformed inputs and independent packet and decode checks |

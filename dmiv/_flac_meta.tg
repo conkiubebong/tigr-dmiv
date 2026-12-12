@@ -1,0 +1,156 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._media_input import _MediaInput
+
+
+class FlacInfo:
+    """Native FLAC audio parameters and the declared PCM frame count (zero if unknown)."""
+    sample_rate: int
+    channels: int
+    bit_depth: int
+    sample_count: int
+    channel_mask: int
+    min_block: int
+    max_block: int
+    first_frame: int
+    explicit_mask: bool
+
+    def __init__(self) -> None:
+        self.sample_rate = 0
+        self.channels = 0
+        self.bit_depth = 0
+        self.sample_count = 0
+        self.channel_mask = 0
+        self.min_block = 0
+        self.max_block = 0
+        self.first_frame = 0
+        self.explicit_mask = False
+
+
+_FLAC_CHANNEL_MASKS: list[int] = [4, 3, 7, 0x33, 0x37, 0x3f, 0x70f, 0x63f]
+_MASK_TAG: str = "waveformatextensible_channel_mask="
+
+
+def _flac_be(source: _MediaInput, data: list[int], at: int, width: int) -> int:
+    value: int = 0
+    for i in range(width):
+        value = (value << 8) | source.octet(data, at + i)
+    return value
+
+
+def _flac_le32(source: _MediaInput, data: list[int], at: int, end: int) -> int:
+    if end - at < 4:
+        raise ValueError("truncated FLAC Vorbis comment")
+    value: int = 0
+    for i in range(4):
+        value |= source.octet(data, at + i) << (8 * i)
+    return value
+
+
+def _flac_streaminfo(source: _MediaInput, data: list[int], at: int) -> FlacInfo:
+    packed: int = _flac_be(source, data, at + 10, 4)
+    info: FlacInfo = FlacInfo()
+    info.min_block = _flac_be(source, data, at, 2)
+    info.max_block = _flac_be(source, data, at + 2, 2)
+    info.sample_rate = packed >> 12
+    info.channels = ((packed >> 9) & 7) + 1
+    info.bit_depth = ((packed >> 4) & 31) + 1
+    info.sample_count = ((packed & 15) << 32) | _flac_be(source, data, at + 14, 4)
+    if info.min_block < 16 or info.max_block < info.min_block or info.sample_rate == 0 or info.bit_depth < 4:
+        raise ValueError("invalid FLAC STREAMINFO fields")
+    info.channel_mask = _FLAC_CHANNEL_MASKS[info.channels - 1]
+    return info
+
+
+def _ascii_lower(value: int) -> int:
+    if value >= 65 and value <= 90:
+        return value + 32
+    return value
+
+
+def _has_mask_tag(source: _MediaInput, data: list[int], at: int, count: int) -> bool:
+    if count < len(_MASK_TAG):
+        return False
+    for i in range(len(_MASK_TAG)):
+        if _ascii_lower(source.octet(data, at + i)) != ord(_MASK_TAG[i]):
+            return False
+    return True
+
+
+def _read_mask(source: _MediaInput, data: list[int], at: int, end: int, info: FlacInfo) -> None:
+    if info.explicit_mask or end - at < 3 or source.octet(data, at) != 48 or _ascii_lower(source.octet(data, at + 1)) != 120:
+        raise ValueError("invalid or duplicate FLAC channel mask")
+    mask: int = 0
+    for i in range(at + 2, end):
+        digit: int = _ascii_lower(source.octet(data, i))
+        if digit >= 48 and digit <= 57:
+            digit -= 48
+        elif digit >= 97 and digit <= 102:
+            digit -= 87
+        else:
+            raise ValueError("invalid hexadecimal FLAC channel mask")
+        if mask > 0xfffffff:
+            raise ValueError("FLAC channel mask exceeds 32 bits")
+        mask = (mask << 4) | digit
+    set_bits: int = 0
+    for bit in range(32):
+        set_bits += (mask >> bit) & 1
+    if set_bits > info.channels:
+        raise ValueError("FLAC channel mask names more speakers than the stream has channels")
+    info.channel_mask = mask
+    info.explicit_mask = True
+
+
+def _read_vorbis(source: _MediaInput, data: list[int], at: int, end: int, info: FlacInfo) -> None:
+    vendor_size: int = _flac_le32(source, data, at, end)
+    at += 4
+    if vendor_size > end - at:
+        raise ValueError("invalid FLAC Vorbis vendor length")
+    at += vendor_size
+    count: int = _flac_le32(source, data, at, end)
+    at += 4
+    if count > (end - at) // 4:
+        raise ValueError("invalid FLAC Vorbis comment count")
+    for i in range(count):
+        length: int = _flac_le32(source, data, at, end)
+        at += 4
+        if length > end - at:
+            raise ValueError("invalid FLAC Vorbis comment length")
+        if _has_mask_tag(source, data, at, length):
+            _read_mask(source, data, at + len(_MASK_TAG), at + length, info)
+        at += length
+    if at != end:
+        raise ValueError("unexpected bytes after FLAC Vorbis comments")
+
+
+def _probe_native_flac(source: _MediaInput, data: list[int]) -> FlacInfo:
+    if source.size < 42 or _flac_be(source, data, 0, 4) != 0x664c6143:
+        raise ValueError("missing native FLAC signature or STREAMINFO")
+    header: int = _flac_be(source, data, 4, 4)
+    if (header & 0x7fffffff) != 34:
+        raise ValueError("FLAC requires a 34-byte STREAMINFO block first")
+    info: FlacInfo = _flac_streaminfo(source, data, 8)
+    at: int = 42
+    comments: bool = False
+    while (header >> 31) == 0:
+        if source.size - at < 4:
+            raise ValueError("truncated FLAC metadata header")
+        header = _flac_be(source, data, at, 4)
+        kind: int = (header >> 24) & 127
+        length: int = header & 0xffffff
+        at += 4
+        if length > source.size - at or kind == 0 or kind == 127:
+            raise ValueError("invalid FLAC metadata block")
+        if kind == 4:
+            if comments:
+                raise ValueError("duplicate FLAC Vorbis comment block")
+            _read_vorbis(source, data, at, at + length, info)
+            comments = True
+        at += length
+    info.first_frame = at
+    return info
+
+
+def probe_flac(data: list[int]) -> FlacInfo:
+    """Read stream parameters and the channel mask from native FLAC metadata."""
+    source: _MediaInput = _MediaInput(len(data))
+    return _probe_native_flac(source, data)

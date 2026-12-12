@@ -1,0 +1,125 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._media_input import _MediaInput
+
+
+def _crc_table(width: int, polynomial: int) -> list[int]:
+    table: list[int] = []
+    mask: int = (1 << width) - 1
+    for octet in range(256):
+        value: int = octet << (width - 8)
+        for bit in range(8):
+            top: int = (value >> (width - 1)) & 1
+            value = ((value << 1) & mask) ^ (top * polynomial)
+        table.append(value)
+    return table
+
+
+def _zero_prefix_table() -> list[int]:
+    table: list[int] = []
+    for value in range(256):
+        leading: int = 0
+        mask: int = 128
+        while mask != 0 and (value & mask) == 0:
+            leading += 1
+            mask >>= 1
+        table.append(leading)
+    return table
+
+
+_CRC8: list[int] = _crc_table(8, 7)
+_CRC16: list[int] = _crc_table(16, 0x8005)
+_ZERO_PREFIX: list[int] = _zero_prefix_table()
+
+
+class _FlacBits:
+    """MSB-first frame reader with incremental checksums and an octet reservoir."""
+    at: int
+    cache: int
+    bits: int
+    crc8: int
+    crc16: int
+    header: bool
+
+    def __init__(self, start: int) -> None:
+        self.at = start
+        self.cache = 0
+        self.bits = 0
+        self.crc8 = 0
+        self.crc16 = 0
+        self.header = False
+
+    def begin_frame(self) -> None:
+        self.crc8 = 0
+        self.crc16 = 0
+        self.header = True
+
+    def _load(self, source: _MediaInput, data: list[int]) -> None:
+        if self.at >= source.size:
+            raise ValueError("truncated FLAC frame")
+        octet: int = source.octet(data, self.at)
+        self.at += 1
+        self.cache = (self.cache << 8) | octet
+        self.bits += 8
+        self.crc16 = ((self.crc16 << 8) & 65535) ^ _CRC16[(self.crc16 >> 8) ^ octet]
+        if self.header:
+            self.crc8 = _CRC8[self.crc8 ^ octet]
+
+    def unsigned(self, source: _MediaInput, data: list[int], count: int) -> int:
+        while self.bits < count:
+            self._load(source, data)
+        self.bits -= count
+        value: int = self.cache >> self.bits
+        self.cache &= (1 << self.bits) - 1
+        return value
+
+    def signed(self, source: _MediaInput, data: list[int], count: int) -> int:
+        if count == 0:
+            return 0
+        value: int = self.unsigned(source, data, count)
+        sign: int = 1 << (count - 1)
+        return (value ^ sign) - sign
+
+    def unary(self, source: _MediaInput, data: list[int], limit: int) -> int:
+        zeros: int = 0
+        while self.cache == 0:
+            zeros += self.bits
+            if zeros > limit:
+                raise ValueError("FLAC unary value exceeds its allowed range")
+            self.bits = 0
+            self._load(source, data)
+        leading: int = _ZERO_PREFIX[self.cache << (8 - self.bits)]
+        zeros += leading
+        if zeros > limit:
+            raise ValueError("FLAC unary value exceeds its allowed range")
+        self.bits -= leading + 1
+        self.cache &= (1 << self.bits) - 1
+        return zeros
+
+    def verbatim16(self, source: _MediaInput, data: list[int], samples: list[int],
+                   start: int, count: int) -> None:
+        if count > (source.size - self.at) // 2:
+            raise ValueError("truncated FLAC frame")
+        cursor: int = self.at
+        crc: int = self.crc16
+        for i in range(start, start + count):
+            word: int = source.be16(data, cursor)
+            crc = ((crc << 8) & 65535) ^ _CRC16[(crc >> 8) ^ (word >> 8)]
+            crc = ((crc << 8) & 65535) ^ _CRC16[(crc >> 8) ^ (word & 255)]
+            samples[i] = (word ^ 32768) - 32768
+            cursor += 2
+        self.at = cursor
+        self.crc16 = crc
+
+    def end_header(self, source: _MediaInput, data: list[int]) -> None:
+        expected: int = self.crc8
+        self.header = False
+        if self.unsigned(source, data, 8) != expected:
+            raise ValueError("FLAC header CRC-8 mismatch")
+
+    def end_frame(self, source: _MediaInput, data: list[int]) -> None:
+        if self.cache != 0:
+            raise ValueError("nonzero FLAC frame padding")
+        self.bits = 0
+        expected: int = self.crc16
+        if self.unsigned(source, data, 16) != expected:
+            raise ValueError("FLAC frame CRC-16 mismatch")
