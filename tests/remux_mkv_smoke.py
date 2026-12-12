@@ -227,6 +227,73 @@ def check_missing_durations(dmiv, source, destination):
     destination.unlink()
 
 
+def aac_fixture(packets, durations, asc, timescale, edit=None):
+    def descriptor(tag, body):
+        return bytes([tag, len(body)]) + body
+
+    audio = bytearray(28)
+    audio[7] = 1  # local data reference
+    codec = descriptor(4, b"\x40\x15" + bytes(11) + descriptor(5, asc))
+    audio.extend(box(b"esds", u32s(0) + descriptor(3, b"\0\1\0" + codec)))
+    offsets = [8 + sum(map(len, packets[:i])) for i in range(len(packets))]
+    entries = tables(packets, offsets, [box(b"mp4a", audio)])
+    entries[b"stts"] = u32s(0, len(durations), *(n for length in durations for n in (1, length)))
+    track = movie(entries, timescale=timescale, duration=sum(durations), handler=b"soun")[16:]
+    extra = b""
+    if edit:
+        start, length = edit
+        track = box(b"edts", box(b"elst", u32s(0, 1, length, start, 65536))) + track
+        extra = box(b"mvhd", u32s(0, 0, 0, timescale, length, 0))
+    return box(b"mdat", b"".join(packets)) + box(b"moov", extra + box(b"trak", track))
+
+
+def check_audio_padding(dmiv, source, destination):
+    def rounded_ns(ticks, scale):
+        return ((ticks * 20_000 + scale) // (2 * scale)) * 100_000
+
+    packets = (b"compressed 1", b"compressed 2")
+    aac32 = bytes.fromhex("1290")  # AAC-LC, 32 kHz, two channels, 1024 PCM samples
+    aac48 = bytes.fromhex("1190")
+    short48 = ((2 << 35) | (15 << 31) | (48000 << 7) | (2 << 3) | 4).to_bytes(5, "big")
+    cases = [
+        (aac32, 32000, (1024, 640), None, [0, 12_000_000], 32_000_000),
+        (short48, 48000, (960, 721), None, [0, 4_979_167], 20_000_000),
+        (short48, 48000, (960, 960), None, [0, 0], 20_000_000),
+        (aac32, 1000, (32, 20), None, [0, 12_000_000], 32_000_000),
+        (aac32, 128000, (4096, 4095), None, [0, 0], 32_000_000),
+        (aac32, 32000, (1024, 0), None, [0, 0], 32_000_000),
+        (aac48, 48000, (1024, 640), (1024, 480), [-21_333_333, 11_333_333], 21_300_000),
+    ]
+    for asc, scale, durations, edit, padding, last_duration in cases:
+        source.write_bytes(aac_fixture(packets, durations, asc, scale, edit))
+        expect_success(dmiv, source, destination)
+        data = destination.read_bytes()
+        _, config, *records = read_json(dmiv, "packets", destination, "0")
+        assert data[config["offset"]:config["offset"] + config["size"]] == asc
+        assert len(records) == len(packets)
+        for payload, record in zip(packets, records):
+            assert data[record["offset"]:record["offset"] + record["size"]] == payload
+        assert [record["discard_padding_ns"] for record in records] == padding, records
+        assert records[-1]["duration"] == last_duration
+        end = edit[1] if edit else sum(durations) + (durations[0] if not durations[-1] else 0)
+        last_pts = max(0, durations[0] - edit[0]) if edit else durations[0]
+        assert [record["pts"] for record in records] == [0, rounded_ns(last_pts, scale)]
+        probe, = read_json(dmiv, "probe", destination)
+        assert probe["duration_ns"] == rounded_ns(end, scale)
+        destination.unlink()
+
+    source.write_bytes(aac_fixture(packets, (1024, 640), aac32, 32000))
+    expect_success(dmiv, source, destination, "--media-clock")
+    _, _, *records = read_json(dmiv, "packets", destination, "0")
+    assert [record["discard_padding_ns"] for record in records] == [0, 0]
+    assert records[-1]["duration"] == 20_000_000
+    destination.unlink()
+
+    source.write_bytes(aac_fixture((packets[0],), (640,), aac32, 32000, (64, 500)))
+    rejected = subprocess.run([dmiv, "remux-mkv", source, destination], capture_output=True, timeout=30)
+    assert rejected.returncode == 1 and b"trims both sides" in rejected.stderr and not destination.exists(), rejected
+
+
 def exceeds_combined_budget():
     def part(offset):
         return moof(tfhd(moof=True, size=1) + trun(1, offset=offset),
@@ -268,6 +335,7 @@ def check(dmiv, sparse, exclusive):
 
         check_fragmented(dmiv, source, destination)
         check_missing_durations(dmiv, source, destination)
+        check_audio_padding(dmiv, source, destination)
         invalid = [
             (fixture(samples[:1], descriptions=[sample_entry(kind=b"hev1")]), b"avc1 or avc3"),
             (fixture(samples[:1], descriptions=[sample_entry(), sample_entry()]), b"one sample description"),

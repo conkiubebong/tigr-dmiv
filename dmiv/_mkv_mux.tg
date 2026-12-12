@@ -84,6 +84,7 @@ def _read_mux_format(data: list[int], index: Mp4PacketIndex, origin: int) -> _Mu
             raise ValueError("Matroska AAC configuration exceeds its budget")
         format.sample_rate = aac.sample_rate
         format.channels = aac.channels
+        format.frame_samples = aac.frame_samples
         format.codec = "A_AAC"
         _append_bytes(format.config, data, aac.start, aac.end - aac.start)
     else:
@@ -97,20 +98,25 @@ class _MuxTrack:
     default_ns: int
     cursor: int
     next_dts: int
+    trim_aac_tail: bool
+    tail_padding_ns: int
 
-    def __init__(self, format: _MuxFormat, edit: _TrackEdit) -> None:
+    def __init__(self, format: _MuxFormat, edit: _TrackEdit, trim_aac_tail: bool) -> None:
         self.format = format
         self.edit = edit
         self.default_ns = 0
         self.cursor = 0
         self.next_dts = 0
+        self.trim_aac_tail = trim_aac_tail
+        self.tail_padding_ns = 0
 
 
 def _mux_track(data: list[int], movie: _Box, child: _Box, index: Mp4PacketIndex, origin: int,
                media_clock: bool, fragmented: bool) -> _MuxTrack:
     format: _MuxFormat = _read_mux_format(data, index, origin)
     edit: _TrackEdit = _track_edit(data, movie, child, index.timescale, media_clock, fragmented)
-    return _MuxTrack(format, edit)
+    trim_aac_tail: bool = not media_clock and format.frame_samples > 0
+    return _MuxTrack(format, edit, trim_aac_tail)
 
 
 def _read_mux_tracks(data: list[int], movie_at: int, movie_end: int, layout: _Layout, media_clock: bool,
@@ -167,7 +173,20 @@ def _mux_frame_time(index: Mp4PacketIndex, track: _MuxTrack, position: int, time
     duration: int = _packet_duration_ns(index, position)
     if duration == 0:
         duration = track.default_ns
-    _map_frame_time(index.packets[position], index.timescale, duration, track.edit, track.format.sample_rate != 0, time)
+    tail: int = track.tail_padding_ns if position + 1 == len(index.packets) else 0
+    _map_frame_time(index.packets[position], index.timescale, duration, track.edit, track.format.sample_rate != 0, tail, time)
+
+
+def _aac_tail_padding_ns(index: Mp4PacketIndex, format: _MuxFormat) -> int:
+    ticks: int = index.packets[len(index.packets) - 1].duration
+    if ticks == 0:
+        return 0
+    difference: int = _media_ns(format.frame_samples, format.sample_rate) - _media_ns(ticks, index.timescale)
+    # A short final packet declares playable media time. Ignore the difference
+    # if it rounds to zero PCM samples at the stated sample rate.
+    if difference <= 0 or difference * format.sample_rate < 500000000:
+        return 0
+    return difference
 
 
 def _inspect_mux_track(track: _MuxTrack, index: Mp4PacketIndex, position: int, time: _FrameTime, timeline: _Timeline) -> None:
@@ -179,6 +198,8 @@ def _inspect_mux_track(track: _MuxTrack, index: Mp4PacketIndex, position: int, t
             break
     if track.default_ns == 0:
         raise ValueError("Matroska remux cannot infer a positive packet duration")
+    if track.trim_aac_tail:
+        track.tail_padding_ns = _aac_tail_padding_ns(index, track.format)
     track.next_dts = _edited_dts(track, index)
     audio: bool = track.format.sample_rate != 0
     if timeline.primary_audio and not audio:
@@ -355,8 +376,9 @@ def mp4_to_matroska(data: list[int], media_clock: bool = False, max_output: int 
     """Stream-copy compatible AVC/AAC tracks from MP4/MOV to a new Matroska file.
 
     The input is borrowed and may contain movie fragments. Normal-rate single
-    edits and leading gaps are mapped onto the segment timeline. Set media_clock
-    to use unedited media clocks.
+    edits and leading gaps are mapped onto the segment timeline. A short
+    final AAC packet carries tail discard padding. Set media_clock to use
+    unedited media clocks and retain the coded AAC tail.
     Invalid or unsupported inputs and an exceeded output budget raise ValueError.
     """
     layout: _Layout = _memory_demux_layout(data)

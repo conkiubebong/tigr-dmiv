@@ -37,9 +37,9 @@ def tables(offsets, mode, wide):
     }
 
 
-def movie(sample_tables, *, external=False, fragmented=False):
-    mdhd = box(b"mdhd", u32s(0, 0, 0, 1200, 350, 0))
-    hdlr = box(b"hdlr", u32s(0, 0, int.from_bytes(b"vide", "big"), 0, 0, 0))
+def movie(sample_tables, *, external=False, fragmented=False, timescale=1200, duration=350, handler=b"vide"):
+    mdhd = box(b"mdhd", u32s(0, 0, 0, timescale, duration, 0))
+    hdlr = box(b"hdlr", u32s(0, 0, int.from_bytes(handler, "big"), 0, 0, 0))
     reference = box(b"url ", u32s(0) + b"reference\0" if external else u32s(1))
     dinf = box(b"dinf", box(b"dref", u32s(0, 1) + reference))
     stbl = box(b"stbl", b"".join(box(key, data) for key, data in sample_tables.items()))

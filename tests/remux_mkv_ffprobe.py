@@ -43,6 +43,11 @@ def fixtures(ffmpeg, root):
             "-t", "1.3", "-c:a", "aac", "-ac", "2", "-threads", "1", "-use_editlist", "0", audio)
     yield audio, False
 
+    short = root / "short-96k.m4a"
+    execute(ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i", "sine=frequency=310:sample_rate=96000",
+            "-t", "0.007", "-c:a", "aac", "-threads", "1", "-use_editlist", "1", short)
+    yield short, False
+
 
 def observe(ffprobe, source, media_clock=False):
     flags = ["-ignore_editlist", "1"] if media_clock else []
@@ -108,6 +113,22 @@ def decode(ffmpeg, source, media_clock, kind, *options):
                    *format_flags, "-f", label, "-")
 
 
+def check_audio_pcm(reference, candidate, decoded_source, decoded_output, priming, trailing):
+    stream = next(stream for stream in reference["streams"] if stream["codec_type"] == "audio")
+    count = sum(packet["stream_index"] == stream["index"] for packet in reference["packets"])
+    output_stream = next(stream for stream in candidate["streams"] if stream["codec_type"] == "audio")
+    padding = [sum(entry.get("discard_padding", 0) for entry in packet.get("side_data_list", []))
+               for packet in candidate["packets"] if packet["stream_index"] == output_stream["index"]]
+    assert padding == [0] * (count - 1) + [trailing], padding
+    frame_bytes = 2 * stream["channels"]
+    visible = (count * 1024 - priming - trailing) * frame_bytes
+    # The expected tail comes from the exact fixture inputs. Older MOV
+    # decoders can return these additional samples for a short final packet.
+    assert len(decoded_source) in (visible, visible + trailing * frame_bytes)
+    assert len(decoded_output) == visible and decoded_output == decoded_source[:visible]
+    return visible
+
+
 def verify(dmiv, ffmpeg, ffprobe):
     with TemporaryDirectory(prefix="mkv-stream-copy-") as directory:
         root = Path(directory)
@@ -122,8 +143,14 @@ def verify(dmiv, ffmpeg, ffprobe):
             sizes = []
             for kind in sorted(kinds):
                 decoded = decode(ffmpeg, source, media_clock, kind)
-                assert decoded and decoded == decode(ffmpeg, destination, False, kind), (source, kind)
-                sizes.append(f"{len(decoded)} {kind} bytes")
+                actual = decode(ffmpeg, destination, False, kind)
+                if kind == "audio":
+                    tails = {"edited.mp4": 704, "stereo.m4a": 384, "short-96k.m4a": 352}
+                    tail = 0 if media_clock else tails.get(source.name, 0)
+                    sizes.append(f"{check_audio_pcm(reference, candidate, decoded, actual, priming, tail)} audio bytes")
+                else:
+                    assert decoded and decoded == actual, (source, kind)
+                    sizes.append(f"{len(decoded)} {kind} bytes")
             if "video" in kinds and not media_clock:
                 old = decode(ffmpeg, source, False, "video", "-ss", "0.713")
                 new = decode(ffmpeg, destination, False, "video", "-ss", "0.713")
@@ -143,7 +170,8 @@ def verify_fragments(dmiv, ffmpeg, ffprobe):
             execute(dmiv, "remux-mkv", source, destination)
             reference = observe(ffprobe, source, True)
             shift = signed_video_shift(reference) if signed else 0
-            count, priming = check_packets(reference, observe(ffprobe, destination), shift)
+            candidate = observe(ffprobe, destination)
+            count, priming = check_packets(reference, candidate, shift)
             assert priming == 0
             decoded_source, ignore_edits = source, True
             if name == small_fragments[0]:
@@ -157,11 +185,12 @@ def verify_fragments(dmiv, ffmpeg, ffprobe):
             pictures = decode(ffmpeg, decoded_source, ignore_edits, "video")
             pcm = decode(ffmpeg, decoded_source, ignore_edits, "audio")
             assert len(pictures) == 18 * 96 * 64 * 3 // 2 and pictures == decode(ffmpeg, destination, False, "video")
-            assert pcm and pcm == decode(ffmpeg, destination, False, "audio")
+            visible_bytes = check_audio_pcm(reference, candidate, pcm, decode(ffmpeg, destination, False, "audio"),
+                                            priming, 704)
             source_seek = decode(ffmpeg, decoded_source, ignore_edits, "video", "-ss", "0.713")
             output_seek = f"{float(Fraction('0.713') - shift):.6f}"
             assert source_seek and source_seek == decode(ffmpeg, destination, False, "video", "-ss", output_seek)
-            print(f"{name}: {count} packet hashes and clocks, 18 exact I420 frames, {len(pcm)} exact PCM bytes")
+            print(f"{name}: {count} packet hashes and clocks, 18 exact I420 frames, {visible_bytes} exact PCM bytes")
 
 
 if __name__ == "__main__":

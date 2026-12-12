@@ -107,21 +107,25 @@ class _FrameTime:
         self.padding = 0
 
 
-def _map_frame_time(packet: Mp4Packet, scale: int, duration: int, edit: _TrackEdit, audio: bool, time: _FrameTime) -> None:
+def _map_frame_time(packet: Mp4Packet, scale: int, duration: int, edit: _TrackEdit, audio: bool,
+                    tail_padding: int, time: _FrameTime) -> None:
     time.pts = _media_ns(packet.pts, scale)
-    time.duration = duration
-    time.padding = 0
+    time.duration = _clock_sum(duration, tail_padding)
+    time.padding = tail_padding
     if edit.length_ns < 0:
-        time.visible_end = _clock_sum(time.pts, time.duration)
+        time.visible_end = _clock_sum(time.pts, duration)
         return
     at: int = _clock_sum(time.pts, -edit.start_ns)
-    end: int = _clock_sum(at, time.duration)
+    end: int = _clock_sum(at, duration)
     if audio:
-        start_trim: int = min(time.duration, max(0, -at))
-        end_trim: int = min(time.duration, end - edit.length_ns) if end > edit.length_ns else 0
-        if start_trim > 0 and end_trim > 0:
-            raise ValueError("AAC edit trims both sides of one packet")
-        time.padding = end_trim - start_trim
+        start_trim: int = min(duration, max(0, -at))
+        if start_trim == duration:
+            time.padding = -time.duration
+        else:
+            end_trim: int = min(duration, end - edit.length_ns) if end > edit.length_ns else 0
+            if start_trim > 0 and (end_trim > 0 or tail_padding > 0):
+                raise ValueError("AAC edit trims both sides of one packet")
+            time.padding = end_trim + tail_padding - start_trim
     else:
         if at < 0 or at >= edit.length_ns:
             raise ValueError("MP4 video edit hides a coded frame. Use --media-clock to copy all media")
