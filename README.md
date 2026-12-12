@@ -1,6 +1,6 @@
 # Tigr DMIV
 
-DaoMai Image & Video is an independently developed multimedia toolkit written in Tigr. The CLI and library share PNG, JPEG and GIF decoding, JPEG encoding, media inspection, MP4 packet indexing and AVC extraction.
+DaoMai Image & Video is an independently developed multimedia toolkit written in Tigr. The CLI and library share PNG, JPEG, GIF and TIFF decoding, JPEG and GIF encoding, media inspection, MP4 packet indexing and AVC extraction.
 
 ## Build and use
 
@@ -17,6 +17,7 @@ daomai build --release --strict --path . cli/linux.tg -o out/dmiv
 ./out/dmiv image-decode transparent.png transparent.pam
 ./out/dmiv gif-frame animation.gif 2 frame.pam
 ./out/dmiv gif-encode 10 0 animation.gif first.ppm second.pam
+./out/dmiv tiff-page document.tif 1 page.pgm
 ./out/dmiv packets movie.mp4 0
 ./out/dmiv avc-extract movie.mp4 0 video.h264
 daomai run --path . tests/probe.tg
@@ -26,6 +27,7 @@ python3 tests/jpeg_encode_smoke.py out/dmiv --exclusive
 python3 tests/png_smoke.py out/dmiv
 python3 tests/gif_smoke.py out/dmiv --exclusive
 python3 tests/gif_encode_smoke.py out/dmiv --exclusive
+python3 tests/tiff_smoke.py out/dmiv --exclusive
 python3 tests/mp4_packets_smoke.py out/dmiv --sparse
 python3 tests/mp4_avc_smoke.py out/dmiv
 python3 tests/faststart_smoke.py out/dmiv --streaming
@@ -50,6 +52,7 @@ Build with the checkout on the import path or place the complete `dmiv/` directo
 - `decode_png_image(data, max_pixels=16777216)` decodes the default PNG raster into a `PngImage`. Its `pixels` are tightly packed Gray, Gray+Alpha, RGB or RGBA octets in row order. `bpp` is bytes per pixel. `sample_depth` is 8 or 16, with big-endian bytes for each 16-bit sample. Invalid data or a nonpositive or exceeded pixel budget raises `ValueError`.
 - `probe_gif(data)` reads the GIF logical screen. `GifDecoder(data, max_pixels)` supports frame-by-frame decoding into a reusable RGBA8 buffer using `read_frame(data, buffer)` and advances without copying via `skip_frame(data)`. `decode_gif(data, max_output_pixels)` collects full canvases up to an aggregate pixel limit. [GIF source snapshot](dmiv/_vendor/gif/README.md)
 - `encode_pnm_gif(data, alpha_threshold=128, max_pixels=16777216)` encodes one binary PGM, PPM or supported PAM raster with maxval 255. Use `GifEncoder` for frame-by-frame encoding from native rasters or indexed rectangles.
+- `probe_tiff(data, page_index=0)` reads classic TIFF or BigTIFF page metadata. `decode_tiff(data, page_index=0, max_pixels=16777216)` returns stored-order grayscale, RGB or alpha-bearing samples with a bound on the page and tile sizes. Sixteen-bit samples are big-endian. [TIFF source snapshot](dmiv/_vendor/tiff/README.md)
 - `encode_pnm_jpeg(data, quality=85, subsample_420=False, max_pixels=16777216)` accepts the octets of a single binary P5 or P6 raster with maxval 255. It returns baseline JPEG in an independently owned `bytearray`. Quality is 1 through 100, and 4:2:0 is available for P6. Invalid options, a malformed header, truncated or extra raster data, and a nonpositive or exceeded budget raise `ValueError`.
 - `mp4_track_packets(data, track_index=0, max_packets=1000000)` returns an `Mp4PacketIndex` with time base, `Mp4SampleDescription` records and `Mp4Packet` records in decode order. The file offsets refer to the input octets. Each packet's `description` is a one-based index into the descriptions table. Invalid layouts and exceeded budgets raise `ValueError`.
 - `mp4_avc_annexb(data, track_index=0)` returns an AVC elementary stream in a new list of octets. It preserves the NAL units in decode order. Invalid tracks and malformed NAL lengths raise `ValueError`.
@@ -67,6 +70,8 @@ The parser follows the public [RIFF description](https://learn.microsoft.com/en-
 `dmiv image-decode animation.gif first.pam` exports the first displayed GIF frame. Use `dmiv gif-frame animation.gif 2 frame.pam` to extract the third displayed frame as RGBA8 PAM. The command composites earlier frames and prints JSON with `frame_index`, `delay_cs` in centiseconds and `repeat_count` as known at that frame. A repeat count of −1 means no loop extension has been read, 0 means indefinite looping and positive values count repeats after the first play. `probe` reports the logical screen dimensions and the RGBA8 output shape. [GIF source snapshot](dmiv/_vendor/gif/README.md)
 
 `dmiv gif-encode 10 0 animation.gif first.ppm second.pam` writes a GIF with 100 ms per frame and indefinite looping. Use `-1` for a single play. Input files are binary PGM, PPM or PAM with maxval 255 and equal dimensions. PAM supports grayscale, RGB and their straight-alpha variants. Alpha below 128 becomes transparent. Multi-frame output reserves a transparent palette entry to preserve transitions between opaque and transparent canvases. The encoder preserves exact colors that fit the palette and reduces other rasters to representative RGB colors. [Netpbm PAM](https://netpbm.sourceforge.net/doc/pam.html)
+
+`dmiv tiff-page document.tif 1 page.pgm` exports the second TIFF page as binary PGM, PPM or PAM. It reports `page_index`, stored `orientation` and output `sample_depth` in JSON. Use `image-decode` to export the first page. TIFF supports classic and BigTIFF files using strips or tiles with uncompressed, PackBits, LZW or Deflate data. The CLI reads the TIFF file into memory and keeps the stored orientation in the exported raster. [TIFF source snapshot](dmiv/_vendor/tiff/README.md)
 
 `dmiv image-encode photo.ppm 90 420 output.jpg` writes a single baseline JFIF JPEG. Pass `444` for full-resolution RGB chroma or grayscale, and `420` for subsampled RGB. Input is one binary PGM or PPM raster with maxval 255 and at most 16,777,216 pixels. The encoder uses numeric sample values directly. On Windows and Linux x64, the CLI publishes the result exclusively through a temporary sibling file. [Tigr JPEG](dmiv/_vendor/README.md) · [Netpbm PGM](https://netpbm.sourceforge.net/doc/pgm.html) · [Netpbm PPM](https://netpbm.sourceforge.net/doc/ppm.html)
 

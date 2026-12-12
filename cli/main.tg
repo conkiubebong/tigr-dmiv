@@ -4,7 +4,7 @@ import sys
 from dmiv import Mp4PacketIndex, mp4_avc_annexb, mp4_faststart, mp4_track_packets
 from dmiv._image import _RasterOutput, _pnm_bytes
 from dmiv._probe import _read_local_file
-from _dispatch import _AVC_EXTRACT, _FASTSTART, _GIF_ENCODE, _GIF_FRAME, _HELP, _IMAGE_DECODE, _IMAGE_ENCODE, _INVALID, _PACKETS, command, decode_file, decode_gif_file, encode_file, encode_gif_files, first_argument, gif_frame_number, print_gif_frame, print_packets, probe, track_number
+from _dispatch import _AVC_EXTRACT, _FASTSTART, _GIF_ENCODE, _GIF_FRAME, _HELP, _IMAGE_DECODE, _IMAGE_ENCODE, _INVALID, _PACKETS, _TIFF_PAGE, command, decode_file, decode_gif_file, decode_tiff_file, encode_file, encode_gif_files, first_argument, gif_frame_number, print_gif_frame, print_packets, print_tiff_page, probe, tiff_page_number, track_number
 
 def faststart_file(path: str, target: str) -> None:
     if fs.exists(target):
@@ -29,6 +29,12 @@ def gif_frame_file(path: str, index: int, target: str) -> None:
     image: _RasterOutput = decode_gif_file(path, index, target)
     _publish_raster(image, target)
     print_gif_frame(image, index)
+
+
+def tiff_page_file(path: str, index: int, target: str) -> None:
+    image: _RasterOutput = decode_tiff_file(path, index, target)
+    _publish_raster(image, target)
+    print_tiff_page(image, index)
 
 
 def avc_extract_file(path: str, track: int, target: str) -> None:
@@ -80,6 +86,8 @@ def main(args: list[str]) -> int:
             gif_frame_file(args[first + 1], gif_frame_number(args[first + 2]), args[first + 3])
         elif action == _GIF_ENCODE:
             gif_encode_file(args, first)
+        elif action == _TIFF_PAGE:
+            tiff_page_file(args[first + 1], tiff_page_number(args[first + 2]), args[first + 3])
         elif action == _PACKETS:
             track: int = track_number(args[first + 2])
             data: list[int] = _read_local_file(args[first + 1])

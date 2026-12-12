@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-from ._probe import _has_gif_signature
+from ._probe import _has_gif_signature, _has_tiff_signature
 from ._vendor.gif import GifDecoder
 from ._vendor.jpeg import JpegImage, jpeg_decode
 from ._vendor.png import PngImage, PngInfo, _has_png_signature, decode_png_bounded, probe_png
+from ._vendor.tiff import TiffImage, decode_tiff
 
 
 _MAX_IMAGE_PIXELS: int = 16777216
@@ -41,6 +42,7 @@ class _RasterOutput:
     rgba: bytearray
     delay_cs: int
     repeat_count: int
+    tiff: list[TiffImage]
 
     def __init__(self, header: str, jpeg: JpegImage, png: PngImage, rgba_size: int = 0) -> None:
         self.header = header
@@ -49,6 +51,7 @@ class _RasterOutput:
         self.rgba = bytearray(rgba_size)
         self.delay_cs = 0
         self.repeat_count = -1
+        self.tiff = []
 
 
 def _pnm_header(width: int, height: int, channels: int, depth: int) -> str:
@@ -77,9 +80,21 @@ def _gif_output(data: list[int], index: int) -> _RasterOutput:
     return raster
 
 
+def _tiff_output(data: list[int], page: int) -> _RasterOutput:
+    decoded: TiffImage = decode_tiff(data, page, _MAX_IMAGE_PIXELS)
+    header: str = _pnm_header(decoded.info.width, decoded.info.height, decoded.channels, decoded.sample_depth)
+    empty_jpeg: JpegImage = JpegImage(0, 0, 0)
+    empty_png: PngImage = PngImage()
+    raster: _RasterOutput = _RasterOutput(header, empty_jpeg, empty_png)
+    raster.tiff.append(decoded)
+    return raster
+
+
 def _raster_output(data: list[int]) -> _RasterOutput:
     if _has_gif_signature(data):
         return _gif_output(data, 0)
+    if _has_tiff_signature(data):
+        return _tiff_output(data, 0)
     if _has_png_signature(data):
         png: PngImage = decode_png_image(data, _MAX_IMAGE_PIXELS)
         channels: int = png.bpp // 2 if png.sample_depth == 16 else png.bpp
@@ -97,8 +112,9 @@ def _pnm_bytes(image: _RasterOutput) -> list[int]:
     pixels: bytearray = image.jpeg.pixels
     png: list[int] = image.png.pixels
     start: int = len(header)
+    tiff_size: int = len(image.tiff[0].pixels) if len(image.tiff) > 0 else 0
     result: list[int] = []
-    result.resize(start + len(pixels) + len(png) + len(image.rgba))
+    result.resize(start + len(pixels) + len(png) + len(image.rgba) + tiff_size)
     for i in range(start):
         result[i] = ord(header[i])
     if len(png) > 0:
@@ -106,6 +122,9 @@ def _pnm_bytes(image: _RasterOutput) -> list[int]:
     elif len(image.rgba) > 0:
         for i in range(len(image.rgba)):
             result[start + i] = int(image.rgba[i])
+    elif tiff_size > 0:
+        for i in range(tiff_size):
+            result[start + i] = int(image.tiff[0].pixels[i])
     else:
         for i in range(len(pixels)):
             result[start + i] = int(pixels[i])

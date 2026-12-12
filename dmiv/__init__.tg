@@ -6,3 +6,4 @@ from ._avc import mp4_avc_annexb
 from ._image import JpegImage, PngImage, decode_image, decode_png_image
 from ._pnm import encode_pnm_gif, encode_pnm_jpeg
 from ._vendor.gif import GifAnimation, GifDecoder, GifEncoder, GifFrame, GifInfo, GifPalette, decode_gif, encode_gif, probe_gif, quantize_gif
+from ._vendor.tiff import TiffImage, TiffInfo, decode_tiff, probe_tiff

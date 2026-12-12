@@ -4,6 +4,7 @@ from ._bmff import _Box, _read_box, _u32
 from ._vendor.gif import GifInfo, probe_gif
 from ._vendor.jpeg import JpegInfo, jpeg_probe
 from ._vendor.png import PngInfo, _has_png_signature, probe_png
+from ._vendor.tiff import TiffInfo, probe_tiff
 
 class MediaTrack:
     """A media handler and its duration in native clock ticks."""
@@ -168,8 +169,16 @@ def _has_gif_signature(data: list[int]) -> bool:
     return len(data) >= 3 and data[0] == 71 and data[1] == 73 and data[2] == 70
 
 
+def _has_tiff_signature(data: list[int]) -> bool:
+    if len(data) < 4:
+        return False
+    if data[0] == 73 and data[1] == 73:
+        return (data[2] == 42 or data[2] == 43) and data[3] == 0
+    return data[0] == 77 and data[1] == 77 and data[2] == 0 and (data[3] == 42 or data[3] == 43)
+
+
 def probe_bytes(data: list[int]) -> MediaInfo:
-    """Inspect JPEG, PNG, GIF, WAVE and recognized ISO BMFF files using input octets."""
+    """Inspect JPEG, PNG, GIF, TIFF, WAVE and recognized ISO BMFF files."""
     if len(data) >= 2 and data[0] == 255 and data[1] == 216:
         header: JpegInfo = jpeg_probe(data)
         info: MediaInfo = MediaInfo("jpeg", len(data))
@@ -195,6 +204,14 @@ def probe_bytes(data: list[int]) -> MediaInfo:
         gif_info.components = 4
         gif_info.sample_depth = 8
         return gif_info
+    if _has_tiff_signature(data):
+        tiff: TiffInfo = probe_tiff(data)
+        tiff_info: MediaInfo = MediaInfo("tiff", len(data))
+        tiff_info.width = tiff.width
+        tiff_info.height = tiff.height
+        tiff_info.components = tiff.samples
+        tiff_info.sample_depth = tiff.bits_per_sample
+        return tiff_info
     if len(data) >= 12 and _u32(data, 0) == 0x52494646 and _u32(data, 8) == 0x57415645:
         return _probe_wave(data)
     if len(data) >= 8:

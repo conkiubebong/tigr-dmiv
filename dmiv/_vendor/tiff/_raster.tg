@@ -1,0 +1,321 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._compression import _TiffLzw, _segment
+from ._ifd import _Directory, _Field, _bounds
+
+
+class TiffInfo:
+    """A TIFF page's stored geometry, format and orientation tag."""
+
+    width: int
+    height: int
+    samples: int
+    bits_per_sample: int
+    compression: int
+    photometric: int
+    orientation: int
+    big_tiff: bool
+
+    def __init__(self, data: list[int], directory: _Directory) -> None:
+        self.width = directory.single(data, 256, 0)
+        self.height = directory.single(data, 257, 0)
+        self.samples = directory.single(data, 277, 1)
+        self.bits_per_sample = directory.uniform(data, 258, 1, self.samples)
+        self.compression = directory.single(data, 259, 1)
+        self.photometric = directory.single(data, 262, -1)
+        self.orientation = directory.single(data, 274, 1)
+        self.big_tiff = directory.big
+        if self.width < 1 or self.height < 1 or self.samples < 1 or self.bits_per_sample < 1:
+            raise ValueError("invalid TIFF page geometry")
+        if self.orientation < 1 or self.orientation > 8:
+            raise ValueError("invalid TIFF orientation")
+
+
+class TiffImage:
+    """A stored-order raster with straight alpha and big-endian 16-bit samples."""
+
+    info: TiffInfo
+    channels: int
+    sample_depth: int
+    pixels: bytearray
+
+    def __init__(self, info: TiffInfo, channels: int, sample_depth: int) -> None:
+        self.channels = channels
+        self.sample_depth = sample_depth
+        self.pixels = bytearray(info.width * info.height * channels * (sample_depth >> 3))
+        self.info = info
+
+
+def _ceil(value: int, divisor: int) -> int:
+    return (value - 1) // divisor + 1
+
+
+class _Format:
+    channels: int
+    depth: int
+    planar: bool
+    predictor: bool
+    reverse_bits: bool
+    associated_alpha: bool
+    palette: _Field
+
+    def __init__(self, data: list[int], directory: _Directory, info: TiffInfo) -> None:
+        bits: int = info.bits_per_sample
+        if bits != 1 and bits != 2 and bits != 4 and bits != 8 and bits != 16:
+            raise ValueError("unsupported TIFF sample depth")
+        if directory.uniform(data, 339, 1, info.samples) != 1:
+            raise ValueError("TIFF decoding requires unsigned samples")
+        if info.photometric < 0 or info.photometric > 3:
+            raise ValueError("unsupported TIFF photometric interpretation")
+        self.channels = info.samples
+        self.depth = 16 if bits == 16 else 8
+        self.associated_alpha = False
+        self.palette = directory.field(data, 320)
+        if info.photometric == 3:
+            if bits > 8 or info.samples != 1 or self.palette.size != 2 or self.palette.count != (3 << bits):
+                raise ValueError("invalid TIFF color map")
+            self.channels = 3
+        else:
+            color_channels: int = 3 if info.photometric == 2 else 1
+            if (info.samples != color_channels and info.samples != color_channels + 1) or (
+                bits < 8 and (info.photometric == 2 or info.samples != 1)
+            ):
+                raise ValueError("unsupported TIFF channel layout")
+            extra: int = directory.single(data, 338, 0)
+            if info.samples > color_channels and extra != 1 and extra != 2:
+                raise ValueError("TIFF extra channel has no supported alpha declaration")
+            if info.samples == color_channels and extra != 0:
+                raise ValueError("TIFF alpha declaration has no extra channel")
+            self.associated_alpha = extra == 1
+        compression: int = info.compression
+        if compression != 1 and compression != 5 and compression != 8 and compression != 32946 and compression != 32773:
+            raise ValueError("unsupported TIFF compression")
+        planar: int = directory.single(data, 284, 1)
+        if planar != 1 and planar != 2:
+            raise ValueError("invalid TIFF planar configuration")
+        self.planar = planar == 2 and info.samples > 1
+        predictor: int = directory.single(data, 317, 1)
+        if predictor != 1 and (predictor != 2 or bits < 8 or info.photometric == 3):
+            raise ValueError("unsupported TIFF predictor")
+        self.predictor = predictor == 2
+        fill: int = directory.single(data, 266, 1)
+        if fill != 1 and (fill != 2 or bits >= 8 or compression != 1):
+            raise ValueError("unsupported TIFF bit fill order")
+        self.reverse_bits = fill == 2
+
+
+class _Grid:
+    width: int
+    height: int
+    columns: int
+    rows: int
+    tiled: bool
+    positions: _Field
+    sizes: _Field
+
+    def __init__(self, data: list[int], directory: _Directory, info: TiffInfo, max_pixels: int) -> None:
+        tile_width: int = directory.single(data, 322, 0)
+        tile_height: int = directory.single(data, 323, 0)
+        self.tiled = tile_width != 0 or tile_height != 0
+        if self.tiled:
+            if tile_width < 1 or tile_height < 1 or tile_width > max_pixels // tile_height:
+                raise ValueError("invalid TIFF tile dimensions or exceeded segment budget")
+            self.width = tile_width
+            self.height = tile_height
+            self.positions = directory.field(data, 324)
+            self.sizes = directory.field(data, 325)
+        else:
+            rows: int = directory.single(data, 278, info.height)
+            if rows < 1:
+                raise ValueError("invalid TIFF rows per strip")
+            self.width = info.width
+            self.height = min(rows, info.height)
+            self.positions = directory.field(data, 273)
+            self.sizes = directory.field(data, 279)
+        self.columns = _ceil(info.width, self.width)
+        self.rows = _ceil(info.height, self.height)
+
+
+def _reverse(value: int) -> int:
+    pairs: int = ((value & 85) << 1) | ((value >> 1) & 85)
+    quads: int = ((pairs & 51) << 2) | ((pairs >> 2) & 51)
+    return ((quads & 15) << 4) | (quads >> 4)
+
+
+def _word(samples: bytearray, at: int, little: bool) -> int:
+    a: int = int(samples[at])
+    b: int = int(samples[at + 1])
+    return (a | b << 8) if little else (a << 8 | b)
+
+
+def _put_word(samples: bytearray, at: int, value: int, little: bool) -> None:
+    hi: u8 = u8((value >> 8) & 255)
+    lo: u8 = u8(value & 255)
+    samples[at] = lo if little else hi
+    samples[at + 1] = hi if little else lo
+
+
+def _undo_predictor(samples: bytearray, rows: int, columns: int, row_bytes: int,
+                    channels: int, bits: int, little: bool) -> None:
+    for row in range(rows):
+        at: int = row * row_bytes
+        if bits == 8:
+            for col in range(channels, columns * channels):
+                value: int = int(samples[at + col]) + int(samples[at + col - channels])
+                samples[at + col] = u8(value & 255)
+        else:
+            for i in range(channels, columns * channels):
+                position: int = at + i * 2
+                value2: int = _word(samples, position, little) + _word(samples, position - channels * 2, little)
+                _put_word(samples, position, value2, little)
+
+
+def _packed_sample(samples: bytearray, start: int, column: int, bits: int, reverse_bits: bool) -> int:
+    bit: int = column * bits
+    value: int = int(samples[start + (bit >> 3)])
+    if reverse_bits:
+        value = _reverse(value)
+    return (value >> (8 - bits - (bit & 7))) & ((1 << bits) - 1)
+
+
+def _render_packed(data: list[int], image: TiffImage, layout: _Format, samples: bytearray,
+                   x: int, y: int, columns: int, rows: int, stride: int, little: bool) -> None:
+    bits: int = image.info.bits_per_sample
+    levels: int = 1 << bits
+    for row in range(rows):
+        source: int = row * stride
+        dest: int = ((y + row) * image.info.width + x) * image.channels
+        for col in range(columns):
+            index: int = _packed_sample(samples, source, col, bits, layout.reverse_bits)
+            if image.info.photometric == 3:
+                at: int = dest + col * 3
+                image.pixels[at] = u8(layout.palette.value(data, index, little) >> 8)
+                image.pixels[at + 1] = u8(layout.palette.value(data, levels + index, little) >> 8)
+                image.pixels[at + 2] = u8(layout.palette.value(data, 2 * levels + index, little) >> 8)
+            else:
+                gray: int = index * 255 // (levels - 1)
+                image.pixels[dest + col] = u8(255 - gray if image.info.photometric == 0 else gray)
+
+
+def _render_bytes(image: TiffImage, layout: _Format, samples: bytearray, x: int, y: int,
+                  columns: int, rows: int, stride: int, plane: int, little: bool) -> None:
+    # Chunky, byte-aligned data in output order can be copied a row at a time.
+    bits: int = image.info.bits_per_sample
+    bytes_per_sample: int = bits >> 3
+    channels: int = 1 if layout.planar else image.channels
+    if not layout.planar and (bits == 8 or not little):
+        row_bytes: int = columns * image.channels * bytes_per_sample
+        for row in range(rows):
+            dest: int = ((y + row) * image.info.width + x) * image.channels * bytes_per_sample
+            image.pixels.copy_from(samples, row * stride, dest, row_bytes)
+        return
+    for row2 in range(rows):
+        dest2: int = ((y + row2) * image.info.width + x) * image.channels
+        for col in range(columns):
+            src: int = row2 * stride + col * channels * bytes_per_sample
+            out: int = (dest2 + col * image.channels + plane) * bytes_per_sample
+            if bits == 8:
+                image.pixels[out] = samples[src]
+            else:
+                for channel in range(channels):
+                    value: int = _word(samples, src + channel * 2, little)
+                    _put_word(image.pixels, out + channel * 2, value, False)
+
+
+def _finish_samples(image: TiffImage, layout: _Format) -> None:
+    invert: bool = image.info.photometric == 0 and image.info.bits_per_sample >= 8
+    if not invert and not layout.associated_alpha:
+        return
+    step: int = image.sample_depth >> 3
+    bytes_per_pixel: int = image.channels * step
+    maximum: int = 255 if step == 1 else 65535
+    colors: int = image.channels - 1 if layout.associated_alpha else 1
+    for at in range(0, len(image.pixels), bytes_per_pixel):
+        alpha: int = maximum
+        if layout.associated_alpha:
+            alpha_at: int = at + colors * step
+            alpha = int(image.pixels[alpha_at]) if step == 1 else _word(image.pixels, alpha_at, False)
+        for channel in range(colors):
+            pos: int = at + channel * step
+            color: int = int(image.pixels[pos]) if step == 1 else _word(image.pixels, pos, False)
+            if alpha == 0:
+                color = 0
+            else:
+                if layout.associated_alpha:
+                    color = min(maximum, (color * maximum + (alpha >> 1)) // alpha)
+                if invert:
+                    color = maximum - color
+            if step == 1:
+                image.pixels[pos] = u8(color)
+            else:
+                _put_word(image.pixels, pos, color, False)
+
+
+def _copy_raw_strip(data: list[int], offset: int, size: int, output: bytearray,
+                    dest: int, swap: bool) -> None:
+    if swap:
+        for i in range(0, size, 2):
+            low: int = data[offset + i]
+            high: int = data[offset + i + 1]
+            pair: int = low | high
+            if pair < 0 or pair > 255:
+                raise ValueError("TIFF input item is not an octet")
+            output[dest + i] = u8(high)
+            output[dest + i + 1] = u8(low)
+    else:
+        for i2 in range(size):
+            value: int = data[offset + i2]
+            if value < 0 or value > 255:
+                raise ValueError("TIFF input item is not an octet")
+            output[dest + i2] = u8(value)
+
+
+def _render_segment(data: list[int], directory: _Directory, image: TiffImage, layout: _Format,
+                    grid: _Grid, at: int, x: int, y: int, plane: int, lzw: _TiffLzw) -> None:
+    offset: int = grid.positions.value(data, at, directory.little)
+    size: int = grid.sizes.value(data, at, directory.little)
+    if size < 1:
+        raise ValueError("TIFF segment is empty")
+    _bounds(data, offset, size)
+    columns: int = min(grid.width, image.info.width - x)
+    rows: int = min(grid.height, image.info.height - y)
+    stored_rows: int = grid.height if grid.tiled else rows
+    bits: int = image.info.bits_per_sample
+    channels: int = 1 if layout.planar else image.info.samples
+    row_bytes: int = grid.width * channels * (bits >> 3) if bits >= 8 else _ceil(grid.width, 8 // bits)
+    expected: int = stored_rows * row_bytes
+    if (image.info.compression == 1 and not grid.tiled and not layout.planar and
+        not layout.predictor and bits >= 8 and image.info.photometric != 3):
+        if size != expected:
+            raise ValueError("uncompressed TIFF segment has the wrong size")
+        _copy_raw_strip(data, offset, size, image.pixels, y * row_bytes, bits == 16 and directory.little)
+        return
+    samples: bytearray = _segment(data, offset, size, expected, image.info.compression, lzw)
+    if layout.predictor:
+        _undo_predictor(samples, rows, columns, row_bytes, channels, bits, directory.little)
+    if image.info.photometric == 3 or bits < 8:
+        _render_packed(data, image, layout, samples, x, y, columns, rows, row_bytes, directory.little)
+    else:
+        _render_bytes(image, layout, samples, x, y, columns, rows, row_bytes, plane, directory.little)
+
+
+def _decode_page(data: list[int], directory: _Directory, max_pixels: int) -> TiffImage:
+    info: TiffInfo = TiffInfo(data, directory)
+    limit: int = min(max_pixels, 1152921504606846975)
+    if limit < 1 or info.width > limit // info.height:
+        raise ValueError("TIFF page exceeds pixel budget")
+    layout: _Format = _Format(data, directory, info)
+    grid: _Grid = _Grid(data, directory, info, limit)
+    planes: int = info.samples if layout.planar else 1
+    if grid.positions.count != grid.columns * grid.rows * planes or grid.sizes.count != grid.positions.count:
+        raise ValueError("TIFF segment count does not match the page")
+    image: TiffImage = TiffImage(info, layout.channels, layout.depth)
+    lzw: _TiffLzw = _TiffLzw()
+    index: int = 0
+    for plane in range(planes):
+        for row in range(grid.rows):
+            for col in range(grid.columns):
+                _render_segment(data, directory, image, layout, grid, index, col * grid.width,
+                                row * grid.height, plane, lzw)
+                index += 1
+    _finish_samples(image, layout)
+    return image

@@ -3,7 +3,7 @@ import mem
 from dmiv._image import _RasterOutput
 from dmiv._mp4 import Mp4PacketIndex
 from dmiv._stream import _COPY_BYTES, _Plan, _read_packet_index, _read_plan, _write_avc_track, _write_plan
-from _dispatch import decode_file, decode_gif_file, encode_file, encode_gif_files, print_gif_frame
+from _dispatch import decode_file, decode_gif_file, decode_tiff_file, encode_file, encode_gif_files, print_gif_frame, print_tiff_page
 from ._pnm import write_octets, write_pnm
 
 @extern("C", dll="kernel32.dll", name="CreateFileW")
@@ -205,6 +205,12 @@ def gif_frame_file(path: str, index: int, target: str) -> None:
     image: _RasterOutput = decode_gif_file(path, index, target)
     _publish_raster(image, target)
     print_gif_frame(image, index)
+
+
+def tiff_page_file(path: str, index: int, target: str) -> None:
+    image: _RasterOutput = decode_tiff_file(path, index, target)
+    _publish_raster(image, target)
+    print_tiff_page(image, index)
 
 
 def _publish_octets(encoded: bytearray, target: str) -> None:

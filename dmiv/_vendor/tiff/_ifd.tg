@@ -1,0 +1,182 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+
+def _byte(data: list[int], index: int) -> int:
+    value: int = data[index]
+    if value < 0 or value > 255:
+        raise ValueError("TIFF input item is not an octet")
+    return value
+
+
+def _bounds(data: list[int], start: int, count: int) -> None:
+    if start < 0 or count < 0 or start > len(data) or count > len(data) - start:
+        raise ValueError("TIFF range is outside the file")
+
+
+def _u16(data: list[int], at: int, little: bool) -> int:
+    a: int = _byte(data, at)
+    b: int = _byte(data, at + 1)
+    if little:
+        return a | (b << 8)
+    return (a << 8) | b
+
+
+def _u32(data: list[int], at: int, little: bool) -> int:
+    a: int = _u16(data, at, little)
+    b: int = _u16(data, at + 2, little)
+    if little:
+        return a | (b << 16)
+    return (a << 16) | b
+
+
+def _u64(data: list[int], at: int, little: bool) -> int:
+    a: int = _u32(data, at, little)
+    b: int = _u32(data, at + 4, little)
+    high: int = b if little else a
+    low: int = a if little else b
+    if high > 2147483647:
+        raise ValueError("BigTIFF field exceeds the native offset range")
+    return (high << 32) | low
+
+
+def _offset(data: list[int], at: int, little: bool, big: bool) -> int:
+    return _u64(data, at, little) if big else _u32(data, at, little)
+
+
+def _width(type_id: int) -> int:
+    if type_id == 1:
+        return 1
+    if type_id == 3:
+        return 2
+    if type_id == 4:
+        return 4
+    if type_id == 16:
+        return 8
+    raise ValueError("unsupported TIFF integer field type")
+
+
+class _Field:
+    count: int
+    start: int
+    size: int
+
+    def __init__(self, count: int, start: int, size: int) -> None:
+        self.count = count
+        self.start = start
+        self.size = size
+
+    def value(self, data: list[int], index: int, little: bool) -> int:
+        if index < 0 or index >= self.count:
+            raise ValueError("missing TIFF field value")
+        at: int = self.start + index * self.size
+        if self.size == 1:
+            return _byte(data, at)
+        if self.size == 2:
+            return _u16(data, at, little)
+        if self.size == 4:
+            return _u32(data, at, little)
+        return _u64(data, at, little)
+
+
+class _Directory:
+    little: bool
+    big: bool
+    start: int
+    count: int
+    step: int
+    following: int
+
+    def __init__(self, data: list[int], at: int, little: bool, big: bool) -> None:
+        self.little = little
+        self.big = big
+        if at < (16 if big else 8):
+            raise ValueError("invalid TIFF directory offset")
+        prefix: int = 8 if big else 2
+        tail: int = 8 if big else 4
+        _bounds(data, at, prefix)
+        self.count = _u64(data, at, little) if big else _u16(data, at, little)
+        self.start = at + prefix
+        self.step = 20 if big else 12
+        remaining: int = len(data) - self.start - tail
+        if self.count < 1 or remaining < 0 or self.count > remaining // self.step:
+            raise ValueError("invalid TIFF directory length")
+        self.following = _offset(data, self.start + self.count * self.step, little, big)
+
+    def field(self, data: list[int], tag: int) -> _Field:
+        found: int = -1
+        for i in range(self.count):
+            at: int = self.start + i * self.step
+            if _u16(data, at, self.little) == tag:
+                if found >= 0:
+                    raise ValueError("duplicate TIFF field")
+                found = at
+        if found < 0:
+            return _Field(0, 0, 0)
+        type_id: int = _u16(data, found + 2, self.little)
+        if type_id == 16 and not self.big:
+            raise ValueError("BigTIFF field type in a classic TIFF")
+        size: int = _width(type_id)
+        count: int = _offset(data, found + 4, self.little, self.big)
+        if count < 1 or count > len(data) // size:
+            raise ValueError("invalid TIFF field count")
+        total: int = count * size
+        inline: int = 8 if self.big else 4
+        location: int = found + 4 + inline
+        if total > inline:
+            location = _offset(data, location, self.little, self.big)
+        _bounds(data, location, total)
+        return _Field(count, location, size)
+
+    def single(self, data: list[int], tag: int, fallback: int) -> int:
+        field: _Field = self.field(data, tag)
+        if field.count == 0:
+            return fallback
+        if field.count != 1:
+            raise ValueError("TIFF scalar field has multiple values")
+        return field.value(data, 0, self.little)
+
+    def uniform(self, data: list[int], tag: int, fallback: int, channels: int) -> int:
+        field: _Field = self.field(data, tag)
+        if field.count == 0:
+            return fallback
+        if field.count != 1 and field.count != channels:
+            raise ValueError("invalid TIFF per-channel field count")
+        first: int = field.value(data, 0, self.little)
+        for i in range(1, field.count):
+            if field.value(data, i, self.little) != first:
+                raise ValueError("mixed TIFF sample formats or depths")
+        return first
+
+
+def _next_directory(data: list[int], at: int, little: bool, big: bool) -> int:
+    directory: _Directory = _Directory(data, at, little, big)
+    return directory.following
+
+
+def _select_directory(data: list[int], index: int) -> _Directory:
+    if index < 0 or len(data) < 8:
+        raise ValueError("invalid TIFF header or page index")
+    little: bool = data[0] == 73 and data[1] == 73
+    if not little and (data[0] != 77 or data[1] != 77):
+        raise ValueError("invalid TIFF byte order")
+    marker: int = _u16(data, 2, little)
+    big: bool = marker == 43
+    if not big and marker != 42:
+        raise ValueError("invalid TIFF version")
+    if big:
+        if len(data) < 16 or _u16(data, 4, little) != 8 or _u16(data, 6, little) != 0:
+            raise ValueError("invalid BigTIFF header")
+    at: int = _offset(data, 8 if big else 4, little, big)
+    visited: dict[int, int] = {}
+    for page in range(index):
+        if at == 0:
+            raise ValueError("TIFF page index is outside the file")
+        if at in visited:
+            raise ValueError("cyclic TIFF directory chain")
+        visited[at] = 1
+        at = _next_directory(data, at, little, big)
+    if at == 0:
+        raise ValueError("TIFF page index is outside the file")
+    if at in visited:
+        raise ValueError("cyclic TIFF directory chain")
+    return _Directory(data, at, little, big)

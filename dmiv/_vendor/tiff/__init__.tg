@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._ifd import _Directory, _select_directory
+from ._raster import TiffImage, TiffInfo, _decode_page
+
+
+def probe_tiff(data: list[int], page_index: int = 0) -> TiffInfo:
+    """Read one classic TIFF or BigTIFF page header without decoding raster data."""
+    directory: _Directory = _select_directory(data, page_index)
+    return TiffInfo(data, directory)
+
+
+def decode_tiff(data: list[int], page_index: int = 0, max_pixels: int = 16777216) -> TiffImage:
+    """Decode one stored-order TIFF page with straight alpha.
+
+    Decode strips or tiles within both a page-pixel and a segment-pixel
+    budget. Sixteen-bit output is big-endian. Page indices start at zero.
+    """
+    directory: _Directory = _select_directory(data, page_index)
+    return _decode_page(data, directory, max_pixels)

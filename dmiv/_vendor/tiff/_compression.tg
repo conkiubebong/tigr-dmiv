@@ -1,0 +1,154 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from dmiv._vendor.png._adler32 import adler32
+from dmiv._vendor.png._deflate import State, inflate_at_window
+from ._ifd import _byte, _u32
+
+
+def _raw(data: list[int], start: int, size: int, expected: int) -> bytearray:
+    if size != expected:
+        raise ValueError("uncompressed TIFF segment has the wrong size")
+    out: bytearray = bytearray(expected)
+    for i in range(expected):
+        out[i] = u8(_byte(data, start + i))
+    return out
+
+
+def _packbits(data: list[int], start: int, size: int, expected: int) -> bytearray:
+    out: bytearray = bytearray(expected)
+    at: int = start
+    end: int = start + size
+    written: int = 0
+    while at < end:
+        marker: int = _byte(data, at)
+        at += 1
+        if marker == 128:
+            continue
+        if marker < 128:
+            count: int = marker + 1
+            if count > end - at or count > expected - written:
+                raise ValueError("TIFF PackBits literal exceeds the segment")
+            for i in range(count):
+                out[written + i] = u8(_byte(data, at + i))
+            written += count
+            at += count
+        else:
+            repeated: int = 257 - marker
+            if at == end or repeated > expected - written:
+                raise ValueError("TIFF PackBits repeat exceeds the segment")
+            value: u8 = u8(_byte(data, at))
+            for i2 in range(repeated):
+                out[written + i2] = value
+            written += repeated
+            at += 1
+    if written != expected:
+        raise ValueError("TIFF PackBits output is shorter than the segment")
+    return out
+
+
+def _zlib(data: list[int], start: int, size: int, expected: int) -> bytearray:
+    if size < 8:
+        raise ValueError("truncated TIFF Deflate segment")
+    cmf: int = _byte(data, start)
+    flags: int = _byte(data, start + 1)
+    window: int = cmf >> 4
+    if (cmf & 15) != 8 or window > 7 or (flags & 32) != 0 or (cmf * 256 + flags) % 31 != 0:
+        raise ValueError("invalid TIFF zlib wrapper")
+    # Limit the inflater to this segment. A corrupt segment cannot borrow
+    # the following strip, tile or directory as compressed input.
+    packed: list[int] = data[start:start + size]
+    state: State = State()
+    state.data = packed
+    inflate_at_window(state, 2, expected, 1 << (window + 8))
+    if len(state.out) != expected or state.pos != size - 4:
+        raise ValueError("TIFF Deflate produced the wrong segment size")
+    if adler32(state.out) != _u32(data, start + size - 4, False):
+        raise ValueError("TIFF Deflate segment checksum mismatch")
+    out: bytearray = bytearray(expected)
+    for i in range(expected):
+        out[i] = u8(state.out[i])
+    return out
+
+
+class _TiffLzw:
+    codes: list[int]
+    stack: bytearray
+
+    def __init__(self) -> None:
+        self.codes = []
+        self.codes.resize(4096)
+        self.stack = bytearray(4096)
+
+    def decode(self, data: list[int], start: int, size: int, expected: int) -> bytearray:
+        cursor: int = start
+        end: int = start + size
+        pending: int = 0
+        available: int = 0
+        width: int = 9
+        switch_at: int = 511
+        next_code: int = 258
+        previous: int = -1
+        previous_head: int = 0
+        written: int = 0
+        out: bytearray = bytearray(expected)
+        while True:
+            while available < width:
+                if cursor >= end:
+                    raise ValueError("missing TIFF LZW end code")
+                pending = (pending << 8) | _byte(data, cursor)
+                cursor += 1
+                available += 8
+            available -= width
+            code: int = pending >> available
+            pending &= (1 << available) - 1
+            if code == 256:
+                next_code = 258
+                width = 9
+                switch_at = 511
+                previous = -1
+                continue
+            if code == 257:
+                if written != expected:
+                    raise ValueError("TIFF LZW output is shorter than the segment")
+                return out
+            if code > next_code or (code == next_code and previous < 0):
+                raise ValueError("invalid TIFF LZW dictionary reference")
+            head: int = code
+            count: int = 0
+            if code == next_code:
+                self.stack[0] = u8(previous_head)
+                count = 1
+                head = previous
+            while head >= 258:
+                entry: int = self.codes[head]
+                self.stack[count] = u8(entry & 255)
+                count += 1
+                head = entry >> 8
+            if count >= expected - written:
+                raise ValueError("TIFF LZW output exceeds the segment")
+            out[written] = u8(head)
+            written += 1
+            while count > 0:
+                count -= 1
+                out[written] = self.stack[count]
+                written += 1
+            if previous >= 0 and next_code < 4096:
+                self.codes[next_code] = (previous << 8) | head
+                next_code += 1
+                # TIFF increases the code width one entry before ordinary
+                # LZW streams such as GIF.
+                if width < 12 and next_code == switch_at:
+                    width += 1
+                    switch_at = (1 << width) - 1
+            previous = code
+            previous_head = head
+
+
+def _segment(data: list[int], start: int, size: int, expected: int,
+             compression: int, lzw: _TiffLzw) -> bytearray:
+    if compression == 1:
+        return _raw(data, start, size, expected)
+    if compression == 32773:
+        return _packbits(data, start, size, expected)
+    if compression == 5:
+        return lzw.decode(data, start, size, expected)
+    return _zlib(data, start, size, expected)
