@@ -343,6 +343,69 @@ def verify_av1(dmiv, ffmpeg, ffprobe):
             print(f"{source.name}: {count} AV1/AAC packet hashes and clocks, {frames} exact {pixel} frames")
 
 
+def opus_fixtures(ffmpeg, root):
+    source = [ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i", "sine=1100:sample_rate=48000"]
+    codec = ["-t", "0.707", "-c:a", "libopus", "-threads", "1"]
+    cases = [
+        ("opus-edited", [], 1, 20, 312),
+        ("opus-noedit", ["-use_editlist", "0"], 1, 20, 0),
+        ("opus-delayed", ["-movflags", "+delay_moov+default_base_moof+frag_keyframe"], 1, 20, 312),
+        ("opus-early", ["-movflags", "+empty_moov+default_base_moof+frag_every_frame"], 1, 20, 0),
+        ("opus-surround", ["-ac", "6", "-mapping_family", "1"], 6, 10, 312),
+    ]
+    for label, flags, channels, frame_ms, skip in cases:
+        path = root / f"{label}.mp4"
+        execute(*source, *codec, "-frame_duration", str(frame_ms), *flags, path)
+        yield path, channels, frame_ms * 48, skip
+
+
+def audio_pcm32(ffmpeg, path):
+    return execute(ffmpeg, "-v", "error", "-nostdin", "-i", path, "-map", "0:a:0",
+                   "-threads", "1", "-c:a", "pcm_s32le", "-f", "s32le", "-")
+
+
+def verify_audio_mappings(dmiv, ffmpeg, ffprobe):
+    with TemporaryDirectory(prefix="mkv-audio-") as directory:
+        root = Path(directory)
+        pcm_samples = 33936  # 707 ms of source audio at the Opus decoder clock
+        for source, channels, frame, skip in opus_fixtures(ffmpeg, root):
+            src = observe(ffprobe, source, media_clock=True)
+            payloads = [p["data_hash"] for p in src["packets"]]
+            width = channels * 4
+            for raw in (False, True):
+                output = source.with_suffix(".raw.mkv" if raw else ".mkv")
+                execute(dmiv, "remux-mkv", source, output, *(("--media-clock",) if raw else ()))
+                observed = observe(ffprobe, output)
+                assert [p["data_hash"] for p in observed["packets"]] == payloads
+                stream = observed["streams"][0]
+                assert (stream["codec_name"], stream["sample_rate"], stream["channels"]) == ("opus", "48000", channels)
+                clock = Fraction(stream["time_base"])
+                delay = 0 if raw else skip
+                for i, packet in enumerate(observed["packets"]):
+                    assert abs(packet["pts"] * clock - Fraction(i * frame - delay, 48000)) <= clock / 2
+            coded = audio_pcm32(ffmpeg, source.with_suffix(".raw.mkv"))
+            playable = audio_pcm32(ffmpeg, source.with_suffix(".mkv"))
+            assert len(coded) == len(payloads) * frame * width
+            assert playable == coded[skip * width:(pcm_samples + 312) * width]
+            print(f"{source.name}: {len(payloads)} Opus packet hashes, {len(playable) // width} exact PCM frames")
+
+        for rate, depth in ((44100, 16), (96000, 24)):
+            source = root / f"flac-{rate}-{depth}.mp4"
+            output = source.with_suffix(".mkv")
+            execute(ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i",
+                    f"aevalsrc=0.5*sin(2*PI*617*t)|0.25*sin(2*PI*1231*t):s={rate}:d=0.707",
+                    "-c:a", "flac", "-sample_fmt", "s16" if depth == 16 else "s32",
+                    "-bits_per_raw_sample", str(depth), "-strict", "experimental", "-threads", "1", source)
+            execute(dmiv, "remux-mkv", source, output)
+            original, copied = (observe(ffprobe, path) for path in (source, output))
+            count, _ = check_packets(original, copied)
+            assert copied["streams"][0]["codec_name"] == "flac"
+            assert int(copied["streams"][0]["bits_per_raw_sample"]) == depth
+            reference, playback = (audio_pcm32(ffmpeg, path) for path in (source, output))
+            assert playback == reference and len(playback) == (rate * 707 + 999) // 1000 * 8
+            print(f"{source.name}: {count} FLAC packet hashes, {len(playback) // 8} exact stereo PCM frames")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("dmiv", "ffmpeg", "ffprobe"):
@@ -353,3 +416,4 @@ if __name__ == "__main__":
     verify_fragments(*tools)
     verify_video_mappings(*tools)
     verify_av1(*tools)
+    verify_audio_mappings(*tools)

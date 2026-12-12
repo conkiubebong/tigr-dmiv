@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-from ._bmff import _Box, _box, _find_child, _required_child, _u32
+from ._bmff import _Box, _find_child, _required_child, _u32
+from ._mp4_audio import _audio_sample_children
 from ._mp4_packets import Mp4SampleDescription
 
 
@@ -79,25 +80,12 @@ def _config_descriptor(data: list[int], esds: _Box, result: _MpegDescriptor) -> 
 def _read_aac_description(data: list[int], desc: Mp4SampleDescription, origin: int) -> _AacDescription:
     if desc.format != 0x6d703461:
         raise ValueError("Matroska remux requires mp4a for AAC")
-    at: int = desc.offset - origin
-    sample: _Box = _box(data, at, at + desc.size)
-    if sample.end - sample.body < 28:
-        raise ValueError("truncated MP4 audio sample entry")
-    version: int = (data[sample.body + 8] << 8) | data[sample.body + 9]
-    prefix: int = 28
-    if version == 1:
-        prefix = 44
-    elif version == 2:
-        prefix = 64
-    elif version != 0:
-        raise ValueError("unsupported MP4 audio sample entry version")
-    if prefix > sample.end - sample.body:
-        raise ValueError("truncated QuickTime audio sample entry")
-    children: _Box = _Box(sample.kind, sample.start, sample.body + prefix, sample.end)
+    children: _Box = _audio_sample_children(data, desc, origin)
     esds: _Box = _find_child(data, children, 0x65736473)
     if esds.kind == 0:
         wave: _Box = _required_child(data, children, 0x77617665)
-        esds.set_from(_required_child(data, wave, 0x65736473))
+        descriptor: _Box = _required_child(data, wave, 0x65736473)
+        esds.set_from(descriptor)
     config: _MpegDescriptor = _MpegDescriptor()
     _config_descriptor(data, esds, config)
     return _aac_specific_config(data, config)

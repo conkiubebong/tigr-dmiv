@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._ebml import _MAX_INT
+from ._media_input import _MediaInput
+from ._mkv_timeline import _TrackEdit, _clock_sum, _media_ns
+from ._mp4_packets import Mp4Packet, Mp4PacketIndex
+
+
+_OPUS_CLOCK: int = 48000
+_OPUS_PREROLL: int = 3840
+
+
+def _opus_samples(ns: int) -> int:
+    if ns < 0:
+        return -_opus_samples(-ns)
+    seconds: int = ns // 1000000000
+    remainder: int = ns % 1000000000
+    return seconds * _OPUS_CLOCK + (remainder * _OPUS_CLOCK + 500000000) // 1000000000
+
+
+def _opus_packet_samples(source: _MediaInput, data: list[int], packet: Mp4Packet) -> int:
+    """Read only the TOC and, for code 3, its frame-count byte."""
+    if packet.size == 0:
+        raise ValueError("empty MP4 Opus packet")
+    toc: int = source.octet(data, packet.offset)
+    config: int = toc >> 3
+    samples: int = 0
+    if config >= 16:
+        samples = 120 << (config & 3)
+    elif config >= 12:
+        samples = 480 << (config & 1)
+    elif config & 3 == 3:
+        samples = 2880
+    else:
+        samples = 480 << (config & 3)
+    code: int = toc & 3
+    count: int = 1 if code == 0 else 2
+    if code == 3:
+        if packet.size < 2:
+            raise ValueError("truncated Opus frame count")
+        count = source.octet(data, packet.offset + 1) & 63
+    if count == 0 or count * samples > 5760:
+        raise ValueError("invalid Opus packet duration")
+    return count * samples
+
+
+class _OpusWindow:
+    first: int
+    limit: int
+    preskip: int
+    tail_ns: int
+
+    def __init__(self, count: int) -> None:
+        self.first = 0
+        self.limit = count
+        self.preskip = 0
+        self.tail_ns = 0
+
+
+def _opus_coded_clock(index: Mp4PacketIndex, edit: _TrackEdit, source: _MediaInput, data: list[int]) -> int:
+    """Normalize only the remuxer's private packet index to the decoded 48 kHz clock."""
+    last: int = len(index.packets) - 1
+    if last < 0:
+        raise ValueError("Matroska remux requires nonempty Opus tracks")
+    valid_end: int = 0
+    previous: int = -_MAX_INT
+    for i in range(len(index.packets)):
+        packet: Mp4Packet = index.packets[i]
+        coded: int = _opus_packet_samples(source, data, packet)
+        original: int = _opus_samples(_media_ns(packet.duration, index.timescale))
+        pts: int = _opus_samples(_media_ns(packet.pts, index.timescale))
+        if pts < previous:
+            raise ValueError("MP4 Opus presentation clocks go backwards")
+        previous = pts
+        packet.pts = pts
+        packet.dts = _opus_samples(_media_ns(packet.dts, index.timescale))
+        packet.duration = coded
+        packet.sync = True
+        if i == last:
+            # Some MOV demuxers discard this duration; the coded TOC gives the
+            # number of samples to subtract when translating it to DiscardPadding.
+            valid: int = min(coded, original) if original > 0 and not edit.media_clock else coded
+            valid_end = _clock_sum(pts, valid)
+    index.timescale = _OPUS_CLOCK
+    return valid_end
+
+
+def _choose_opus_preroll(index: Mp4PacketIndex, window: _OpusWindow, cut: int) -> None:
+    # Keep the decoder warm-up, omitting earlier packets from a long media edit.
+    # A timestamp discontinuity starts a new sequence of warm-up packets.
+    anchor: int = cut - _OPUS_PREROLL
+    previous_end: int = index.packets[0].pts
+    for i in range(window.limit):
+        packet: Mp4Packet = index.packets[i]
+        if packet.pts >= cut:
+            # The edit may begin inside a gap. No coded samples fill the
+            # gap, so start the next sequence without a decoder trim.
+            if previous_end < cut and packet.pts != previous_end:
+                window.first = i
+            break
+        if packet.pts != previous_end:
+            window.first = i
+        previous_end = _clock_sum(packet.pts, packet.duration)
+        if previous_end <= anchor:
+            window.first = i + 1
+    window.preskip = max(0, cut - index.packets[window.first].pts)
+
+
+def _opus_window(index: Mp4PacketIndex, edit: _TrackEdit, source: _MediaInput, data: list[int]) -> _OpusWindow:
+    valid_end: int = _opus_coded_clock(index, edit, source, data)
+    window: _OpusWindow = _OpusWindow(len(index.packets))
+    cut: int = _opus_samples(edit.start_ns)
+    edit.start_ns = _media_ns(cut, _OPUS_CLOCK)
+    if edit.length_ns >= 0:
+        if edit.length_ns != _MAX_INT:
+            valid_end = min(valid_end, _clock_sum(cut, _opus_samples(edit.length_ns)))
+        if valid_end <= cut:
+            raise ValueError("MP4 Opus edit contains no audible samples")
+        while window.limit > 0 and index.packets[window.limit - 1].pts >= valid_end:
+            window.limit -= 1
+        if window.limit == 0:
+            raise ValueError("MP4 Opus edit contains no packets")
+        _choose_opus_preroll(index, window, cut)
+    packet: Mp4Packet = index.packets[window.limit - 1]
+    tail: int = max(0, _clock_sum(packet.pts, packet.duration) - valid_end)
+    window.tail_ns = _media_ns(tail, _OPUS_CLOCK)
+    return window

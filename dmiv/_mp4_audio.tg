@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._bmff import _Box, _box
+from ._mp4_packets import Mp4SampleDescription
+
+
+def _audio_sample_children(data: list[int], desc: Mp4SampleDescription, origin: int) -> _Box:
+    """Bound the boxes after the MP4 or QuickTime audio sample entry header."""
+    at: int = desc.offset - origin
+    sample: _Box = _box(data, at, at + desc.size)
+    if sample.end - sample.body < 28:
+        raise ValueError("truncated MP4 audio sample entry")
+    version: int = (data[sample.body + 8] << 8) | data[sample.body + 9]
+    prefix: int = 28
+    if version == 1:
+        prefix = 44
+    elif version == 2:
+        prefix = 64
+    elif version != 0:
+        raise ValueError("unsupported MP4 audio sample entry version")
+    if prefix > sample.end - sample.body:
+        raise ValueError("truncated QuickTime audio sample entry")
+    return _Box(sample.kind, sample.start, sample.body + prefix, sample.end)

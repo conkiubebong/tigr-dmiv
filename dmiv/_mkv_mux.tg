@@ -3,13 +3,14 @@ from ._bmff import _Box, _Layout, _box, _read_box, _u32
 from ._ebml import _SEGMENT, _CLUSTER
 from ._ebml_write import _append_be, _append_bytes, _patch_element_size, _write_element, _write_uint
 from ._matroska_write import _MuxFormat, _mkv_cue, _mkv_document_header, _mkv_frame_header, _mkv_seek_head, _mkv_segment_info, _mkv_track_entry
+from ._mkv_audio import _read_mux_audio
 from ._media_input import _MediaInput
 from ._mkv_video import _PRORES_PREFIX, _check_prores_prefix, _prepare_av1_track, _read_mux_video
 from ._mkv_timeline import _FrameTime, _TrackEdit, _clock_sum, _map_frame_time, _media_ns, _mkv_ticks, _track_edit
 from ._mp4 import _MAX_MP4_PACKETS, _collect_track_index, _memory_demux_layout
 from ._mp4_packets import Mp4Packet, Mp4PacketIndex, Mp4SampleDescription
 from ._mp4_fragments import _FragmentState, _index_fragment, _read_fragment_defaults
-from ._mp4_aac import _AacDescription, _read_aac_description
+from ._mp4_opus import _OPUS_CLOCK, _OpusWindow, _opus_window
 
 _CLUSTER_SPAN: int = 10000 # one second at the chosen segment tick
 _MAX_MUX_TRACKS: int = 32
@@ -23,16 +24,9 @@ def _read_mux_format(data: list[int], index: Mp4PacketIndex, origin: int) -> _Mu
     if index.kind == "video":
         _read_mux_video(data, desc, origin, format)
     elif index.kind == "audio":
-        aac: _AacDescription = _read_aac_description(data, desc, origin)
-        if aac.end - aac.start > 1024:
-            raise ValueError("Matroska AAC configuration exceeds its budget")
-        format.sample_rate = aac.sample_rate
-        format.channels = aac.channels
-        format.frame_samples = aac.frame_samples
-        format.codec = "A_AAC"
-        _append_bytes(format.config, data, aac.start, aac.end - aac.start)
+        _read_mux_audio(data, desc, origin, format)
     else:
-        raise ValueError("Matroska remux requires a supported video or AAC audio track")
+        raise ValueError("Matroska remux requires a supported video or audio track")
     return format
 
 
@@ -42,17 +36,17 @@ class _MuxTrack:
     default_ns: int
     cursor: int
     next_dts: int
-    trim_aac_tail: bool
+    limit: int
     tail_padding_ns: int
     block_groups: list[int]
 
-    def __init__(self, format: _MuxFormat, edit: _TrackEdit, trim_aac_tail: bool) -> None:
+    def __init__(self, format: _MuxFormat, edit: _TrackEdit) -> None:
         self.format = format
         self.edit = edit
         self.default_ns = 0
         self.cursor = 0
         self.next_dts = 0
-        self.trim_aac_tail = trim_aac_tail
+        self.limit = -1
         self.tail_padding_ns = 0
         self.block_groups = []
 
@@ -61,8 +55,7 @@ def _mux_track(data: list[int], movie: _Box, child: _Box, index: Mp4PacketIndex,
                media_clock: bool, fragmented: bool) -> _MuxTrack:
     format: _MuxFormat = _read_mux_format(data, index, origin)
     edit: _TrackEdit = _track_edit(data, movie, child, index.timescale, media_clock, fragmented)
-    trim_aac_tail: bool = not media_clock and format.frame_samples > 0
-    return _MuxTrack(format, edit, trim_aac_tail)
+    return _MuxTrack(format, edit)
 
 
 def _read_mux_tracks(data: list[int], movie_at: int, movie_end: int, layout: _Layout, media_clock: bool,
@@ -104,7 +97,7 @@ class _Timeline:
 
 def _edited_dts(track: _MuxTrack, index: Mp4PacketIndex) -> int:
     dts: int = _media_ns(index.packets[track.cursor].dts, index.timescale)
-    return _clock_sum(_clock_sum(dts, -track.edit.start_ns), track.edit.lead_ns)
+    return _clock_sum(_clock_sum(dts, -track.edit.start_ns), _clock_sum(track.edit.lead_ns, track.format.audio.opus_delay_ns))
 
 
 def _packet_duration_ns(index: Mp4PacketIndex, position: int) -> int:
@@ -119,40 +112,50 @@ def _mux_frame_time(index: Mp4PacketIndex, track: _MuxTrack, position: int, time
     duration: int = _packet_duration_ns(index, position)
     if duration == 0:
         duration = track.default_ns
-    tail: int = track.tail_padding_ns if position + 1 == len(index.packets) else 0
-    _map_frame_time(index.packets[position], index.timescale, duration, track.edit, track.format.sample_rate != 0, tail, time)
+    tail: int = track.tail_padding_ns if position + 1 == track.limit else 0
+    if track.format.codec == "A_OPUS":
+        relative: int = _clock_sum(_media_ns(index.packets[position].pts, index.timescale), -track.edit.start_ns)
+        audible: int = _clock_sum(relative, track.edit.lead_ns)
+        time.pts = _clock_sum(audible, track.format.audio.opus_delay_ns)
+        time.duration = duration
+        time.padding = tail
+        time.visible_end = _clock_sum(audible, duration - tail)
+    else:
+        _map_frame_time(index.packets[position], index.timescale, duration, track.edit, track.format.audio.sample_rate != 0, tail, time)
 
 
 def _aac_tail_padding_ns(index: Mp4PacketIndex, format: _MuxFormat) -> int:
     ticks: int = index.packets[len(index.packets) - 1].duration
     if ticks == 0:
         return 0
-    difference: int = _media_ns(format.frame_samples, format.sample_rate) - _media_ns(ticks, index.timescale)
+    difference: int = _media_ns(format.audio.aac_frame_samples, format.audio.sample_rate) - _media_ns(ticks, index.timescale)
     # A short final packet declares playable media time. Ignore the difference
     # if it rounds to zero PCM samples at the stated sample rate.
-    if difference <= 0 or difference * format.sample_rate < 500000000:
+    if difference <= 0 or difference * format.audio.sample_rate < 500000000:
         return 0
     return difference
 
 
 def _inspect_mux_track(track: _MuxTrack, index: Mp4PacketIndex, position: int, time: _FrameTime, timeline: _Timeline) -> None:
-    if len(index.packets) == 0:
+    if track.limit < 0:
+        track.limit = len(index.packets)
+    if track.cursor >= track.limit:
         raise ValueError("Matroska remux requires nonempty tracks")
-    for i in range(len(index.packets)):
+    for i in range(track.cursor, track.limit):
         track.default_ns = _packet_duration_ns(index, i)
         if track.default_ns > 0:
             break
     if track.default_ns == 0:
         raise ValueError("Matroska remux cannot infer a positive packet duration")
-    if track.trim_aac_tail:
+    if track.format.audio.aac_frame_samples > 0 and not track.edit.media_clock:
         track.tail_padding_ns = _aac_tail_padding_ns(index, track.format)
     track.next_dts = _edited_dts(track, index)
-    audio: bool = track.format.sample_rate != 0
+    audio: bool = track.format.audio.sample_rate != 0
     if timeline.primary_audio and not audio:
         timeline.primary = position
         timeline.primary_audio = False
     has_sync: bool = False
-    for i in range(len(index.packets)):
+    for i in range(track.cursor, track.limit):
         packet: Mp4Packet = index.packets[i]
         if packet.size <= 0:
             raise ValueError("Matroska remux requires nonempty, timed packets")
@@ -273,16 +276,16 @@ def _mux_sample(plan: _MkvPlan, writer: _ClusterWriter, track: _MuxTrack, index:
         plan.prores_copies.append(len(plan.copies))
     plan.copies.append(_MuxCopy(len(plan.framing), packet.offset + skip, payload))
     track.cursor += 1
-    if track.cursor < len(index.packets):
+    if track.cursor < track.limit:
         track.next_dts = _edited_dts(track, index)
 
 
-def _next_mux_track(tracks: list[_MuxTrack], indexes: list[Mp4PacketIndex]) -> int:
+def _next_mux_track(tracks: list[_MuxTrack]) -> int:
     selected: int = -1
     first_dts: int = 0
     for i in range(len(tracks)):
         track: _MuxTrack = tracks[i]
-        if track.cursor < len(indexes[i].packets) and (selected < 0 or track.next_dts < first_dts):
+        if track.cursor < track.limit and (selected < 0 or track.next_dts < first_dts):
             selected = i
             first_dts = track.next_dts
     return selected
@@ -293,7 +296,7 @@ def _mkv_track_header(tracks: list[_MuxTrack], timeline: _Timeline) -> list[int]
     first_audio: bool = True
     for i in range(len(tracks)):
         track: _MuxTrack = tracks[i]
-        audio: bool = track.format.sample_rate > 0
+        audio: bool = track.format.audio.sample_rate > 0
         primary: bool = first_audio if audio else i == timeline.primary
         _mkv_track_entry(entries, i + 1, track.format, track.default_ns, primary)
         if audio:
@@ -303,11 +306,19 @@ def _mkv_track_header(tracks: list[_MuxTrack], timeline: _Timeline) -> list[int]
     return result
 
 
-def _inspect_av1_tracks(tracks: list[_MuxTrack], indexes: list[Mp4PacketIndex], source: _MediaInput, data: list[int]) -> None:
+def _inspect_payload_tracks(tracks: list[_MuxTrack], indexes: list[Mp4PacketIndex], source: _MediaInput, data: list[int]) -> None:
     for i in range(len(tracks)):
         track: _MuxTrack = tracks[i]
         if track.format.codec == "V_AV1":
             _prepare_av1_track(track.format, indexes[i].packets, track.block_groups, source, data)
+        elif track.format.codec == "A_OPUS":
+            opus: _OpusWindow = _opus_window(indexes[i], track.edit, source, data)
+            track.cursor = opus.first
+            track.limit = opus.limit
+            track.tail_padding_ns = opus.tail_ns
+            track.format.audio.opus_delay_ns = _media_ns(opus.preskip, _OPUS_CLOCK)
+            track.format.config[10] = opus.preskip & 255
+            track.format.config[11] = opus.preskip >> 8
 
 
 def _make_remux_plan(tracks: list[_MuxTrack], indexes: list[Mp4PacketIndex]) -> _MkvPlan:
@@ -319,10 +330,10 @@ def _make_remux_plan(tracks: list[_MuxTrack], indexes: list[Mp4PacketIndex]) -> 
     plan: _MkvPlan = _MkvPlan()
     writer: _ClusterWriter = _ClusterWriter(len(seek) + len(info) + len(definitions))
     time: _FrameTime = _FrameTime()
-    selected: int = _next_mux_track(tracks, indexes)
+    selected: int = _next_mux_track(tracks)
     while selected >= 0:
         _mux_sample(plan, writer, tracks[selected], indexes[selected], selected + 1, timeline, time)
-        selected = _next_mux_track(tracks, indexes)
+        selected = _next_mux_track(tracks)
     _close_cluster(plan.framing, writer)
     if timeline.has_cues:
         _write_element(plan.footer, 0x1c53bb6b, writer.cues)
@@ -349,7 +360,7 @@ def _portable_remux(data: list[int], media_clock: bool, max_output: int) -> list
         at: int = layout.fragment_starts[i]
         _index_fragment(data, at, layout.fragment_ends[i], at, layout, fragments)
     reader: _MediaInput = _MediaInput(len(data))
-    _inspect_av1_tracks(tracks, fragments.indexes, reader, data)
+    _inspect_payload_tracks(tracks, fragments.indexes, reader, data)
     plan: _MkvPlan = _make_remux_plan(tracks, fragments.indexes)
     if plan.total_size > max_output:
         return []
@@ -378,7 +389,7 @@ def _output_budget_error() -> list[int]:
 
 
 def mp4_to_matroska(data: list[int], media_clock: bool = False, max_output: int = 134217728) -> list[int]:
-    """Stream-copy supported video and AAC tracks from MP4/MOV to a new Matroska file.
+    """Stream-copy supported video and audio tracks from MP4/MOV to a new Matroska file.
 
     The input is borrowed and may contain movie fragments. Normal-rate single
     edits and leading gaps are mapped onto the segment timeline. A short

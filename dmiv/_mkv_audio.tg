@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._bmff import _Box, _required_child, _u32
+from ._ebml_write import _append_be, _append_bytes
+from ._matroska_write import _MuxFormat
+from ._mp4_aac import _AacDescription, _read_aac_description
+from ._mp4_audio import _audio_sample_children
+from ._mp4_packets import Mp4SampleDescription
+
+
+_MAX_FLAC_CONFIG: int = 1048576
+
+
+def _append_le(out: list[int], word: int, width: int) -> None:
+    for i in range(width):
+        out.append((word >> (i * 8)) & 255)
+
+
+def _read_opus(data: list[int], dops: _Box, format: _MuxFormat) -> None:
+    """Convert the big-endian dOps record to the Matroska Opus identification header."""
+    at: int = dops.body
+    size: int = dops.end - at
+    if size < 11 or data[at] != 0:
+        raise ValueError("invalid MP4 dOps configuration")
+    channels: int = data[at + 1]
+    family: int = data[at + 10]
+    if channels == 0:
+        raise ValueError("Opus requires at least one output channel")
+    if family == 0:
+        if channels > 2 or size != 11:
+            raise ValueError("invalid Opus family zero channel mapping")
+    else:
+        if size != 13 + channels or (family == 1 and channels > 8):
+            raise ValueError("invalid Opus channel mapping size")
+        streams: int = data[at + 11]
+        coupled: int = data[at + 12]
+        if streams == 0 or coupled > streams or streams + coupled > 255:
+            raise ValueError("invalid Opus stream counts")
+        for i in range(channels):
+            mapping: int = data[at + 13 + i]
+            if mapping != 255 and mapping >= streams + coupled:
+                raise ValueError("Opus output channel references a nonexistent stream")
+    rate: int = _u32(data, at + 4)
+    format.audio.sample_rate = rate if rate > 0 else 48000
+    format.audio.channels = channels
+    format.codec = "A_OPUS"
+    _append_be(format.config, 0x4f707573, 4) # Opus
+    _append_be(format.config, 0x48656164, 4) # Head
+    format.config.append(1)
+    format.config.append(channels)
+    # The MP4 edit, not the informative dOps PreSkip, determines initial trim.
+    _append_le(format.config, 0, 2)
+    _append_le(format.config, rate, 4)
+    _append_le(format.config, (data[at + 8] << 8) | data[at + 9], 2)
+    _append_bytes(format.config, data, at + 10, size - 10)
+
+
+def _read_flac(data: list[int], dfla: _Box, format: _MuxFormat) -> None:
+    """Check each native metadata block and prepend the Matroska fLaC marker."""
+    at: int = dfla.body
+    if dfla.end - at < 42 or _u32(data, at) != 0:
+        raise ValueError("invalid MP4 dfLa full-box header")
+    if dfla.end - at > _MAX_FLAC_CONFIG:
+        raise ValueError("Matroska FLAC configuration exceeds its budget")
+    start: int = at + 4
+    at = start
+    while at < dfla.end:
+        if dfla.end - at < 4:
+            raise ValueError("truncated FLAC metadata block header")
+        word: int = _u32(data, at)
+        kind: int = (word >> 24) & 127
+        size: int = word & 0xffffff
+        last: bool = word >> 31 != 0
+        first: bool = at == start
+        at += 4
+        if size > dfla.end - at or last != (at + size == dfla.end) or kind == 127:
+            raise ValueError("invalid FLAC metadata block bounds or last flag")
+        if first:
+            if kind != 0 or size != 34:
+                raise ValueError("FLAC configuration requires a 34-byte STREAMINFO block")
+            min_block: int = (data[at] << 8) | data[at + 1]
+            max_block: int = (data[at + 2] << 8) | data[at + 3]
+            packed: int = _u32(data, at + 10)
+            rate: int = packed >> 12
+            depth: int = ((packed >> 4) & 31) + 1
+            if min_block < 16 or max_block < min_block or rate == 0 or depth < 4:
+                raise ValueError("invalid FLAC STREAMINFO fields")
+            format.audio.sample_rate = rate
+            format.audio.channels = ((packed >> 9) & 7) + 1
+            format.audio.bit_depth = depth
+        elif kind == 0:
+            raise ValueError("duplicate FLAC STREAMINFO block")
+        at += size
+    format.codec = "A_FLAC"
+    _append_be(format.config, 0x664c6143, 4) # fLaC
+    _append_bytes(format.config, data, start, dfla.end - start)
+
+
+def _read_mux_audio(data: list[int], desc: Mp4SampleDescription, origin: int, format: _MuxFormat) -> None:
+    kind: int = desc.format
+    if kind == 0x6d703461: # mp4a
+        aac: _AacDescription = _read_aac_description(data, desc, origin)
+        if aac.end - aac.start > 1024:
+            raise ValueError("Matroska AAC configuration exceeds its budget")
+        format.audio.sample_rate = aac.sample_rate
+        format.audio.channels = aac.channels
+        format.audio.aac_frame_samples = aac.frame_samples
+        format.codec = "A_AAC"
+        _append_bytes(format.config, data, aac.start, aac.end - aac.start)
+    elif kind == 0x4f707573: # Opus
+        children: _Box = _audio_sample_children(data, desc, origin)
+        dops: _Box = _required_child(data, children, 0x644f7073) # dOps
+        _read_opus(data, dops, format)
+    elif kind == 0x664c6143: # fLaC
+        flac_children: _Box = _audio_sample_children(data, desc, origin)
+        dfla: _Box = _required_child(data, flac_children, 0x64664c61) # dfLa
+        _read_flac(data, dfla, format)
+    else:
+        raise ValueError("unsupported MP4 audio sample entry for Matroska remux")

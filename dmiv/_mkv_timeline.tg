@@ -36,11 +36,13 @@ class _TrackEdit:
     lead_ns: int
     start_ns: int
     length_ns: int
+    media_clock: bool
 
     def __init__(self) -> None:
         self.lead_ns = 0
         self.start_ns = 0
         self.length_ns = -1
+        self.media_clock = False
 
 
 def _edit_media_time(data: list[int], at: int, wide: bool) -> int:
@@ -57,6 +59,7 @@ def _edit_media_time(data: list[int], at: int, wide: bool) -> int:
 def _track_edit(data: list[int], movie: _Box, track: _Box, timescale: int, media_clock: bool, fragmented: bool) -> _TrackEdit:
     edit: _TrackEdit = _TrackEdit()
     if media_clock:
+        edit.media_clock = True
         return edit
     container: _Box = _find_child(data, track, 0x65647473) # edts
     if container.kind == 0:
@@ -125,7 +128,7 @@ def _map_frame_time(packet: Mp4Packet, scale: int, duration: int, edit: _TrackEd
         else:
             end_trim: int = min(duration, end - edit.length_ns) if end > edit.length_ns else 0
             if start_trim > 0 and (end_trim > 0 or tail_padding > 0):
-                raise ValueError("AAC edit trims both sides of one packet")
+                raise ValueError("audio edit trims both sides of one packet")
             time.padding = end_trim + tail_padding - start_trim
     else:
         if at < 0 or at >= edit.length_ns:

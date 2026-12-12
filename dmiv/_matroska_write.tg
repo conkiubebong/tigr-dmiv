@@ -51,22 +51,33 @@ class _MuxVideoFormat:
         self.color_range = 0
 
 
+class _MuxAudioFormat:
+    sample_rate: int
+    channels: int
+    bit_depth: int
+    aac_frame_samples: int
+    opus_delay_ns: int
+
+    def __init__(self) -> None:
+        self.sample_rate = 0
+        self.channels = 0
+        self.bit_depth = 0
+        self.aac_frame_samples = 0
+        self.opus_delay_ns = 0
+
+
 class _MuxFormat:
     codec: str
     config: list[int]
     video: _MuxVideoFormat
-    sample_rate: int
-    channels: int
-    frame_samples: int
+    audio: _MuxAudioFormat
     frame_prefix: int
 
     def __init__(self) -> None:
         self.codec = ""
         self.config = []
         self.video = _MuxVideoFormat()
-        self.sample_rate = 0
-        self.channels = 0
-        self.frame_samples = 0
+        self.audio = _MuxAudioFormat()
         self.frame_prefix = 0
 
 
@@ -74,7 +85,7 @@ def _mkv_track_entry(tracks: list[int], number: int, format: _MuxFormat, default
     body: list[int] = []
     _write_uint(body, 0xd7, number) # TrackNumber
     _write_uint(body, 0x73c5, number) # TrackUID
-    audio: bool = format.sample_rate > 0
+    audio: bool = format.audio.sample_rate > 0
     _write_uint(body, 0x83, 2 if audio else 1)
     _write_uint(body, 0x88, 1 if primary else 0) # FlagDefault
     _write_uint(body, 0x9c, 0) # FlagLacing
@@ -83,8 +94,13 @@ def _mkv_track_entry(tracks: list[int], number: int, format: _MuxFormat, default
     _write_uint(body, 0x23e383, default_ns)
     details: list[int] = []
     if audio:
-        _write_float_integer(details, 0xb5, format.sample_rate)
-        _write_uint(details, 0x9f, format.channels)
+        _write_float_integer(details, 0xb5, format.audio.sample_rate)
+        _write_uint(details, 0x9f, format.audio.channels)
+        if format.audio.bit_depth != 0:
+            _write_uint(details, 0x6264, format.audio.bit_depth)
+        if format.codec == "A_OPUS":
+            _write_uint(body, 0x56aa, format.audio.opus_delay_ns)
+            _write_uint(body, 0x56bb, 80000000)
         _write_element(body, 0xe1, details)
     else:
         video: _MuxVideoFormat = format.video

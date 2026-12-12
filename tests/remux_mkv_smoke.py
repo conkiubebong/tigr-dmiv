@@ -231,12 +231,17 @@ def aac_fixture(packets, durations, asc, timescale, edit=None):
     def descriptor(tag, body):
         return bytes([tag, len(body)]) + body
 
+    codec = descriptor(4, b"\x40\x15" + bytes(11) + descriptor(5, asc))
+    config = box(b"esds", u32s(0) + descriptor(3, b"\0\1\0" + codec))
+    return audio_fixture(b"mp4a", config, packets, durations, timescale, edit)
+
+
+def audio_fixture(kind, config, packets, durations, timescale=48000, edit=None):
     audio = bytearray(28)
     audio[7] = 1  # local data reference
-    codec = descriptor(4, b"\x40\x15" + bytes(11) + descriptor(5, asc))
-    audio.extend(box(b"esds", u32s(0) + descriptor(3, b"\0\1\0" + codec)))
+    audio.extend(config)
     offsets = [8 + sum(map(len, packets[:i])) for i in range(len(packets))]
-    entries = tables(packets, offsets, [box(b"mp4a", audio)])
+    entries = tables(packets, offsets, [box(kind, audio)])
     entries[b"stts"] = u32s(0, len(durations), *(n for length in durations for n in (1, length)))
     track = movie(entries, timescale=timescale, duration=sum(durations), handler=b"soun")[16:]
     extra = b""
@@ -292,6 +297,36 @@ def check_audio_padding(dmiv, source, destination):
     source.write_bytes(aac_fixture((packets[0],), (640,), aac32, 32000, (64, 500)))
     rejected = subprocess.run([dmiv, "remux-mkv", source, destination], capture_output=True, timeout=30)
     assert rejected.returncode == 1 and b"trims both sides" in rejected.stderr and not destination.exists(), rejected
+
+
+def check_opus_edit(dmiv, source, destination):
+    dops = box(b"dOps", bytes.fromhex("000101380000bb80000000"))
+    packets = [bytes((0xf8, i + 1)) for i in range(75)]  # 20 ms TOC
+    source.write_bytes(audio_fixture(b"Opus", dops, packets, [960] * len(packets), edit=(69480, 1000)))
+    expect_success(dmiv, source, destination)
+    data = destination.read_bytes()
+    _, config, *frames = read_json(dmiv, "packets", destination, "0")
+    header = data[config["offset"]:config["offset"] + config["size"]]
+    assert header == b"OpusHead" + bytes.fromhex("0101681080bb0000000000")
+    assert [data[f["offset"]:f["offset"] + f["size"]] for f in frames] == packets[68:74]
+    assert [f["discard_padding_ns"] for f in frames] == [0, 0, 0, 0, 0, 11_666_667]
+    probe, = read_json(dmiv, "probe", destination)
+    assert probe["duration_ns"] == 20_800_000
+    _, seg, end = field(data, 0, len(data), 0x18538067)
+    _, tracks, tracks_end = field(data, seg, end, 0x1654AE6B)
+    _, entry, entry_end = field(data, tracks, tracks_end, 0xAE)
+    assert read_uint(data, entry, entry_end, 0x56AA) == 87_500_000
+    assert read_uint(data, entry, entry_end, 0x56BB) == 80_000_000
+    destination.unlink()
+
+    return [
+        (audio_fixture(b"Opus", dops, [b"\x83"], [120]), b"truncated Opus frame count"),
+        (audio_fixture(b"Opus", dops, [b"\xfb\x07"], [120]), b"invalid Opus packet duration"),
+        (audio_fixture(b"Opus", box(b"dOps", bytes.fromhex("000301380000bb80000000")),
+                       packets[:1], [960]), b"invalid Opus family zero channel mapping"),
+        (audio_fixture(b"fLaC", box(b"dfLa", bytes.fromhex("0000000000000022") + bytes(34)),
+                       packets[:1], [960]), b"invalid FLAC metadata block bounds or last flag"),
+    ]
 
 
 def exceeds_combined_budget():
@@ -517,6 +552,7 @@ def check(dmiv, sparse, exclusive):
         check_fragmented(dmiv, source, destination)
         check_missing_durations(dmiv, source, destination)
         check_audio_padding(dmiv, source, destination)
+        audio_errors = check_opus_edit(dmiv, source, destination)
         video_errors = check_video_mappings(dmiv, source, destination, exclusive)
         av1_errors = check_av1_mapping(dmiv, source, destination)
         invalid = [
@@ -534,6 +570,7 @@ def check(dmiv, sparse, exclusive):
         invalid.extend((fixture([sample], descriptions=[entry]), diagnostic)
                        for entry, sample, diagnostic in video_errors)
         invalid.extend(av1_errors)
+        invalid.extend(audio_errors)
         for bad, expected in invalid:
             source.write_bytes(bad)
             check = subprocess.run([dmiv, "remux-mkv", source, destination], capture_output=True, timeout=30)

@@ -11,6 +11,7 @@
 | `dmiv/_matroska_blocks.tg`, `dmiv/_matroska_stream.tg` | Matroska frame spans, lacing, presentation timing and native paged input |
 | `dmiv/_ebml_write.tg`, `dmiv/_matroska_write.tg` | EBML element serialization and Matroska tracks, blocks and cues |
 | `dmiv/_mkv_mux.tg`, `dmiv/_mkv_timeline.tg`, `dmiv/_mp4_aac.tg` | MP4-to-Matroska sequencing, edit lists and AAC configuration |
+| `dmiv/_mkv_audio.tg`, `dmiv/_mp4_audio.tg`, `dmiv/_mp4_opus.tg` | Audio sample entries, FLAC metadata, and Opus packet timing and edits |
 | `dmiv/_mkv_video.tg` | AVC, HEVC, VP9, AV1 and ProRes track definitions, codec configuration and Video metadata |
 | `dmiv/_av1.tg` | AV1 OBU framing, configuration and sequence parsing, and seek-point validation |
 | `dmiv/_vendor/gif/` | Tigr Image GIF encoder, decoder, logical-screen compositing and LZW |
