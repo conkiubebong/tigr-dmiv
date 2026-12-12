@@ -1,0 +1,225 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+_MAX_INT: int = 9223372036854775807
+_EBML_HEADER: int = 0x1a45dfa3
+_SEGMENT: int = 0x18538067
+_CLUSTER: int = 0x1f43b675
+
+
+class _EbmlInput:
+    """Bounded input with an octet accessor that seekable hosts can override."""
+    size: int
+
+    def __init__(self, size: int) -> None:
+        self.size = size
+
+    def octet(self, data: list[int], at: int) -> int:
+        value: int = data[at]
+        if value < 0 or value > 255:
+            raise ValueError("EBML input contains a value outside the byte range")
+        return value
+
+
+class _Vint:
+    value: int
+    width: int
+
+    def __init__(self) -> None:
+        self.value = 0
+        self.width = 0
+
+
+class _Element:
+    kind: int
+    body: int
+    end: int
+    unknown: bool
+    raw: _Vint
+
+    def __init__(self) -> None:
+        self.kind = 0
+        self.body = 0
+        self.end = 0
+        self.unknown = False
+        self.raw = _Vint()
+
+
+def _ebml_vint(source: _EbmlInput, data: list[int], at: int, end: int, maximum: int, out: _Vint) -> None:
+    if at >= end:
+        raise ValueError("truncated EBML variable-length integer")
+    first: int = source.octet(data, at)
+    marker: int = 128
+    width: int = 1
+    while width <= maximum and first & marker == 0:
+        marker >>= 1
+        width += 1
+    if width > maximum:
+        raise ValueError("invalid EBML variable-length integer")
+    if width > end - at:
+        raise ValueError("truncated EBML variable-length integer")
+    value: int = first & (marker - 1)
+    for i in range(1, width):
+        value = (value << 8) | source.octet(data, at + i)
+    out.value = value
+    out.width = width
+
+
+def _ebml_element(source: _EbmlInput, data: list[int], at: int, limit: int, out: _Element) -> None:
+    _ebml_vint(source, data, at, limit, 4, out.raw)
+    width: int = out.raw.width
+    marker: int = 1 << (7 * width)
+    if out.raw.value == marker - 1:
+        raise ValueError("reserved EBML element identifier")
+    out.kind = marker | out.raw.value
+    _ebml_vint(source, data, at + width, limit, 8, out.raw)
+    out.body = at + width + out.raw.width
+    size: int = out.raw.value
+    out.unknown = size == (1 << (7 * out.raw.width)) - 1
+    if out.unknown:
+        if out.kind != _SEGMENT and out.kind != _CLUSTER:
+            raise ValueError("unsupported unknown-size EBML element")
+        out.end = limit
+    else:
+        if size > limit - out.body:
+            raise ValueError("EBML element exceeds its parent")
+        out.end = out.body + size
+
+
+def _ebml_child(source: _EbmlInput, data: list[int], at: int, limit: int, out: _Element) -> None:
+    _ebml_element(source, data, at, limit, out)
+    if out.unknown:
+        raise ValueError("unexpected unknown-size EBML child")
+
+
+def _ebml_uint(source: _EbmlInput, data: list[int], element: _Element) -> int:
+    count: int = element.end - element.body
+    if count > 8 or (count == 8 and source.octet(data, element.body) >= 128):
+        raise ValueError("EBML unsigned integer exceeds the signed 64-bit range")
+    result: int = 0
+    for i in range(element.body, element.end):
+        result = (result << 8) | source.octet(data, i)
+    return result
+
+
+def _ebml_int(source: _EbmlInput, data: list[int], element: _Element) -> int:
+    if element.end - element.body > 8:
+        raise ValueError("EBML signed integer exceeds eight bytes")
+    result: int = 0
+    if element.body < element.end and source.octet(data, element.body) >= 128:
+        result = -1
+    for i in range(element.body, element.end):
+        result = (result << 8) | source.octet(data, i)
+    return result
+
+
+class _EbmlFloat:
+    significand: int
+    exponent: int
+
+    def __init__(self) -> None:
+        self.significand = 0
+        self.exponent = 0
+
+
+def _ebml_positive_float(source: _EbmlInput, data: list[int], element: _Element, out: _EbmlFloat) -> None:
+    count: int = element.end - element.body
+    if count == 0:
+        out.significand = 0
+        out.exponent = 0
+        return
+    if count != 4 and count != 8:
+        raise ValueError("invalid EBML floating-point width")
+    first: int = source.octet(data, element.body)
+    second: int = source.octet(data, element.body + 1)
+    if first >= 128 or (first == 127 and ((count == 4 and second >= 128) or (count == 8 and second >= 240))):
+        raise ValueError("expected a finite nonnegative EBML float")
+    word: int = _ebml_uint(source, data, element)
+    fraction_bits: int = 23 if count == 4 else 52
+    bias: int = 127 if count == 4 else 1023
+    hidden_bit: int = 1 << fraction_bits
+    significand: int = word & (hidden_bit - 1)
+    exponent: int = word >> fraction_bits
+    if exponent == 0:
+        exponent = 1
+    else:
+        significand |= hidden_bit
+    exponent -= bias + fraction_bits
+    while significand != 0 and significand & 1 == 0:
+        significand >>= 1
+        exponent += 1
+    out.significand = significand
+    out.exponent = exponent
+
+
+_LIMB_BITS: int = 30
+_LIMB_MASK: int = (1 << _LIMB_BITS) - 1
+
+
+def _multiply_limbs(words: list[int], factor: int) -> list[int]:
+    """Multiply by a nonnegative signed 64-bit integer using 30-bit limbs."""
+    result: list[int] = []
+    result.resize(len(words) + 3)
+    for i in range(len(words)):
+        remainder: int = factor
+        carry: int = 0
+        for j in range(3):
+            digit: int = result[i + j] + words[i] * (remainder & _LIMB_MASK) + carry
+            result[i + j] = digit & _LIMB_MASK
+            carry = digit >> _LIMB_BITS
+            remainder >>= _LIMB_BITS
+        result[i + 3] = carry
+    return result
+
+
+def _round_limbs(words: list[int], exponent: int) -> int:
+    shift: int = -exponent if exponent < 0 else 0
+    lowest: int = shift // _LIMB_BITS
+    result: int = 0
+    i: int = len(words) - 1
+    while i >= lowest:
+        width: int = _LIMB_BITS if i > lowest else _LIMB_BITS - shift % _LIMB_BITS
+        digit: int = words[i] if i > lowest else words[i] >> (shift % _LIMB_BITS)
+        if result > _MAX_INT >> width:
+            raise ValueError("Matroska numeric field exceeds the signed 64-bit range")
+        result = (result << width) | digit
+        i -= 1
+    if exponent > 0 and result != 0:
+        if exponent >= 63 or result > _MAX_INT >> exponent:
+            raise ValueError("Matroska numeric field exceeds the signed 64-bit range")
+        result <<= exponent
+    if shift > 0:
+        half_bit: int = shift - 1
+        limb: int = half_bit // _LIMB_BITS
+        if limb < len(words) and (words[limb] >> (half_bit % _LIMB_BITS)) & 1 != 0:
+            if result == _MAX_INT:
+                raise ValueError("Matroska numeric field exceeds the signed 64-bit range")
+            result += 1
+    return result
+
+
+def _scale_ebml_float(significand: int, exponent: int, value: int, scale: int) -> int:
+    """Exactly round an IEEE binary rational times two nonnegative integers."""
+    words: list[int] = [significand & _LIMB_MASK, significand >> _LIMB_BITS]
+    wide: list[int] = _multiply_limbs(words, value)
+    product: list[int] = _multiply_limbs(wide, scale)
+    return _round_limbs(product, exponent)
+
+
+def _ebml_ascii(source: _EbmlInput, data: list[int], element: _Element, maximum: int) -> str:
+    if element.end - element.body > maximum:
+        raise ValueError("EBML ASCII field exceeds supported length")
+    value: str = ""
+    ended: bool = False
+    for i in range(element.body, element.end):
+        octet: int = source.octet(data, i)
+        if octet == 0:
+            ended = True
+        else:
+            if ended or octet < 32 or octet > 126:
+                raise ValueError("invalid EBML ASCII field")
+            value += chr(octet)
+    return value
+
+
+def _has_ebml_signature(data: list[int]) -> bool:
+    return len(data) >= 4 and data[0] == 26 and data[1] == 69 and data[2] == 223 and data[3] == 163

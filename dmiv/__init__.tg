@@ -2,6 +2,9 @@
 from ._probe import MediaInfo, MediaTrack, probe_bytes, probe_file
 from ._faststart import mp4_faststart
 from ._mp4 import Mp4Packet, Mp4PacketIndex, Mp4SampleDescription, mp4_track_packets
+from ._matroska import MatroskaInfo, matroska_track_packets, probe_matroska
+from ._matroska_blocks import MatroskaPacket, MatroskaPacketIndex
+from ._matroska_tracks import MatroskaTrack
 from ._avc import mp4_avc_annexb
 from ._image import JpegImage, PngImage, decode_image, decode_png_image
 from ._composite import composite_image_over

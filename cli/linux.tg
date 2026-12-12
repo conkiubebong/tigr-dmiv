@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import sys
 from _dispatch import run_cli
-from platform.linux import avc_extract_file, faststart_file, gif_encode_file, gif_frame_file, image_decode_file, image_encode_file, packets_file, png_encode_file, tiff_page_file, image_transform_file
+from platform.linux import avc_extract_file, faststart_file, gif_encode_file, gif_frame_file, image_decode_file, image_encode_file, packets_file, png_encode_file, probe_media_file, tiff_page_file, image_transform_file
 
 sys.exit(run_cli(sys.argv, faststart_file, image_decode_file, packets_file, avc_extract_file, image_encode_file,
-                 gif_frame_file, gif_encode_file, tiff_page_file, png_encode_file, image_transform_file))
+                 gif_frame_file, gif_encode_file, tiff_page_file, png_encode_file, image_transform_file, probe_media_file))

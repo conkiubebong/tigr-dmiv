@@ -4,7 +4,10 @@
 | --- | --- |
 | `dmiv/__init__.tg` | Public import `dmiv` |
 | `dmiv/_bmff.tg` | Shared ISO BMFF bounds, media spans and local sample descriptions |
-| `dmiv/_probe.tg` | JPEG, PNG, GIF, TIFF, WAVE and ISO BMFF metadata parsing |
+| `dmiv/_probe.tg` | JPEG, PNG, GIF, TIFF, WAVE, ISO BMFF and Matroska/WebM metadata dispatch |
+| `dmiv/_ebml.tg` | EBML integers, bounded element headers and exact binary clock conversion |
+| `dmiv/_matroska.tg`, `dmiv/_matroska_tracks.tg` | First Segment metadata, track entries and public container APIs |
+| `dmiv/_matroska_blocks.tg`, `dmiv/_matroska_stream.tg` | Matroska frame spans, lacing, presentation timing and native paged input |
 | `dmiv/_vendor/gif/` | Tigr Image GIF encoder, decoder, logical-screen compositing and LZW |
 | `dmiv/_vendor/png/_encoder.tg` | Tigr Image static PNG encoding with adaptive filters and Adam7 |
 | `dmiv/_composite.tg` | Mixed-layout image compositing with sample depth preservation |
@@ -40,5 +43,7 @@
 | `tests/faststart_ffmpeg.py` | External packet, time-base and timestamp comparison |
 | `tests/mp4_packets_smoke.py`, `tests/mp4_avc_smoke.py` | Packet spans, tables, AVC framing and malformed input checks |
 | `tests/mp4_packets_ffmpeg.py` | External packet clocks, payload hashes and exact decoded frames |
+| `tests/matroska_smoke.py`, `tests/matroska_ffprobe.py` | Matroska/WebM fixtures, sparse offsets and independent FFprobe comparisons |
+| `tests/matroska_api.tg` | Borrowed input, packet limits and public fields |
 
 The CLI imports the core. FFmpeg is used by a comparison test.

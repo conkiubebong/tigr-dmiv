@@ -1,0 +1,177 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Element layout and frame semantics follow RFC 8794 and RFC 9559.
+from ._ebml import _CLUSTER, _EBML_HEADER, _SEGMENT, _EbmlFloat, _EbmlInput, _Element, _ebml_ascii, _ebml_child, _ebml_element, _ebml_positive_float, _ebml_uint, _scale_ebml_float
+from ._matroska_blocks import _INFO, _MAX_PACKETS, _TRACKS, MatroskaPacketIndex, _BlockReader, _cluster_packets, _skip_unknown_cluster
+from ._matroska_tracks import MatroskaTrack, _read_tracks
+
+
+class MatroskaInfo:
+    """Metadata for the first Matroska or WebM segment and its tracks."""
+    container: str
+    size_bytes: int
+    timestamp_scale_ns: int
+    duration_ns: int
+    tracks: list[MatroskaTrack]
+
+    def __init__(self, container: str, size: int) -> None:
+        self.container = container
+        self.size_bytes = size
+        self.timestamp_scale_ns = 1000000
+        self.duration_ns = -1
+        self.tracks = []
+
+
+def _read_header(source: _EbmlInput, data: list[int], root: _Element) -> str:
+    if root.kind != _EBML_HEADER:
+        raise ValueError("missing Matroska EBML header")
+    child: _Element = _Element()
+    at: int = root.body
+    doc: str = ""
+    while at < root.end:
+        _ebml_child(source, data, at, root.end, child)
+        if child.kind == 0x4282:
+            if doc != "":
+                raise ValueError("duplicate EBML DocType")
+            doc = _ebml_ascii(source, data, child, 16)
+        elif child.kind == 0x42f7:
+            if _ebml_uint(source, data, child) != 1:
+                raise ValueError("unsupported EBML read version")
+        elif child.kind == 0x42f2:
+            if _ebml_uint(source, data, child) != 4:
+                raise ValueError("Matroska requires four-byte EBML element IDs")
+        elif child.kind == 0x42f3:
+            width: int = _ebml_uint(source, data, child)
+            if width == 0 or width > 8:
+                raise ValueError("unsupported EBML maximum size width")
+        elif child.kind == 0x4285:
+            version: int = _ebml_uint(source, data, child)
+            if version == 0 or version > 4:
+                raise ValueError("unsupported Matroska document read version")
+        at = child.end
+    if doc != "matroska" and doc != "webm":
+        raise ValueError("unsupported EBML document type")
+    return doc
+
+
+def _read_segment(source: _EbmlInput, data: list[int], root: _Element) -> str:
+    _ebml_element(source, data, 0, source.size, root)
+    doc: str = _read_header(source, data, root)
+    at: int = root.end
+    while at < source.size:
+        _ebml_element(source, data, at, source.size, root)
+        if root.kind == _SEGMENT:
+            return doc
+        # Global elements may occur between the header and document body.
+        if root.kind != 0xec and root.kind != 0xbf:
+            break
+        at = root.end
+    raise ValueError("missing Matroska Segment")
+
+
+def _read_info(source: _EbmlInput, data: list[int], root: _Element, result: MatroskaInfo) -> None:
+    child: _Element = _Element()
+    at: int = root.body
+    duration: _EbmlFloat = _EbmlFloat()
+    while at < root.end:
+        _ebml_child(source, data, at, root.end, child)
+        if child.kind == 0x2ad7b1:
+            result.timestamp_scale_ns = _ebml_uint(source, data, child)
+            if result.timestamp_scale_ns == 0:
+                raise ValueError("invalid Matroska TimestampScale")
+        elif child.kind == 0x4489:
+            _ebml_positive_float(source, data, child, duration)
+            if duration.significand == 0:
+                raise ValueError("invalid Matroska Duration")
+        at = child.end
+    if duration.significand > 0:
+        result.duration_ns = _scale_ebml_float(duration.significand, duration.exponent, 1, result.timestamp_scale_ns)
+
+
+def _read_metadata(source: _EbmlInput, data: list[int], root: _Element, doc: str) -> MatroskaInfo:
+    result: MatroskaInfo = MatroskaInfo(doc, source.size)
+    child: _Element = _Element()
+    skip: _Element = _Element()
+    at: int = root.body
+    have_info: bool = False
+    have_tracks: bool = False
+    while at < root.end:
+        _ebml_element(source, data, at, root.end, child)
+        if root.unknown and (child.kind == _EBML_HEADER or child.kind == _SEGMENT):
+            break
+        if child.kind == _INFO:
+            if have_info:
+                raise ValueError("duplicate Matroska Segment Info")
+            _read_info(source, data, child, result)
+            have_info = True
+        elif child.kind == _TRACKS:
+            if have_tracks:
+                raise ValueError("duplicate Matroska Tracks")
+            _read_tracks(source, data, child, result.tracks)
+            have_tracks = True
+        if have_info and have_tracks:
+            break
+        if child.unknown:
+            if child.kind != _CLUSTER:
+                raise ValueError("unexpected unknown-size Matroska Segment child")
+            at = _skip_unknown_cluster(source, data, child.body, child.end, skip)
+        else:
+            at = child.end
+    if not have_info or len(result.tracks) == 0:
+        raise ValueError("missing Matroska Segment Info or track entries")
+    return result
+
+
+def _matroska_probe(source: _EbmlInput, data: list[int]) -> MatroskaInfo:
+    root: _Element = _Element()
+    doc: str = _read_segment(source, data, root)
+    return _read_metadata(source, data, root, doc)
+
+
+def _matroska_packets(source: _EbmlInput, data: list[int], track_index: int, packet_limit: int) -> MatroskaPacketIndex:
+    if track_index < 0:
+        raise ValueError("Matroska track index is out of range")
+    if packet_limit < 0 or packet_limit > _MAX_PACKETS:
+        raise ValueError("invalid Matroska packet limit")
+    root: _Element = _Element()
+    doc: str = _read_segment(source, data, root)
+    info: MatroskaInfo = _read_metadata(source, data, root, doc)
+    if track_index >= len(info.tracks):
+        raise ValueError("Matroska track index is out of range")
+    track: MatroskaTrack = info.tracks[track_index]
+    if track.content_encoding:
+        raise ValueError("Matroska content compression or encryption requires decoding before packet export")
+    reader: _BlockReader = _BlockReader(track, info.timestamp_scale_ns, packet_limit)
+    index: MatroskaPacketIndex = MatroskaPacketIndex(track_index, track)
+    child: _Element = _Element()
+    at: int = root.body
+    have_info: bool = False
+    have_tracks: bool = False
+    while at < root.end:
+        _ebml_element(source, data, at, root.end, child)
+        if root.unknown and (child.kind == _EBML_HEADER or child.kind == _SEGMENT):
+            break
+        if child.kind == _CLUSTER:
+            at = _cluster_packets(source, data, child, reader, index)
+        else:
+            if child.unknown:
+                raise ValueError("unexpected unknown-size Matroska Segment child")
+            if child.kind == _INFO:
+                if have_info:
+                    raise ValueError("duplicate Matroska Segment Info")
+                have_info = True
+            elif child.kind == _TRACKS:
+                if have_tracks:
+                    raise ValueError("duplicate Matroska Tracks")
+                have_tracks = True
+            at = child.end
+    return index
+
+
+def probe_matroska(data: list[int]) -> MatroskaInfo:
+    """Read the first Matroska or WebM segment's metadata from memory."""
+    return _matroska_probe(_EbmlInput(len(data)), data)
+
+
+def matroska_track_packets(data: list[int], track_index: int, max_packets: int = _MAX_PACKETS) -> MatroskaPacketIndex:
+    """Index one zero-based track in storage order without copying frame payloads."""
+    return _matroska_packets(_EbmlInput(len(data)), data, track_index, max_packets)

@@ -1,0 +1,301 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._ebml import _CLUSTER, _EBML_HEADER, _MAX_INT, _SEGMENT, _EbmlInput, _Element, _Vint, _ebml_child, _ebml_element, _ebml_int, _ebml_uint, _ebml_vint, _scale_ebml_float
+from ._matroska_tracks import MatroskaTrack
+
+_INFO: int = 0x1549a966
+_TRACKS: int = 0x1654ae6b
+_MAX_PACKETS: int = 2000000
+
+
+class MatroskaPacket:
+    """Original byte span, presentation clock, and flags for one stored frame.
+
+    A missing presentation clock is represented by has_pts=False. A missing
+    frame duration is -1. The container does not store a general DTS.
+    """
+    offset: int
+    size: int
+    has_pts: bool
+    pts_ns: int
+    duration_ns: int
+    discard_padding_ns: int
+    sync: bool
+    invisible: bool
+    discardable: bool
+
+    def __init__(self, offset: int, size: int, flags: int, sync: bool) -> None:
+        self.offset = offset
+        self.size = size
+        self.has_pts = False
+        self.pts_ns = 0
+        self.duration_ns = -1
+        self.discard_padding_ns = 0
+        self.sync = sync
+        self.invisible = flags & 8 != 0
+        self.discardable = flags & 1 != 0
+
+
+class MatroskaPacketIndex:
+    """One track's contiguous payload spans in storage order."""
+    track_index: int
+    track_number: int
+    kind: str
+    codec: str
+    codec_private_offset: int
+    codec_private_size: int
+    packets: list[MatroskaPacket]
+
+    def __init__(self, track_index: int, track: MatroskaTrack) -> None:
+        self.track_index = track_index
+        self.track_number = track.number
+        self.kind = track.kind
+        self.codec = track.codec
+        self.codec_private_offset = track.codec_private_offset
+        self.codec_private_size = track.codec_private_size
+        self.packets = []
+
+
+class _BlockReader:
+    number: int
+    track_significand: int
+    track_exponent: int
+    default_duration: int
+    codec_delay: int
+    lacing: bool
+    scale: int
+    packet_limit: int
+    sizes: list[int]
+    raw: _Vint
+
+    def __init__(self, track: MatroskaTrack, scale: int, packet_limit: int) -> None:
+        self.number = track.number
+        self.track_significand = track.timestamp_significand
+        self.track_exponent = track.timestamp_exponent
+        self.default_duration = track.default_duration_ns
+        self.codec_delay = track.codec_delay_ns
+        self.lacing = track.lacing
+        self.scale = scale
+        self.packet_limit = packet_limit
+        self.sizes = []
+        self.raw = _Vint()
+
+
+def _segment_boundary(kind: int) -> bool:
+    if kind == _CLUSTER or kind == _INFO or kind == _TRACKS or kind == _EBML_HEADER or kind == _SEGMENT:
+        return True
+    # SeekHead, Cues, Attachments, Chapters and Tags end an unbounded Cluster.
+    return kind == 0x114d9b74 or kind == 0x1c53bb6b or kind == 0x1941a469 or kind == 0x1043a770 or kind == 0x1254c367
+
+
+def _skip_unknown_cluster(source: _EbmlInput, data: list[int], at: int, end: int, child: _Element) -> int:
+    while at < end:
+        _ebml_element(source, data, at, end, child)
+        if _segment_boundary(child.kind):
+            return at
+        if child.unknown:
+            raise ValueError("unexpected unknown-size Matroska cluster child")
+        at = child.end
+    return at
+
+
+def _clock_add(value: int, adjustment: int) -> int:
+    if (adjustment > 0 and value > _MAX_INT - adjustment) or (adjustment < 0 and value < -_MAX_INT - adjustment):
+        raise ValueError("Matroska timestamp exceeds the signed 64-bit range")
+    return value + adjustment
+
+
+def _clock_in_ns(ticks: int, scale: int) -> int:
+    limit: int = _MAX_INT // scale
+    if ticks < -limit or ticks > limit:
+        raise ValueError("Matroska timestamp exceeds the signed 64-bit range")
+    return ticks * scale
+
+
+def _track_duration(ticks: int, reader: _BlockReader) -> int:
+    if reader.track_significand == 1 and reader.track_exponent == 0:
+        return _clock_in_ns(ticks, reader.scale)
+    return _scale_ebml_float(reader.track_significand, reader.track_exponent, ticks, reader.scale)
+
+
+def _presentation_time(cluster: int, relative: int, reader: _BlockReader) -> int:
+    ticks_ns: int = 0
+    if reader.track_significand == 1 and reader.track_exponent == 0:
+        ticks_ns = _clock_in_ns(_clock_add(cluster, relative), reader.scale)
+    else:
+        # Apply the track scale only to the relative part.
+        base: int = _clock_in_ns(cluster, reader.scale)
+        offset: int = _track_duration(abs(relative), reader)
+        ticks_ns = _clock_add(base, -offset if relative < 0 else offset)
+    return _clock_add(ticks_ns, -reader.codec_delay)
+
+
+def _lace_sizes(source: _EbmlInput, data: list[int], at: int, end: int, mode: int, reader: _BlockReader) -> int:
+    reader.sizes.clear()
+    if mode == 0:
+        reader.sizes.append(end - at)
+        return at
+    if not reader.lacing or at >= end:
+        raise ValueError("invalid Matroska lacing header")
+    count: int = source.octet(data, at) + 1
+    at += 1
+    if count < 2:
+        raise ValueError("Matroska lacing requires at least two frames")
+    if mode == 4:
+        if (end - at) % count != 0:
+            raise ValueError("Matroska fixed lace has unequal frame lengths")
+        size: int = (end - at) // count
+        for i in range(count):
+            reader.sizes.append(size)
+        return at
+
+    recorded: int = 0
+    previous: int = 0
+    for frame in range(count - 1):
+        remaining: int = end - at - recorded
+        size2: int = 0
+        if mode == 2:
+            while True:
+                if at >= end - recorded:
+                    raise ValueError("truncated Matroska Xiph lace")
+                value: int = source.octet(data, at)
+                at += 1
+                if value > end - at - recorded - size2:
+                    raise ValueError("Matroska Xiph lace size exceeds its block")
+                size2 += value
+                if value != 255:
+                    break
+        else:
+            _ebml_vint(source, data, at, end - recorded, 8, reader.raw)
+            at += reader.raw.width
+            if frame == 0:
+                size2 = reader.raw.value
+            else:
+                delta: int = reader.raw.value - ((1 << (7 * reader.raw.width - 1)) - 1)
+                if delta > remaining - previous:
+                    raise ValueError("Matroska EBML lace delta exceeds its block")
+                size2 = previous + delta
+        if size2 < 0 or size2 > end - at - recorded:
+            raise ValueError("Matroska lace size exceeds its block")
+        recorded += size2
+        previous = size2
+        reader.sizes.append(size2)
+    reader.sizes.append(end - at - recorded)
+    return at
+
+
+def _require_packet_room(count: int, reader: _BlockReader, index: MatroskaPacketIndex) -> None:
+    if count > reader.packet_limit - len(index.packets):
+        raise ValueError("Matroska packet limit exceeded")
+
+
+def _read_block_number(source: _EbmlInput, data: list[int], at: int, end: int, out: _Vint) -> int:
+    _ebml_vint(source, data, at, end, 8, out)
+    at += out.width
+    if out.value == 0 or end - at < 3:
+        raise ValueError("invalid Matroska block header")
+    return at
+
+
+def _append_block(source: _EbmlInput, data: list[int], at: int, end: int, cluster_time: int, simple: bool,
+                  sync: bool, block_duration: int, padding: int,
+                  reader: _BlockReader, index: MatroskaPacketIndex) -> None:
+    at = _read_block_number(source, data, at, end, reader.raw)
+    if reader.raw.value != reader.number:
+        return
+    relative: int = (source.octet(data, at) << 8) | source.octet(data, at + 1)
+    if relative >= 32768:
+        relative -= 65536
+    flags: int = source.octet(data, at + 2)
+    if simple:
+        sync = flags & 128 != 0
+    else:
+        flags &= 254
+    at = _lace_sizes(source, data, at + 3, end, flags & 6, reader)
+    count: int = len(reader.sizes)
+    _require_packet_room(count, reader, index)
+    pts: int = _presentation_time(cluster_time, relative, reader)
+    duration: int = -1
+    if count == 1 and block_duration >= 0:
+        duration = _track_duration(block_duration, reader)
+    elif reader.default_duration > 0:
+        duration = reader.default_duration
+    for i in range(count):
+        size: int = reader.sizes[i]
+        packet: MatroskaPacket = MatroskaPacket(at, size, flags, sync)
+        if i == 0 or duration >= 0:
+            packet.has_pts = True
+            packet.pts_ns = pts
+        packet.duration_ns = duration
+        if (i == 0 and padding < 0) or (i == count - 1 and padding > 0):
+            packet.discard_padding_ns = padding
+        index.packets.append(packet)
+        at += size
+        if duration >= 0 and i + 1 < count:
+            pts = _clock_add(pts, duration)
+
+
+def _append_block_group(source: _EbmlInput, data: list[int], group: _Element, cluster: int, reader: _BlockReader, index: MatroskaPacketIndex) -> None:
+    child: _Element = _Element()
+    at: int = group.body
+    start: int = -1
+    end: int = 0
+    duration: int = -1
+    padding: int = 0
+    sync: bool = True
+    while at < group.end:
+        _ebml_child(source, data, at, group.end, child)
+        if child.kind == 0xa1:
+            if start >= 0:
+                raise ValueError("duplicate Matroska Block in group")
+            start = child.body
+            end = child.end
+        elif child.kind == 0x9b:
+            duration = _ebml_uint(source, data, child)
+        elif child.kind == 0xfb:
+            sync = False
+        elif child.kind == 0x75a2:
+            padding = _ebml_int(source, data, child)
+        at = child.end
+    if start < 0:
+        raise ValueError("missing Matroska Block in group")
+    _append_block(source, data, start, end, cluster, False, sync, duration, padding, reader, index)
+
+
+def _cluster_packets(source: _EbmlInput, data: list[int], cluster: _Element, reader: _BlockReader, index: MatroskaPacketIndex) -> int:
+    child: _Element = _Element()
+    at: int = cluster.body
+    timestamp: int = -1
+    first_block: int = -1
+    timestamp_at: int = -1
+    while at < cluster.end:
+        _ebml_element(source, data, at, cluster.end, child)
+        if cluster.unknown and _segment_boundary(child.kind):
+            break
+        if child.kind == 0xe7:
+            timestamp = _ebml_uint(source, data, child)
+            timestamp_at = at
+            break
+        if first_block < 0 and (child.kind == 0xa3 or child.kind == 0xa0):
+            first_block = at
+        if child.unknown:
+            raise ValueError("unexpected unknown-size Matroska cluster child")
+        at = child.end
+    if timestamp_at < 0:
+        raise ValueError("missing Matroska Cluster Timestamp")
+    at = child.end
+    if first_block >= 0:
+        at = first_block
+    while at < cluster.end:
+        _ebml_element(source, data, at, cluster.end, child)
+        if cluster.unknown and _segment_boundary(child.kind):
+            break
+        if child.unknown:
+            raise ValueError("unexpected unknown-size Matroska cluster child")
+        if child.kind == 0xa3:
+            _append_block(source, data, child.body, child.end, timestamp, True, False, -1, 0, reader, index)
+        elif child.kind == 0xa0:
+            _append_block_group(source, data, child, timestamp, reader, index)
+        elif child.kind == 0xe7 and at != timestamp_at:
+            raise ValueError("duplicate Matroska Cluster Timestamp")
+        at = child.end
+    return at

@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from dmiv import MatroskaInfo, MatroskaPacketIndex, matroska_track_packets, probe_matroska
+
+
+def rejects_packet_limit(data: list[int]) -> bool:
+    try:
+        index: MatroskaPacketIndex = matroska_track_packets(data, 0, 1)
+        return len(index.packets) == 0
+    except ValueError:
+        return True
+
+
+def check_api() -> None:
+    # WebM with one video track and two stored payloads, "abc" and "def".
+    data: list[int] = [
+        26, 69, 223, 163, 135, 66, 130, 132, 119, 101, 98, 109, 24, 83, 128, 103,
+        212, 21, 73, 169, 102, 146, 42, 215, 177, 131, 15, 66, 64, 68, 137, 136,
+        64, 94, 16, 0, 0, 0, 0, 0, 22, 84, 174, 107, 158, 174, 156, 215,
+        129, 1, 131, 129, 1, 134, 133, 86, 95, 86, 80, 56, 224, 134, 176, 129,
+        96, 186, 129, 64, 35, 227, 131, 131, 76, 75, 64, 31, 67, 182, 117, 149,
+        231, 129, 3, 163, 135, 129, 255, 252, 128, 97, 98, 99, 163, 135, 129, 0,
+        0, 0, 100, 101, 102,
+    ]
+    info: MatroskaInfo = probe_matroska(data)
+    assert info.container == "webm" and info.duration_ns == 120250000
+    assert len(info.tracks) == 1 and info.tracks[0].codec == "V_VP8"
+    index: MatroskaPacketIndex = matroska_track_packets(data, 0, 2)
+    assert len(index.packets) == 2 and index.track_number == 1
+    assert index.packets[0].has_pts and index.packets[0].pts_ns == -1000000
+    assert index.packets[0].size == 3 and index.packets[0].offset == 89
+    assert data[index.packets[1].offset] == 100 and index.packets[1].duration_ns == 5000000
+    assert rejects_packet_limit(data)
+    print("Matroska public API checks passed")
+
+
+check_api()

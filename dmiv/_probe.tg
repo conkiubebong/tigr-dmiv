@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import fs
 from ._bmff import _Box, _read_box, _u32
+from ._ebml import _has_ebml_signature
+from ._matroska import MatroskaInfo, probe_matroska
+from ._matroska_tracks import MatroskaTrack
 from ._vendor.gif import GifInfo, probe_gif
 from ._vendor.jpeg import JpegInfo, jpeg_probe
 from ._vendor.png import PngInfo, _has_png_signature, probe_png
@@ -11,11 +14,23 @@ class MediaTrack:
     kind: str
     timescale: int
     duration_ticks: int
+    number: int
+    codec: str
+    width: int
+    height: int
+    sample_rate: int
+    channels: int
 
     def __init__(self) -> None:
         self.kind = "unknown"
         self.timescale = 0
         self.duration_ticks = -1
+        self.number = 0
+        self.codec = ""
+        self.width = 0
+        self.height = 0
+        self.sample_rate = 0
+        self.channels = 0
 
 class MediaInfo:
     """Container metadata with track and still-image fields."""
@@ -27,6 +42,8 @@ class MediaInfo:
     components: int
     sample_depth: int
     frame_marker: int
+    timestamp_scale_ns: int
+    duration_ns: int
 
     def __init__(self, container: str, size_bytes: int) -> None:
         self.container = container
@@ -37,6 +54,8 @@ class MediaInfo:
         self.components = 0
         self.sample_depth = 0
         self.frame_marker = 0
+        self.timestamp_scale_ns = 0
+        self.duration_ns = -1
 
 def _le32(data: list[int], at: int) -> int:
     return data[at] | (data[at + 1] << 8) | (data[at + 2] << 16) | (data[at + 3] << 24)
@@ -177,8 +196,26 @@ def _has_tiff_signature(data: list[int]) -> bool:
     return data[0] == 77 and data[1] == 77 and data[2] == 0 and (data[3] == 42 or data[3] == 43)
 
 
+def _matroska_media_info(info: MatroskaInfo) -> MediaInfo:
+    media: MediaInfo = MediaInfo(info.container, info.size_bytes)
+    media.timestamp_scale_ns = info.timestamp_scale_ns
+    media.duration_ns = info.duration_ns
+    for source in info.tracks:
+        track: MediaTrack = MediaTrack()
+        track.kind = source.kind
+        track.timescale = 1000000000
+        track.number = source.number
+        track.codec = source.codec
+        track.width = source.width
+        track.height = source.height
+        track.sample_rate = source.sample_rate
+        track.channels = source.channels
+        media.tracks.append(track)
+    return media
+
+
 def probe_bytes(data: list[int]) -> MediaInfo:
-    """Inspect JPEG, PNG, GIF, TIFF, WAVE and recognized ISO BMFF files."""
+    """Inspect JPEG, PNG, GIF, TIFF, WAVE, Matroska, WebM and ISO BMFF."""
     if len(data) >= 2 and data[0] == 255 and data[1] == 216:
         header: JpegInfo = jpeg_probe(data)
         info: MediaInfo = MediaInfo("jpeg", len(data))
@@ -214,6 +251,8 @@ def probe_bytes(data: list[int]) -> MediaInfo:
         return tiff_info
     if len(data) >= 12 and _u32(data, 0) == 0x52494646 and _u32(data, 8) == 0x57415645:
         return _probe_wave(data)
+    if _has_ebml_signature(data):
+        return _matroska_media_info(probe_matroska(data))
     if len(data) >= 8:
         first: int = _u32(data, 4)
         if first == 0x66747970 or first == 0x6d6f6f76 or first == 0x6d646174 or first == 0x77696465 or first == 0x66726565 or first == 0x736b6970:

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import fs
-from dmiv import GifEncoder, MediaInfo, MediaTrack, Mp4Packet, Mp4PacketIndex, Mp4SampleDescription, encode_pnm_jpeg, encode_pnm_png, probe_file
+from dmiv import GifEncoder, MatroskaPacket, MatroskaPacketIndex, MediaInfo, MediaTrack, Mp4Packet, Mp4PacketIndex, Mp4SampleDescription, encode_pnm_jpeg, encode_pnm_png, probe_file
 from dmiv._image import _MAX_IMAGE_PIXELS, _RasterOutput, _gif_output, _raster_output, _tiff_output
 from dmiv._pnm import _PnmRaster, _read_gif_raster
 from dmiv._probe import _read_local_file
@@ -47,7 +47,7 @@ def command(args: list[str], first: int) -> int:
         print("       dmiv image-over BACKGROUND FOREGROUND X Y OUTPUT")
         print("       dmiv packets FILE TRACK")
         print("       dmiv avc-extract FILE TRACK OUTPUT")
-        print("Inspect JPEG, PNG, GIF, TIFF, WAVE or ISO BMFF and write JSON.")
+        print("Inspect JPEG, PNG, GIF, TIFF, WAVE, MP4, MOV, Matroska or WebM and write JSON.")
         print("Move an unfragmented MP4 movie box before its media data.")
         print("Decode a JPEG, PNG raster, first GIF frame or first TIFF page to PGM, PPM or PAM.")
         print("Encode an 8-bit binary PGM or PPM image to baseline JPEG at quality 1..100.")
@@ -57,7 +57,7 @@ def command(args: list[str], first: int) -> int:
         print("Write a zero-based TIFF page and print its stored orientation.")
         print("Crop a rectangle or shrink by area averaging and export PGM, PPM or PAM.")
         print("Blend a positioned foreground over a background and export RGBA PAM.")
-        print("List an MP4 or MOV track's compressed samples as newline-delimited JSON.")
+        print("List compressed samples in an MP4, MOV, Matroska or WebM track as newline-delimited JSON.")
         print("Extract an MP4 or MOV AVC track as an Annex B elementary stream.")
         return _HELP
     if len(args) == first + 2 and args[first] == "probe":
@@ -91,19 +91,46 @@ def command(args: list[str], first: int) -> int:
 
 
 def probe(path: str) -> None:
-    info: MediaInfo = probe_file(path)
+    print_probe(probe_file(path))
+
+
+def _json_ascii(value: str) -> str:
+    result: str = '"'
+    for i in range(len(value)):
+        char: str = value[i]
+        if char == '"' or char == "\\":
+            result += "\\"
+        result += char
+    return result + '"'
+
+
+def _optional_unsigned(value: int) -> str:
+    return str(value) if value >= 0 else "null"
+
+
+def _json_bool(value: bool) -> str:
+    return "true" if value else "false"
+
+
+def print_probe(info: MediaInfo) -> None:
     payload: str = '{"container":"' + info.container + '","size_bytes":' + str(info.size_bytes) + ',"tracks":['
     i: int = 0
     while i < len(info.tracks):
         if i > 0:
             payload += ","
         track: MediaTrack = info.tracks[i]
-        duration: str = "null"
-        if track.duration_ticks >= 0:
-            duration = str(track.duration_ticks)
-        payload += '{"kind":"' + track.kind + '","timescale":' + str(track.timescale) + ',"duration_ticks":' + duration + "}"
+        payload += '{"kind":"' + track.kind + '","timescale":' + str(track.timescale) + ',"duration_ticks":' + _optional_unsigned(track.duration_ticks)
+        if track.number > 0:
+            payload += ',"number":' + str(track.number) + ',"codec":' + _json_ascii(track.codec)
+            if track.kind == "video":
+                payload += ',"width":' + str(track.width) + ',"height":' + str(track.height)
+            elif track.kind == "audio":
+                payload += ',"sample_rate":' + str(track.sample_rate) + ',"channels":' + str(track.channels)
+        payload += "}"
         i += 1
     payload += "]"
+    if info.timestamp_scale_ns > 0:
+        payload += ',"timestamp_scale_ns":' + str(info.timestamp_scale_ns) + ',"duration_ns":' + _optional_unsigned(info.duration_ns)
     if info.container == "jpeg" or info.container == "png" or info.container == "gif" or info.container == "tiff":
         payload += ',"image":{"width":' + str(info.width) + ',"height":' + str(info.height)
         payload += ',"components":' + str(info.components) + ',"sample_depth":' + str(info.sample_depth)
@@ -302,14 +329,32 @@ def print_packets(index: Mp4PacketIndex) -> None:
               + ',"sync":' + sync + "}")
 
 
+def print_matroska_packets(index: MatroskaPacketIndex) -> None:
+    print('{"type":"track","index":' + str(index.track_index) + ',"number":' + str(index.track_number)
+          + ',"kind":"' + index.kind + '","codec":' + _json_ascii(index.codec)
+          + ',"timescale":1000000000,"packet_count":' + str(len(index.packets)) + "}")
+    if index.codec_private_size > 0:
+        print('{"type":"codec_private","offset":' + str(index.codec_private_offset)
+              + ',"size":' + str(index.codec_private_size) + "}")
+    for i in range(len(index.packets)):
+        packet: MatroskaPacket = index.packets[i]
+        pts: str = str(packet.pts_ns) if packet.has_pts else "null"
+        print('{"type":"packet","index":' + str(i) + ',"offset":' + str(packet.offset)
+              + ',"size":' + str(packet.size) + ',"pts":' + pts + ',"dts":null'
+              + ',"duration":' + _optional_unsigned(packet.duration_ns) + ',"sync":' + _json_bool(packet.sync)
+              + ',"invisible":' + _json_bool(packet.invisible) + ',"discardable":' + _json_bool(packet.discardable)
+              + ',"discard_padding_ns":' + str(packet.discard_padding_ns) + "}")
+
+
 def run_cli(args: list[str], relocate: Callable[[str, str], None],
-            export_image: Callable[[str, str], None], packets: Callable[[str, int], Mp4PacketIndex],
+            export_image: Callable[[str, str], None], packets: Callable[[str, int], None],
             export_avc: Callable[[str, int, str], None], export_jpeg: Callable[[str, str, str, str], None],
             export_gif: Callable[[str, int, str], None],
             write_gif: Callable[[list[str], int], None],
             export_tiff: Callable[[str, int, str], None],
             write_png: Callable[[list[str], int], None],
-            export_transform: Callable[[list[str], int, int], None]) -> int:
+            export_transform: Callable[[list[str], int, int], None],
+            inspect_file: Callable[[str], None]) -> int:
     first: int = first_argument(args)
     action: int = command(args, first)
     if action == _HELP:
@@ -335,12 +380,11 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             export_transform(args, first, action)
         elif action == _PACKETS:
             track: int = track_number(args[first + 2])
-            index: Mp4PacketIndex = packets(args[first + 1], track)
-            print_packets(index)
+            packets(args[first + 1], track)
         elif action == _AVC_EXTRACT:
             export_avc(args[first + 1], track_number(args[first + 2]), args[first + 3])
         else:
-            probe(args[first + 1])
+            inspect_file(args[first + 1])
     except ValueError as error:
         eprint("dmiv: " + str(error))
         return 1

@@ -1,0 +1,148 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._ebml import _EbmlFloat, _EbmlInput, _Element, _ebml_ascii, _ebml_child, _ebml_positive_float, _ebml_uint, _scale_ebml_float
+
+
+class MatroskaTrack:
+    """Track identity, codec configuration span, and stored A/V properties."""
+    number: int
+    kind: str
+    codec: str
+    width: int
+    height: int
+    channels: int
+    sample_rate: int
+    timestamp_significand: int
+    timestamp_exponent: int
+    default_duration_ns: int
+    codec_delay_ns: int
+    codec_private_offset: int
+    codec_private_size: int
+    lacing: bool
+    content_encoding: bool
+
+    def __init__(self) -> None:
+        self.number = 0
+        self.kind = "unknown"
+        self.codec = ""
+        self.width = 0
+        self.height = 0
+        self.channels = 0
+        self.sample_rate = 0
+        self.timestamp_significand = 1
+        self.timestamp_exponent = 0
+        self.default_duration_ns = 0
+        self.codec_delay_ns = 0
+        self.codec_private_offset = 0
+        self.codec_private_size = 0
+        self.lacing = True
+        self.content_encoding = False
+
+
+def _track_kind(value: int) -> str:
+    if value == 1:
+        return "video"
+    if value == 2:
+        return "audio"
+    if value == 17:
+        return "subtitle"
+    return "unknown"
+
+
+def _read_video(source: _EbmlInput, data: list[int], video: _Element, track: MatroskaTrack) -> None:
+    child: _Element = _Element()
+    at: int = video.body
+    while at < video.end:
+        _ebml_child(source, data, at, video.end, child)
+        if child.kind == 0xb0:
+            track.width = _ebml_uint(source, data, child)
+        elif child.kind == 0xba:
+            track.height = _ebml_uint(source, data, child)
+        at = child.end
+
+
+def _read_audio(source: _EbmlInput, data: list[int], audio: _Element, track: MatroskaTrack) -> None:
+    track.channels = 1
+    track.sample_rate = 8000
+    child: _Element = _Element()
+    real: _EbmlFloat = _EbmlFloat()
+    at: int = audio.body
+    while at < audio.end:
+        _ebml_child(source, data, at, audio.end, child)
+        if child.kind == 0x9f:
+            track.channels = _ebml_uint(source, data, child)
+        elif child.kind == 0xb5:
+            _ebml_positive_float(source, data, child, real)
+            track.sample_rate = _scale_ebml_float(real.significand, real.exponent, 1, 1)
+        at = child.end
+    if track.channels == 0 or track.sample_rate == 0:
+        raise ValueError("invalid Matroska audio properties")
+
+
+def _read_track_entry(source: _EbmlInput, data: list[int], entry: _Element) -> MatroskaTrack:
+    track: MatroskaTrack = MatroskaTrack()
+    child: _Element = _Element()
+    real: _EbmlFloat = _EbmlFloat()
+    at: int = entry.body
+    track_type: int = 0
+    while at < entry.end:
+        _ebml_child(source, data, at, entry.end, child)
+        if child.kind == 0xd7:
+            if track.number != 0:
+                raise ValueError("duplicate Matroska TrackNumber")
+            track.number = _ebml_uint(source, data, child)
+            if track.number <= 0 or track.number >= (1 << 56):
+                raise ValueError("invalid Matroska TrackNumber")
+        elif child.kind == 0x83:
+            track_type = _ebml_uint(source, data, child)
+        elif child.kind == 0x86:
+            track.codec = _ebml_ascii(source, data, child, 128)
+        elif child.kind == 0x63a2:
+            track.codec_private_offset = child.body
+            track.codec_private_size = child.end - child.body
+        elif child.kind == 0x9c:
+            flag: int = _ebml_uint(source, data, child)
+            if flag > 1:
+                raise ValueError("invalid Matroska FlagLacing")
+            track.lacing = flag == 1
+        elif child.kind == 0x23e383:
+            track.default_duration_ns = _ebml_uint(source, data, child)
+        elif child.kind == 0x23314f:
+            _ebml_positive_float(source, data, child, real)
+            if real.significand == 0:
+                raise ValueError("invalid Matroska TrackTimestampScale")
+            track.timestamp_significand = real.significand
+            track.timestamp_exponent = real.exponent
+        elif child.kind == 0x56aa:
+            track.codec_delay_ns = _ebml_uint(source, data, child)
+        elif child.kind == 0x6d80:
+            track.content_encoding = True
+        elif child.kind == 0xe0:
+            _read_video(source, data, child, track)
+        elif child.kind == 0xe1:
+            _read_audio(source, data, child, track)
+        at = child.end
+    if track.number == 0 or track_type == 0 or track.codec == "":
+        raise ValueError("incomplete Matroska track entry")
+    track.kind = _track_kind(track_type)
+    return track
+
+
+def _append_track(source: _EbmlInput, data: list[int], child: _Element, tracks: list[MatroskaTrack], seen: dict[int, bool]) -> None:
+    if len(tracks) >= 4096:
+        raise ValueError("Matroska track limit exceeded")
+    track: MatroskaTrack = _read_track_entry(source, data, child)
+    if track.number in seen:
+        raise ValueError("duplicate Matroska track number across entries")
+    seen[track.number] = True
+    tracks.append(track)
+
+
+def _read_tracks(source: _EbmlInput, data: list[int], root: _Element, tracks: list[MatroskaTrack]) -> None:
+    child: _Element = _Element()
+    seen: dict[int, bool] = {}
+    at: int = root.body
+    while at < root.end:
+        _ebml_child(source, data, at, root.end, child)
+        if child.kind == 0xae:
+            _append_track(source, data, child, tracks, seen)
+        at = child.end

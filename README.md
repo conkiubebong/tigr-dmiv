@@ -1,6 +1,6 @@
 # Tigr DMIV
 
-DaoMai Image & Video is an independently developed multimedia toolkit written in Tigr. The CLI and library share PNG, JPEG, GIF and TIFF decoding, JPEG, PNG and GIF encoding, media inspection, MP4 packet indexing and AVC extraction.
+DaoMai Image & Video is an independently developed multimedia toolkit written in Tigr. The CLI and library share PNG, JPEG, GIF and TIFF decoding, JPEG, PNG and GIF encoding, media inspection, MP4 and Matroska/WebM packet indexing, and MP4 AVC extraction.
 
 ## Build and use
 
@@ -19,6 +19,7 @@ daomai build --release --strict --path . cli/linux.tg -o out/dmiv
 ./out/dmiv gif-encode 10 0 animation.gif first.ppm second.pam
 ./out/dmiv tiff-page document.tif 1 page.pgm
 ./out/dmiv packets movie.mp4 0
+./out/dmiv packets video.webm 0
 ./out/dmiv avc-extract movie.mp4 0 video.h264
 daomai run --path . tests/probe.tg
 python3 tests/cli_smoke.py out/dmiv
@@ -29,6 +30,8 @@ python3 tests/gif_smoke.py out/dmiv --exclusive
 python3 tests/gif_encode_smoke.py out/dmiv --exclusive
 python3 tests/tiff_smoke.py out/dmiv --exclusive
 python3 tests/mp4_packets_smoke.py out/dmiv --sparse
+python3 tests/matroska_smoke.py out/dmiv --sparse
+python3 tests/matroska_ffprobe.py out/dmiv /path/to/ffmpeg /path/to/ffprobe
 python3 tests/mp4_avc_smoke.py out/dmiv
 python3 tests/faststart_smoke.py out/dmiv --streaming
 python3 tests/faststart_ffmpeg.py out/dmiv /path/to/ffmpeg
@@ -45,7 +48,7 @@ The [Native CLI workflow](.github/workflows/native-cli.yml) packages all six tar
 Build with the checkout on the import path or place the complete `dmiv/` directory in the consumer's `modules/` directory. Import public symbols from `dmiv`.
 
 - `probe_bytes(data)` inspects a borrowed list of octets. Invalid or unsupported container structure raises `ValueError`.
-- `probe_file(path)` loads the whole local file and calls the same parser. Large production inputs need a future seekable reader.
+- `probe_file(path)` loads a local file and calls the same parser. The Windows and Linux x64 CLI can probe Matroska or WebM from a seekable handle.
 - `MediaInfo` contains `container`, `size_bytes` and `tracks`. For images, `tracks` is empty. JPEG contributes its width, height, component count, precision and frame marker. PNG contributes its IHDR width, height, encoded channel count and bit depth. An indexed PNG has one encoded channel and `sample_depth` represents the palette index width. A zero JPEG height means the height is deferred in the bitstream.
 - `MediaTrack` contains `kind`, `timescale` and `duration_ticks`. A duration of -1 represents an unknown duration and is reported as JSON null.
 - `decode_image(data, max_pixels=16777216)` decodes an 8-bit baseline or progressive Huffman JPEG into a `JpegImage`. Its `pixels` are tightly packed Gray8 or RGB8 octets in row order. A malformed image, unsupported coding mode or exceeded pixel budget raises `ValueError`.
@@ -59,6 +62,8 @@ Build with the checkout on the import path or place the complete `dmiv/` directo
 - `encode_pnm_jpeg(data, quality=85, subsample_420=False, max_pixels=16777216)` accepts the octets of a single binary P5 or P6 raster with maxval 255. It returns baseline JPEG in an independently owned `bytearray`. Quality is 1 through 100, and 4:2:0 is available for P6. Invalid options, a malformed header, truncated or extra raster data, and a nonpositive or exceeded budget raise `ValueError`.
 - `mp4_track_packets(data, track_index=0, max_packets=1000000)` returns an `Mp4PacketIndex` with time base, `Mp4SampleDescription` records and `Mp4Packet` records in decode order. The file offsets refer to the input octets. Each packet's `description` is a one-based index into the descriptions table. Invalid layouts and exceeded budgets raise `ValueError`.
 - `mp4_avc_annexb(data, track_index=0)` returns an AVC elementary stream in a new list of octets. It preserves the NAL units in decode order. Invalid tracks and malformed NAL lengths raise `ValueError`.
+- `probe_matroska(data)` returns `MatroskaInfo` and its `MatroskaTrack` entries in container order. Track metadata includes the EBML track number, codec ID, codec private byte span, coded width and height, audio sample rate rounded to Hz, channel count, codec delay and default frame duration.
+- `matroska_track_packets(data, track_index, max_packets=2000000)` returns a `MatroskaPacketIndex` with byte spans and presentation metadata in storage order. Each `MatroskaPacket` has `has_pts`, `pts_ns`, `duration_ns` and `discard_padding_ns`; a missing frame duration is −1. Malformed selected blocks and exceeded budgets raise `ValueError`.
 
 WAVE duration is derived for basic PCM and IEEE float. ISO BMFF reports media-clock duration from track headers. Reported track duration omits edit-list effects and fragment durations. JPEG and PNG probe output contains an `image` object with the fields above. PNG probing validates the signature and IHDR without decoding pixels. See the [capability matrix](CAPABILITIES.md) for supported operations and verification.
 
@@ -101,6 +106,12 @@ The parser handles local unfragmented MP4 and MOV with `stco` or `co64`, fixed o
 `dmiv avc-extract movie.mp4 0 video.h264` writes Annex B from `avc1` and `avc3` tracks. It converts 1-, 2- and 4-byte NAL lengths and emits configuration parameter sets at the start and when the sample description changes. The output is still compressed AVC and can be passed into [Tigr H.264](https://github.com/conkiubebong/tigr-h264). [ISO AVC carriage specification](https://www.iso.org/standard/89118.html)
 
 The x64 Windows and Linux builds index only movie metadata and reuse one 1 MiB I/O buffer for extraction. They publish the output without replacing existing files. These builds cap `moov` at 64 MiB. The portable build on macOS and Android loads the whole input and output in memory. Use separate destinations for concurrent portable writers.
+
+## Matroska and WebM packets
+
+`dmiv probe video.webm` reports the document type, segment clock scale, stored segment duration, and video, audio or subtitle track metadata. `dmiv packets video.webm 0` selects a track by zero-based entry position. It emits newline-delimited JSON with a track record, an optional `codec_private` span, and one packet per stored frame. Packet offsets address the original compressed payload. Presentation timestamps and durations are integer nanoseconds, with `timescale` set to 1,000,000,000. DTS is null. A laced frame after the first has a timestamp when the track declares a default frame duration. Unknown clocks use null. The index includes keyframe, invisible, discardable and signed discard padding fields.
+
+The reader handles the first Segment, including unknown-size Segments and Clusters, SimpleBlock and BlockGroup, and unlaced, Xiph, fixed-size and EBML lacing. TrackTimestampScale and CodecDelay contribute to the presentation clock. A BlockGroup supplies explicit duration for a single-frame block. The parser caps the index at two million packets and rejects packet indexing for tracks with content compression or encryption. The Windows and Linux x64 CLI reads metadata and headers using a 16 KiB page and seeks across payloads. The portable entry loads the file into memory. Cue-based seeking, muxing and codec-specific side data are outside this packet interface. [EBML specification](https://www.rfc-editor.org/rfc/rfc8794.html) · [Matroska specification](https://www.rfc-editor.org/rfc/rfc9559.html)
 
 ## License
 
