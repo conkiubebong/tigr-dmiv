@@ -12,8 +12,11 @@ import zlib
 
 RGB = bytes((17, 244, 122, 125, 26, 111, 49, 31, 110, 0, 4, 8, 10, 20, 30, 50, 200, 99))
 GRAY = (0x0102, 0xCA71, 0x1234, 0x0033, 0xFF00, 0x00FF)
+RGBA = (0x1431, 0x4411, 0xA4EE, 0x8000, 0x125A, 0xC007, 0, 0xFFFF)
 PPM = b"P6\n3 2\n255\n" + RGB
 PGM = b"P5\n2 3\n65535\n" + struct.pack(">6H", *GRAY)
+PAM = (b"P7\nWIDTH 2\nHEIGHT 1\nDEPTH 4\nMAXVAL 65535\nTUPLTYPE RGB_ALPHA\nENDHDR\n"
+       + struct.pack(">8H", *RGBA))
 
 
 def fixture(big=False, byteorder="<", corrupt_deflate=False):
@@ -31,9 +34,12 @@ def fixture(big=False, byteorder="<", corrupt_deflate=False):
     compressed = zlib.compress(differences)
     if corrupt_deflate:
         compressed = compressed[:-1] + bytes((compressed[-1] ^ 1,))
+    alpha_deltas = RGBA[:4] + tuple((RGBA[i + 4] - RGBA[i]) & 65535 for i in range(4))
+    alpha = zlib.compress(struct.pack(byteorder + "8H", *alpha_deltas))
     for width, height, samples, bits, photo, compression, orientation, predictor, payload in (
         (3, 2, 3, 8, 2, 1, 1, 1, RGB),
         (2, 3, 1, 16, 1, 8, 6, 2, compressed),
+        (2, 1, 4, 16, 2, 8, 1, 2, alpha),
     ):
         at = len(stream)
         if previous is not None:
@@ -41,6 +47,8 @@ def fixture(big=False, byteorder="<", corrupt_deflate=False):
         fields = {256: (3, width), 257: (3, height), 258: (3, bits), 259: (3, compression),
                   262: (3, photo), 273: (16 if big else 4, 0), 274: (3, orientation),
                   277: (3, samples), 278: (4, height), 279: (4, len(payload)), 317: (3, predictor)}
+        if samples == 4:
+            fields[338] = (3, 2)
         previous = at + prefix + step * len(fields)
         fields[273] = fields[273][0], previous + size
         stream += struct.pack(byteorder + ("Q" if big else "H"), len(fields))
@@ -83,9 +91,14 @@ def check(executable, exclusive):
                 assert exists.returncode == 1 and b"already exists" in exists.stderr and not exists.stdout
                 assert target.read_bytes() == PGM
                 target.unlink()
+                result = run("tiff-page", source.name, "2", target.name)
+                assert result.returncode == 0 and not result.stderr, result
+                assert json.loads(result.stdout) == {"page_index": 2, "orientation": 1, "sample_depth": 16}
+                assert target.read_bytes() == PAM
+                target.unlink()
 
         for index, error in (("-1", b"decimal TIFF page index"), ("3.5", b"decimal TIFF page index"),
-                             ("2147483648", b"decimal TIFF page index"), ("2", b"outside the file")):
+                             ("2147483648", b"decimal TIFF page index"), ("3", b"outside the file")):
             result = run("tiff-page", source.name, index, target.name)
             assert result.returncode == 1 and error in result.stderr and not result.stdout, result
             assert not target.exists()

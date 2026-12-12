@@ -154,19 +154,35 @@ def _put_word(samples: bytearray, at: int, value: int, little: bool) -> None:
     samples[at + 1] = hi if little else lo
 
 
-def _undo_predictor(samples: bytearray, rows: int, columns: int, row_bytes: int,
-                    channels: int, bits: int, little: bool) -> None:
+def _undo_predictor8(samples: bytearray, rows: int, columns: int, row_bytes: int,
+                     channels: int) -> None:
     for row in range(rows):
         at: int = row * row_bytes
-        if bits == 8:
-            for col in range(channels, columns * channels):
-                value: int = int(samples[at + col]) + int(samples[at + col - channels])
-                samples[at + col] = u8(value & 255)
-        else:
-            for i in range(channels, columns * channels):
-                position: int = at + i * 2
-                value2: int = _word(samples, position, little) + _word(samples, position - channels * 2, little)
-                _put_word(samples, position, value2, little)
+        for col in range(channels, columns * channels):
+            value: int = int(samples[at + col]) + int(samples[at + col - channels])
+            samples[at + col] = u8(value & 255)
+
+
+def _render_predicted16(image: TiffImage, samples: bytearray, x: int, y: int, columns: int, rows: int,
+                        row_bytes: int, channels: int, plane: int, little: bool) -> None:
+    high: int = 1 if little else 0
+    low: int = 1 - high
+    read_step: int = channels * 2
+    write_step: int = image.channels * 2
+    for row in range(rows):
+        source: int = row * row_bytes
+        target: int = ((y + row) * image.info.width + x) * write_step
+        for channel in range(channels):
+            previous: int = 0
+            src: int = source + channel * 2
+            dest: int = target + (plane + channel) * 2
+            for col in range(columns):
+                delta: int = (int(samples[src + high]) << 8) | int(samples[src + low])
+                previous = (previous + delta) & 65535
+                image.pixels[dest] = u8(previous >> 8)
+                image.pixels[dest + 1] = u8(previous & 255)
+                src += read_step
+                dest += write_step
 
 
 def _packed_sample(samples: bytearray, start: int, column: int, bits: int, reverse_bits: bool) -> int:
@@ -291,7 +307,10 @@ def _render_segment(data: list[int], directory: _Directory, image: TiffImage, la
         return
     samples: bytearray = _segment(data, offset, size, expected, image.info.compression, lzw)
     if layout.predictor:
-        _undo_predictor(samples, rows, columns, row_bytes, channels, bits, directory.little)
+        if bits == 16:
+            _render_predicted16(image, samples, x, y, columns, rows, row_bytes, channels, plane, directory.little)
+            return
+        _undo_predictor8(samples, rows, columns, row_bytes, channels)
     if image.info.photometric == 3 or bits < 8:
         _render_packed(data, image, layout, samples, x, y, columns, rows, row_bytes, directory.little)
     else:
