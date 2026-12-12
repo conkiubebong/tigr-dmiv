@@ -121,6 +121,15 @@ def verify(exe, root, exclusive, ffmpeg, pillow):
     long_header = portable_map(*bg16, high_back).replace(b"P7\n", b"P7\n#" + b"p" * 5000 + b"\n", 1)
     check(bg16, fg16, high_back, high_front, 1, -2, long_header)
 
+    # Both alpha bytes must participate in the uniform RGBA16 test.
+    fg16 = (3, 2, 4, 16)
+    alpha_words = (65535, 65280, 255, 0, 0, 65535)
+    sample16 = pack(((x * 319, 32000, 1700, value) for x, value in enumerate(alpha_words)), 16)
+    check(bg16, fg16, high_back, sample16, 2, 3)
+    sample8 = bytes((52, 39, 76, 0, 24, 27, 87, 0, 194, 3, 14, 255))
+    bg8 = (9, 7, 4, 8)
+    check(bg8, (3, 1, 4, 8), input_pixels(bg8, 64), sample8, 0, 0)
+
     bg, fg = (16, 14, 4, 8), (9, 8, 4, 8)
     back = bytearray(input_pixels(bg, 871))
     back[3::4] = b"\xff" * (bg[0] * bg[1])

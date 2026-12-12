@@ -15,11 +15,16 @@ def _alpha(address: int, pixel_bytes: int) -> int:
 
 
 def _alpha_at_limit(source: int, count: int, step: int, limit: int) -> bool:
-    for at in range(0, count, step):
-        if _alpha(source + at, step) != limit:
+    # The native x64 backends store the highest-addressed alpha bytes in
+    # the high bits of each word. A word contains two RGBA8 or one RGBA16.
+    mask: int = -281474976710656 if step == 8 else -72057589759737856
+    expected: int = 0 if limit == 0 else mask
+    at: int = 0
+    while at + 8 <= count:
+        if (mem.read_u64(source + at) & mask) != expected:
             return False
-    return True
-
+        at += 8
+    return at == count or _alpha(source + at, step) == limit
 
 def _blend_span(layer: int, canvas: int, front: bytearray, back: bytearray, depth: int, width: int) -> None:
     step: int = depth // 2
