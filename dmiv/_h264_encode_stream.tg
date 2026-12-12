@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from ._h264_encode import _AvcEncodeInput, _encode_y4m_avc
+from ._media_stream import _PagedMediaInput
+from ._stream import _COPY_BYTES
+from ._y4m_edit import _Y4M_HEADER_BYTES
+from ._y4m_stream import _FileY4mSink
+
+_AVC_PAGE: int = 131072
+_AVC_SLOTS: int = 12
+_AVC_READ_BYTES: int = _AVC_PAGE * _AVC_SLOTS
+_H264_ENCODE_BUFFER_BYTES: int = _AVC_READ_BYTES + _COPY_BYTES + _Y4M_HEADER_BYTES
+
+
+class _FileAvcEncodeInput(_AvcEncodeInput):
+    source: int
+    buffer: int
+    starts: list[int]
+    ends: list[int]
+    read_at: Callable[[int, int, int, int], None]
+
+    def __init__(self, source: int, size: int, buffer: int,
+                 read_at: Callable[[int, int, int, int], None]) -> None:
+        super().__init__(size)
+        self.source = source
+        self.buffer = buffer
+        self.starts = []
+        self.ends = []
+        self.starts.resize(_AVC_SLOTS)
+        self.ends.resize(_AVC_SLOTS)
+        self.read_at = read_at
+
+    def _page(self, at: int, pair: int) -> int:
+        # Each plane and input position gets two consecutive pages, enough
+        # for a 16-row macroblock strip even at the maximum luma stride.
+        page: int = at // _AVC_PAGE
+        slot: int = pair * 2 + (page & 1)
+        if at < self.starts[slot] or at >= self.ends[slot]:
+            start: int = page * _AVC_PAGE
+            count: int = min(self.size - start, _AVC_PAGE)
+            self.read_at(self.source, self.buffer + slot * _AVC_PAGE, start, count)
+            self.starts[slot] = start
+            self.ends[slot] = start + count
+        return slot
+
+    def read_samples(self, data: list[int], at: int, count: int, dest: list[int], plane: int) -> None:
+        dest.resize(count)
+        filled: int = 0
+        while filled < count:
+            slot: int = self._page(at, 2 * plane)
+            take: int = min(count - filled, self.ends[slot] - at)
+            address: int = self.buffer + slot * _AVC_PAGE + at - self.starts[slot]
+            mem.read_u8s(address, dest, filled, take)
+            filled += take
+            at += take
+
+    def same_span(self, data: list[int], at: int, previous: int, count: int, plane: int) -> bool:
+        while count > 0:
+            current: int = self._page(at, 2 * plane)
+            reference: int = self._page(previous, 2 * plane + 1)
+            take: int = min(count, min(self.ends[current] - at, self.ends[reference] - previous))
+            a: int = self.buffer + current * _AVC_PAGE + at - self.starts[current]
+            b: int = self.buffer + reference * _AVC_PAGE + previous - self.starts[reference]
+            whole: int = take & -8
+            for i in range(0, whole, 8):
+                if mem.read_u64(a + i) != mem.read_u64(b + i):
+                    return False
+            for i in range(whole, take):
+                if mem.read_u8(a + i) != mem.read_u8(b + i):
+                    return False
+            at += take
+            previous += take
+            count -= take
+        return True
+
+
+def _write_y4m_avc(source: int, target: int, size: int, buffer: int, keyint: int,
+                   read_at: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
+    headers: _PagedMediaInput = _PagedMediaInput(source, size, buffer + _AVC_READ_BYTES + _COPY_BYTES, read_at, _Y4M_HEADER_BYTES)
+    frames: _FileAvcEncodeInput = _FileAvcEncodeInput(source, size, buffer, read_at)
+    sink: _FileY4mSink = _FileY4mSink(target, buffer + _AVC_READ_BYTES, write)
+    empty: list[int] = []
+    _encode_y4m_avc(headers, frames, empty, keyint, sink)
+    sink.flush()

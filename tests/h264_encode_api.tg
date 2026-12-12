@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from dmiv import h264_annexb_y4m, y4m_h264_annexb
+
+
+def append_text(output: list[int], text: str) -> None:
+    for i in range(len(text)):
+        output.append(ord(text[i]))
+
+
+def check() -> None:
+    data: list[int] = []
+    append_text(data, "YUV4MPEG2 W8 H8 F30:1 Ip A0:0 C420\n")
+    for frame in range(2):
+        append_text(data, "FRAME\n")
+        for i in range(96):
+            data.append((i + frame) & 255)
+
+    encoded: list[int] = y4m_h264_annexb(data)
+    exact: list[int] = y4m_h264_annexb(data, 60, len(encoded))
+    assert len(exact) == len(encoded)
+    for i in range(len(exact)):
+        assert exact[i] == encoded[i]
+    decoded: list[int] = h264_annexb_y4m(encoded, 30, 1)
+    expected: list[int] = []
+    append_text(expected, "YUV4MPEG2 W8 H8 F30:1 Ip A0:0 C420mpeg2\n")
+    for frame2 in range(2):
+        append_text(expected, "FRAME\n")
+        for j in range(96):
+            expected.append((j + frame2) & 255)
+    assert len(decoded) == len(expected)
+    for k in range(len(decoded)):
+        assert decoded[k] == expected[k]
+
+    rejected: bool = False
+    try:
+        limited: list[int] = y4m_h264_annexb(data, 60, len(encoded) - 1)
+    except ValueError as error:
+        assert str(error) == "buffered H.264 exceeds its output budget"
+        rejected = True
+    assert rejected
+
+    data[len(data) - 1] = 256
+    rejected = False
+    try:
+        invalid: list[int] = y4m_h264_annexb(data)
+    except ValueError:
+        rejected = True
+    assert rejected
+    print("PASS H.264 encode API")
+
+
+check()

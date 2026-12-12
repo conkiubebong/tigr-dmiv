@@ -36,6 +36,8 @@
 | `dmiv/_mp4_packets.tg` | MP4 packet and description types shared by static and fragmented indexing |
 | `dmiv/_avc.tg` | AVC configuration records and Annex B framing |
 | `dmiv/_h264_frames.tg`, `dmiv/_h264_stream.tg` | Annex B and AVC decode orchestration, cropped YUV4MPEG2 output and bounded native writing |
+| `dmiv/_h264_encode.tg`, `dmiv/_h264_encode_bits.tg` | Lossless AVC sequence syntax, PCM macroblocks, zero-motion skips and Annex B packing |
+| `dmiv/_h264_encode_stream.tg` | Bounded source and reference pages and native block output for AVC |
 | `dmiv/_y4m_edit.tg` | YUV4MPEG2 headers, frame-range selection, planar crop and vertical flip |
 | `dmiv/_y4m_output.tg`, `dmiv/_y4m_stream.tg` | Buffered and block-based YUV4MPEG2 output used by the editor and AVC decoder |
 | `dmiv/_vendor/h264/` | Tigr H.264 decoder snapshot |
@@ -64,6 +66,7 @@
 | `tests/faststart_ffmpeg.py` | External packet, time-base and timestamp comparison |
 | `tests/mp4_packets_smoke.py`, `tests/mp4_avc_smoke.py` | Packet spans, tables, AVC framing and malformed input checks |
 | `tests/h264_decode_ffmpeg.py` | FFmpeg frame oracle for Annex B, MP4 and MOV decode plus publication tests |
+| `tests/h264_encode_smoke.py`, `tests/h264_encode_api.tg` | Lossless AVC round trips, frame timing, cropped edges, syntax, budgets and publication |
 | `tests/flac_decode_smoke.py`, `tests/flac_decode_api.tg` | Lossless PCM, bit depths, block coding, speaker masks, integrity, byte budgets and publication |
 | `tests/y4m_edit_smoke.py`, `tests/y4m_edit_api.tg` | Independent planar oracle, FFmpeg filter comparison, metadata, output budget, large offsets and publication |
 | `tests/mp4_packets_ffmpeg.py` | External packet clocks, payload hashes and exact decoded frames |

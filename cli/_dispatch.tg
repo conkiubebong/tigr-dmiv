@@ -36,6 +36,7 @@ _H264_DECODE: int = 21
 _AVC_DECODE: int = 22
 _Y4M_EDIT: int = 23
 _FLAC_DECODE: int = 24
+_H264_ENCODE: int = 25
 
 def first_argument(args: list[str]) -> int:
     # Source runs and native Windows builds include an executable slot.
@@ -68,6 +69,7 @@ def command(args: list[str], first: int) -> int:
         print("       dmiv packets FILE TRACK")
         print("       dmiv avc-extract FILE TRACK OUTPUT")
         print("       dmiv h264-decode INPUT OUTPUT FPS_NUM FPS_DEN")
+        print("       dmiv h264-encode INPUT.y4m OUTPUT.h264 [--keyint FRAMES]")
         print("       dmiv avc-decode INPUT TRACK OUTPUT FPS_NUM FPS_DEN")
         print("       dmiv flac-decode INPUT OUTPUT")
         print("       dmiv y4m-edit INPUT OUTPUT [--crop X Y WIDTH HEIGHT] [--trim START COUNT] [--flip-v]")
@@ -138,6 +140,8 @@ def command(args: list[str], first: int) -> int:
         return _Y4M_EDIT
     if len(args) == first + 3 and args[first] == "flac-decode":
         return _FLAC_DECODE
+    if args[first] == "h264-encode" and (len(args) == first + 3 or len(args) == first + 5):
+        return _H264_ENCODE
     if len(args) == first + 3 and args[first] == "remux-mkv":
         return _REMUX_MKV
     if len(args) == first + 4 and args[first] == "remux-mkv" and args[first + 3] == "--media-clock":
@@ -538,6 +542,14 @@ def y4m_edit_options(args: list[str], first: int) -> Y4mEdit:
     return edit
 
 
+def h264_keyint(args: list[str], first: int) -> int:
+    if len(args) == first + 3:
+        return 60
+    if args[first + 3] != "--keyint":
+        raise ValueError("invalid H.264 encode option")
+    return _parse_index(args[first + 4], "H.264 keyframe interval")
+
+
 def run_cli(args: list[str], relocate: Callable[[str, str], None],
             export_image: Callable[[str, str], None], packets: Callable[[str, int], None],
             export_avc: Callable[[str, int, str], None], export_jpeg: Callable[[str, str, str, str], None],
@@ -549,7 +561,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             inspect_file: Callable[[str], None],
             remux: Callable[[str, str, bool], None], write_bmp: Callable[[str, str], None],
             store_raster: Callable[[ImageRaster, str], None], decode_h264: Callable[[str, int, str, int, int], None],
-            edit_y4m: Callable[[str, str, Y4mEdit], None], decode_flac: Callable[[str, str], None]) -> int:
+            edit_y4m: Callable[[str, str, Y4mEdit], None], decode_flac: Callable[[str, str], None],
+            encode_h264: Callable[[str, str, int], None]) -> int:
     first: int = first_argument(args)
     action: int = command(args, first)
     if action == _HELP:
@@ -591,6 +604,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             edit_y4m(args[first + 1], args[first + 2], edit)
         elif action == _FLAC_DECODE:
             decode_flac(args[first + 1], args[first + 2])
+        elif action == _H264_ENCODE:
+            encode_h264(args[first + 1], args[first + 2], h264_keyint(args, first))
         elif action == _REMUX_MKV:
             remux(args[first + 1], args[first + 2], len(args) == first + 4)
         else:

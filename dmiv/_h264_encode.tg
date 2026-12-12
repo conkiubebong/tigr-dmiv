@@ -1,0 +1,306 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._h264_encode_bits import _AnnexBWriter
+from ._media_input import _MediaInput
+from ._y4m_edit import _Y4mLayout, _frame_header, _line
+from ._y4m_output import _Y4mSink
+
+_MAX_BUFFERED_AVC_BYTES: int = 67108864
+
+
+class _AvcEncodeInput(_MediaInput):
+    def read_samples(self, data: list[int], at: int, count: int, dest: list[int], plane: int) -> None:
+        self.copy_chunk(data, at, count, dest)
+
+    def same_span(self, data: list[int], at: int, previous: int, count: int, plane: int) -> bool:
+        for i in range(count):
+            if self.octet(data, at + i) != self.octet(data, previous + i):
+                return False
+        return True
+
+
+def _gcd(a: int, b: int) -> int:
+    while b != 0:
+        remainder: int = a % b
+        a = b
+        b = remainder
+    return a
+
+
+def _level(mb_w: int, mb_h: int, rate_num: int, rate_den: int) -> int:
+    # High 4:4:4 Predictive VCL uses a 4000 bits/s unit for MaxBR.
+    # Budget for every block being PCM, with worst case RBSP escaping.
+    levels: list[int] = [41, 51, 61, 62]
+    max_fs: list[int] = [8192, 36864, 139264, 139264]
+    max_mbps: list[int] = [245760, 983040, 8355840, 16711680]
+    max_bps: list[int] = [200000000, 960000000, 1920000000, 3200000000]
+    frame_mbs: int = mb_w * mb_h
+    frame_bits: int = (592 * frame_mbs + 128 * mb_h + 256) * 8
+    for i in range(len(levels)):
+        max_fps: int = 172 if levels[i] < 60 else 300
+        if (frame_mbs <= max_fs[i] and mb_w * mb_w <= 8 * max_fs[i] and mb_h * mb_h <= 8 * max_fs[i] and
+                rate_num <= max_fps * rate_den and frame_mbs * rate_num <= max_mbps[i] * rate_den and
+                frame_bits * rate_num <= max_bps[i] * rate_den):
+            return levels[i]
+    raise ValueError("Y4M geometry or rate exceeds the supported H.264 level limits")
+
+
+class _AvcEncodePlan:
+    width: int
+    height: int
+    frame_bytes: int
+    mb_width: int
+    mb_height: int
+    level: int
+    rate_num: int
+    rate_den: int
+    aspect_num: int
+    aspect_den: int
+    location: int
+    full_range: int
+
+    def __init__(self, layout: _Y4mLayout) -> None:
+        self.width = layout.width
+        self.height = layout.height
+        self.rate_num = layout.rate_num
+        self.rate_den = layout.rate_den
+        self.aspect_num = layout.aspect_num
+        self.aspect_den = layout.aspect_den
+        self.location = -1
+        self.full_range = -1
+        if layout.interlace != "p" or layout.bytes_per_sample != 1 or layout.chroma_x != 2 or layout.chroma_y != 2:
+            raise ValueError("H.264 encoding requires progressive 8-bit YUV420 input")
+        if self.width > 8192 or self.height > 8192 or (self.width & 1) != 0 or (self.height & 1) != 0:
+            raise ValueError("H.264 YUV420 dimensions must be even and at most 8192")
+        if self.rate_num <= 0 or self.rate_den <= 0:
+            raise ValueError("H.264 encoding requires a positive Y4M frame rate")
+        if layout.color == "420paldv":
+            raise ValueError("H.264 encoding does not support PAL-DV chroma locations")
+        if layout.color == "420jpeg" or layout.color == "":
+            self.location = 1
+        elif layout.color == "420mpeg2":
+            self.location = 0
+        if self.aspect_num > 0 and self.aspect_den > 0:
+            common: int = _gcd(self.aspect_num, self.aspect_den)
+            self.aspect_num = self.aspect_num // common
+            self.aspect_den = self.aspect_den // common
+            if self.aspect_num > 65535 or self.aspect_den > 65535:
+                raise ValueError("Y4M pixel aspect ratio exceeds H.264 metadata limits")
+        for i in range(1, len(layout.tokens)):
+            token: str = layout.tokens[i]
+            if token.startswith("XCOLORRANGE="):
+                if token != "XCOLORRANGE=FULL" and token != "XCOLORRANGE=LIMITED":
+                    raise ValueError("invalid Y4M color range")
+                if self.full_range >= 0:
+                    raise ValueError("duplicate Y4M color range")
+                self.full_range = 1 if token == "XCOLORRANGE=FULL" else 0
+        self.mb_width = (self.width + 15) // 16
+        self.mb_height = (self.height + 15) // 16
+        self.level = _level(self.mb_width, self.mb_height, self.rate_num, self.rate_den)
+        self.frame_bytes = self.width * self.height * 3 // 2
+
+
+def _vui(bits: _AnnexBWriter, plan: _AvcEncodePlan) -> None:
+    if plan.aspect_num > 0 and plan.aspect_den > 0:
+        bits.put(1, 1)
+        if plan.aspect_num == plan.aspect_den:
+            bits.put(1, 8)
+        else:
+            bits.put(255, 8)
+            bits.put(plan.aspect_num, 16)
+            bits.put(plan.aspect_den, 16)
+    else:
+        bits.put(0, 1)
+    bits.put(0, 1)  # overscan_info_present_flag
+    if plan.full_range >= 0:
+        bits.put(1, 1)
+        bits.put(5, 3)  # unspecified video format
+        bits.put(plan.full_range, 1)
+        bits.put(0, 1)  # colour_description_present_flag
+    else:
+        bits.put(0, 1)
+    if plan.location >= 0:
+        bits.put(1, 1)
+        bits.ue(plan.location)
+        bits.ue(plan.location)
+    else:
+        bits.put(0, 1)
+    bits.put(1, 1)  # timing_info_present_flag
+    bits.put(plan.rate_den, 32)
+    bits.put(2 * plan.rate_num, 32)
+    bits.put(1, 1)  # fixed_frame_rate_flag
+    bits.put(0, 4)  # HRD flags, pic_struct_present_flag, bitstream_restriction_flag
+
+
+def _parameter_sets(bits: _AnnexBWriter, sink: _Y4mSink, plan: _AvcEncodePlan) -> None:
+    bits.start(0x67, sink)
+    bits.put(244, 8)  # High 4:4:4 Predictive permits 8-bit 4:2:0 and PCM without MinCR.
+    bits.put(0, 8)
+    bits.put(plan.level, 8)
+    bits.ue(0)  # SPS id
+    bits.ue(1)  # chroma_format_idc (4:2:0)
+    bits.ue(0)  # bit_depth_luma_minus8
+    bits.ue(0)  # bit_depth_chroma_minus8
+    bits.put(0, 2)  # transform bypass and scaling lists are absent
+    bits.ue(4)  # log2_max_frame_num_minus4
+    bits.ue(2)  # POC derived from frame_num
+    bits.ue(1)  # one reference
+    bits.put(0, 1)  # gaps_in_frame_num_value_allowed_flag
+    bits.ue(plan.mb_width - 1)
+    bits.ue(plan.mb_height - 1)
+    bits.put(3, 2)  # frame_mbs_only_flag and direct_8x8_inference_flag
+    crop_x: int = (16 * plan.mb_width - plan.width) // 2
+    crop_y: int = (16 * plan.mb_height - plan.height) // 2
+    if crop_x != 0 or crop_y != 0:
+        bits.put(1, 1)
+        bits.ue(0)
+        bits.ue(crop_x)
+        bits.ue(0)
+        bits.ue(crop_y)
+    else:
+        bits.put(0, 1)
+    bits.put(1, 1)  # vui_parameters_present_flag
+    _vui(bits, plan)
+    bits.end()
+    bits.start(0x68, sink)
+    bits.ue(0)  # PPS id
+    bits.ue(0)  # SPS id
+    bits.put(0, 2)  # CAVLC, no bottom-field POC
+    bits.ue(0)  # single slice group
+    bits.ue(0)  # default L0 reference count minus one
+    bits.ue(0)  # default L1 reference count minus one
+    bits.put(0, 3)  # no prediction weights
+    bits.ue(0)  # se(0) for initial QP
+    bits.ue(0)  # se(0) for initial QS
+    bits.ue(0)  # se(0) for chroma QP offset
+    bits.put(4, 3)  # deblocking control present, no constrained intra or redundant slices
+    bits.end()
+
+
+def _write_slice_header(bits: _AnnexBWriter, sink: _Y4mSink, first_mb: int,
+                        frame_num: int, idr_id: int) -> None:
+    key: bool = frame_num == 0
+    bits.start(0x65 if key else 0x41, sink)
+    bits.ue(first_mb)
+    bits.ue(7 if key else 5)  # I or P, shared by every slice of the frame
+    bits.ue(0)  # PPS id
+    bits.put(frame_num, 8)
+    if key:
+        bits.ue(idr_id)
+        bits.put(0, 2)  # keep pending output, short-term reference
+    else:
+        bits.put(0, 3)  # default L0, default order, sliding-window reference marking
+    bits.ue(0)  # se(0) slice QP delta
+    bits.ue(1)  # disable filtering to preserve reconstructed samples
+
+
+def _same_plane(source: _AvcEncodeInput, data: list[int], at: int, previous: int,
+                width: int, height: int, x: int, y: int, block: int, plane: int) -> bool:
+    count: int = min(block, width - x)
+    for row in range(y, min(y + block, height)):
+        offset: int = row * width + x
+        if not source.same_span(data, at + offset, previous + offset, count, plane):
+            return False
+    return True
+
+
+def _write_plane(bits: _AnnexBWriter, source: _AvcEncodeInput, data: list[int], row: list[int],
+                 at: int, width: int, height: int, x: int, y: int, block: int, plane: int) -> None:
+    count: int = min(block, width - x)
+    copied: int = -1
+    for subrow in range(block):
+        sample_y: int = min(y + subrow, height - 1)
+        if sample_y != copied:
+            source.read_samples(data, at + sample_y * width + x, count, row, plane)
+            if count < block:
+                last: int = row[count - 1]
+                row.resize(block)
+                for i in range(count, block):
+                    row[i] = last
+            copied = sample_y
+        bits.samples(row, block)
+
+
+def _picture(source: _AvcEncodeInput, data: list[int], plan: _AvcEncodePlan, at: int,
+             previous: int, frame_num: int, idr_id: int, bits: _AnnexBWriter, sink: _Y4mSink) -> None:
+    key: bool = frame_num == 0
+    width: int = plan.width
+    height: int = plan.height
+    y_size: int = width * height
+    u: int = at + y_size
+    v: int = u + y_size // 4
+    delta: int = previous - at
+    cw: int = width // 2
+    ch: int = height // 2
+    row: list[int] = []
+    whole_same: bool = not key and source.same_span(data, at, previous, plan.frame_bytes, 0)
+    for my in range(plan.mb_height):
+        _write_slice_header(bits, sink, my * plan.mb_width, frame_num, idr_id)
+        if whole_same:
+            bits.ue(plan.mb_width)
+        else:
+            skipped: int = 0
+            for mx in range(plan.mb_width):
+                x: int = 16 * mx
+                y: int = 16 * my
+                # Every skipped block has zero motion and references the previous frame.
+                # Other blocks are intra, so nothing can introduce a nonzero predictor.
+                if not key and (_same_plane(source, data, at, previous, width, height, x, y, 16, 0) and
+                                _same_plane(source, data, u, u + delta, cw, ch, x // 2, y // 2, 8, 1) and
+                                _same_plane(source, data, v, v + delta, cw, ch, x // 2, y // 2, 8, 2)):
+                    skipped += 1
+                    continue
+                if not key:
+                    bits.ue(skipped)
+                    skipped = 0
+                bits.ue(25 if key else 30)  # I_PCM in an I or P slice
+                bits.align()
+                _write_plane(bits, source, data, row, at, width, height, x, y, 16, 0)
+                _write_plane(bits, source, data, row, u, cw, ch, x // 2, y // 2, 8, 1)
+                _write_plane(bits, source, data, row, v, cw, ch, x // 2, y // 2, 8, 2)
+                bits.drain(sink)
+            if skipped > 0:
+                bits.ue(skipped)
+        bits.end()
+
+
+def _encode_y4m_avc(headers: _MediaInput, source: _AvcEncodeInput, data: list[int],
+                    keyint: int, sink: _Y4mSink) -> None:
+    if keyint < 1 or keyint > 256:
+        raise ValueError("H.264 keyframe interval must be between 1 and 256")
+    header: str = _line(headers, data, 0)
+    layout: _Y4mLayout = _Y4mLayout(header)
+    plan: _AvcEncodePlan = _AvcEncodePlan(layout)
+    at: int = len(header) + 1
+    if at >= headers.size:
+        raise ValueError("Y4M input contains no frames")
+    bits: _AnnexBWriter = _AnnexBWriter()
+    frame_num: int = 0
+    idr_id: int = 1
+    previous: int = 0
+    while at < headers.size:
+        marker: str = _frame_header(headers, data, at)
+        at += len(marker) + 1
+        if plan.frame_bytes > headers.size - at:
+            raise ValueError("truncated Y4M frame payload")
+        if frame_num == 0:
+            _parameter_sets(bits, sink, plan)
+            idr_id = 1 - idr_id
+        _picture(source, data, plan, at, previous, frame_num, idr_id, bits, sink)
+        previous = at
+        at += plan.frame_bytes
+        frame_num = (frame_num + 1) % keyint
+    bits.flush(sink)
+
+
+def y4m_h264_annexb(data: list[int], keyint: int = 60,
+                    max_output: int = _MAX_BUFFERED_AVC_BYTES) -> list[int]:
+    """Encode progressive 8-bit YUV420 Y4M to an owned, lossless H.264 Annex B stream.
+
+    The keyframe interval is measured in frames. PCM transports changed macroblocks,
+    while skipped blocks reproduce the previous frame. Malformed input, unsupported
+    layouts and an exceeded byte budget raise ValueError.
+    """
+    source: _AvcEncodeInput = _AvcEncodeInput(len(data))
+    sink: _Y4mSink = _Y4mSink(max_output, "buffered H.264 exceeds its output budget")
+    _encode_y4m_avc(source, source, data, keyint, sink)
+    return sink.take()

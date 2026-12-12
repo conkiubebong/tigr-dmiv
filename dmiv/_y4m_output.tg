@@ -7,18 +7,20 @@ _MAX_BUFFERED_Y4M_BYTES: int = 67108864
 class _Y4mSink:
     storage: list[list[int]]
     limit: int
+    limit_error: str
 
-    def __init__(self, limit: int) -> None:
+    def __init__(self, limit: int, limit_error: str = "buffered Y4M exceeds its output budget") -> None:
         self.storage = []
         output: list[int] = []
         self.storage.append(output)
         self.limit = limit
+        self.limit_error = limit_error
 
     def append(self, octets: list[int], start: int, count: int) -> None:
         output: list[int] = self.storage[0]
         at: int = len(output)
         if count > self.limit - at:
-            raise ValueError("buffered Y4M exceeds its output budget")
+            raise ValueError(self.limit_error)
         output.resize(at + count)
         output.copy_from(octets, start, at, count)
 

@@ -26,6 +26,7 @@ daomai build --release --strict --path . cli/linux.tg -o out/dmiv
 ./out/dmiv avc-decode movie.mp4 0 video.y4m 30000 1001
 ./out/dmiv flac-decode recording.flac recording.wav
 ./out/dmiv y4m-edit video.y4m clip.y4m --trim 24 48 --crop 32 16 640 360 --flip-v
+./out/dmiv h264-encode clip.y4m clip.h264 --keyint 60
 ./out/dmiv h264-decode video.h264 video-30fps.y4m 30 1
 daomai run --path . tests/probe.tg
 python3 tests/cli_smoke.py out/dmiv
@@ -44,6 +45,7 @@ python3 tests/matroska_ffprobe.py out/dmiv /path/to/ffmpeg /path/to/ffprobe
 python3 tests/remux_mkv_smoke.py out/dmiv --exclusive --sparse
 python3 tests/remux_mkv_ffprobe.py out/dmiv /path/to/ffmpeg /path/to/ffprobe
 python3 tests/h264_decode_ffmpeg.py run out/dmiv /path/to/ffmpeg --exclusive
+python3 tests/h264_encode_smoke.py out/dmiv --ffmpeg /path/to/ffmpeg --streaming
 python3 tests/mp4_avc_smoke.py out/dmiv
 python3 tests/faststart_smoke.py out/dmiv --streaming
 python3 tests/faststart_ffmpeg.py out/dmiv /path/to/ffmpeg
@@ -73,6 +75,7 @@ Build with the checkout on the import path or place the complete `dmiv/` directo
 - `probe_bmp(data)` returns `BmpInfo`, including source bit count and row order. `decode_bmp(data, max_pixels=16777216)` returns top-to-bottom RGB8 or RGBA8. `encode_pnm_bmp(data, max_pixels=16777216)` converts PGM, PPM or PAM with maxval 255 to BMP. `encode_bmp(data, width, height, channels, stride, max_pixels=16777216)` accepts a packed or padded Gray8, GrayAlpha8, RGB8 or RGBA8 byte buffer.
 - `probe_tiff(data, page_index=0)` reads classic TIFF or BigTIFF page metadata. `decode_tiff(data, page_index=0, max_pixels=16777216)` returns stored-order grayscale, RGB or alpha-bearing samples with a bound on the page and tile sizes. Sixteen-bit samples are big-endian. [TIFF source snapshot](dmiv/_vendor/tiff/README.md)
 - `encode_pnm_jpeg(data, quality=85, subsample_420=False, max_pixels=16777216)` accepts the octets of a single binary P5 or P6 raster with maxval 255. It returns baseline JPEG in an independently owned `bytearray`. Quality is 1 through 100, and 4:2:0 is available for P6. Invalid options, a malformed header, truncated or extra raster data, and a nonpositive or exceeded budget raise `ValueError`.
+- `y4m_h264_annexb(data, keyint=60, max_output=67108864)` encodes progressive 8-bit YUV420 Y4M into an owned list of Annex B octets. It borrows the input, retains all visible sample values and raises `ValueError` for invalid input, unsupported layouts or an exceeded byte budget.
 - `mp4_track_packets(data, track_index=0, max_packets=1000000)` returns an `Mp4PacketIndex` with time base, `Mp4SampleDescription` records and `Mp4Packet` records in decode order. The file offsets refer to the input octets. Each packet's `description` is a one-based index into the descriptions table. Invalid layouts and exceeded budgets raise `ValueError`.
 - `mp4_avc_annexb(data, track_index=0)` returns an AVC elementary stream in a new list of octets. It preserves the NAL units in decode order. Invalid tracks and malformed NAL lengths raise `ValueError`.
 - `probe_matroska(data)` returns `MatroskaInfo` and its `MatroskaTrack` entries in container order. Track metadata includes the EBML track number, codec ID, codec private byte span, coded width and height, audio sample rate rounded to Hz, channel count, codec delay and default frame duration.
@@ -132,6 +135,12 @@ The vendored Tigr decoder accepts the progressive 4:2:0 CAVLC subset with I and 
 `dmiv flac-decode INPUT OUTPUT` decodes native FLAC to integer PCM RIFF WAVE. It handles 4–32 bits and one to eight channels, including fixed and variable block sizes, constant and verbatim subframes, fixed and linear predictors, both Rice methods, wasted bits and the three stereo decorrelation modes. WAVEFORMATEXTENSIBLE output preserves valid-bit depth and speaker masks when required. Frame headers and payloads are checked with CRC-8 and CRC-16 and the declared sample count is checked when present. [FLAC specification](https://www.rfc-editor.org/rfc/rfc9639.html)
 
 Windows and Linux x64 read from a 1 MiB input page and reuse one output PCM block. They finalize the WAVE header after decoding and publish the completed file exclusively. The portable CLI buffers output with a 64 MiB budget. `flac_to_wave(data, max_output=67108864)` takes a byte list and returns an owned byte list. `probe_flac(data)` reads metadata into `FlacInfo`, with `sample_count == 0` representing an unknown count. Invalid input and outputs beyond the RIFF or buffered size limits raise `ValueError`. The input format starts with the native `fLaC` marker. Whole-stream validation uses the frame checks and the sample count. The pinned compiler retains allocations when a long-running caller repeatedly catches decode errors.
+
+### Lossless H.264 encode
+
+`dmiv h264-encode INPUT.y4m OUTPUT.h264 [--keyint FRAMES]` reads progressive 8-bit YUV420 frames with even dimensions and a positive frame rate. The encoder writes H.264 High 4:4:4 Predictive profile with 4:2:0 samples. It writes PCM for changed macroblocks and uses zero-motion skips for equal macroblocks between keyframes. This preserves the exact stored samples. Repeated and locally changing frames compress well. Full-motion frames can produce a larger file than a general-purpose lossless encoder. [ITU-T H.264](https://www.itu.int/rec/T-REC-H.264/)
+
+The keyframe interval is 1 through 256 frames and defaults to 60. Use 1 for independent frames. Parameter sets repeat at keyframes and carry the source rate, display dimensions and representable aspect, chroma-location and color-range metadata. The level is chosen for worst-case PCM throughput for the declared geometry and rate. The Windows and Linux x64 CLI use bounded paged input and publish the output exclusively after successful encoding. The portable CLI uses the buffered API.
 
 ### Lossless YUV4MPEG2 edits
 

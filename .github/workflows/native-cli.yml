@@ -126,6 +126,9 @@ jobs:
           python "$tests/image_find_smoke.py" "$executable"
           python "$tests/png_smoke.py" "$executable"
           python "$tests/mp4_avc_smoke.py" "$executable"
+          if [[ "$TARGET" != linux-x64 ]]; then
+            python "$tests/h264_encode_smoke.py" "$executable"
+          fi
           if [[ "$TARGET" == linux-x64 ]]; then
             python "$tests/mp4_packets_smoke.py" "$executable" --sparse
             python "$tests/mp4_fragments_smoke.py" "$executable" --sparse
@@ -185,6 +188,7 @@ jobs:
           fi
           python tests/mp4_packets_ffmpeg.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg"
           python tests/h264_decode_ffmpeg.py run "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg" --exclusive
+          python tests/h264_encode_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --streaming
           python tests/y4m_edit_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --exclusive --sparse
           python tests/flac_decode_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --exclusive
           python tests/mp4_fragments_ffprobe.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg" "$(command -v ffprobe)"

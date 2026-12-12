@@ -52,7 +52,7 @@ def _integer(value: str) -> int:
     return number
 
 
-def _ratio(value: str) -> None:
+def _ratio(value: str) -> tuple[int, int]:
     terms: list[str] = value.split(":")
     if len(terms) != 2:
         raise ValueError("invalid Y4M header ratio")
@@ -60,6 +60,7 @@ def _ratio(value: str) -> None:
     denominator: int = _integer(terms[1])
     if numerator > 0 and denominator == 0:
         raise ValueError("invalid Y4M header ratio")
+    return (numerator, denominator)
 
 
 def _extended_depth(depth: str) -> bool:
@@ -76,6 +77,10 @@ class _Y4mLayout:
     chroma_x: int
     chroma_y: int
     planes: int
+    rate_num: int
+    rate_den: int
+    aspect_num: int
+    aspect_den: int
 
     def __init__(self, line: str) -> None:
         self.tokens = line.split(" ")
@@ -87,6 +92,10 @@ class _Y4mLayout:
         self.chroma_x = 1
         self.chroma_y = 1
         self.planes = 3
+        self.rate_num = 0
+        self.rate_den = 0
+        self.aspect_num = 0
+        self.aspect_den = 0
         if len(self.tokens) == 0 or self.tokens[0] != "YUV4MPEG2":
             raise ValueError("invalid YUV4MPEG2 stream signature")
         rate: bool = False
@@ -112,12 +121,16 @@ class _Y4mLayout:
             elif tag == "F":
                 if rate:
                     raise ValueError("duplicate Y4M frame rate")
-                _ratio(value)
+                rate_num, rate_den = _ratio(value)
+                self.rate_num = rate_num
+                self.rate_den = rate_den
                 rate = True
             elif tag == "A":
                 if aspect:
                     raise ValueError("duplicate Y4M pixel aspect ratio")
-                _ratio(value)
+                aspect_num, aspect_den = _ratio(value)
+                self.aspect_num = aspect_num
+                self.aspect_den = aspect_den
                 aspect = True
         if self.width == 0 or self.height == 0:
             raise ValueError("Y4M requires width and height")

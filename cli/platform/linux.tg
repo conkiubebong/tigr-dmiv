@@ -2,6 +2,7 @@
 import mem
 from dmiv._flac_stream import _seekable_flac_probe, _write_flac_wave
 from dmiv._h264_stream import _write_h264_y4m
+from dmiv._h264_encode_stream import _H264_ENCODE_BUFFER_BYTES, _write_y4m_avc
 from dmiv._y4m_edit import Y4mEdit
 from dmiv._y4m_stream import _Y4M_EDIT_BUFFER_BYTES, _write_y4m_edit
 from dmiv._image import _RasterOutput
@@ -265,6 +266,26 @@ def h264_decode_file(path: str, track: int, target: str, numerator: int, denomin
                 _write_h264_y4m(source, output.fd, size, buffer, track, numerator, denominator, _read_exact, _write_exact)
                 if _input_size(source) != size:
                     raise ValueError("source size changed during H.264 decoding")
+                output.publish()
+            finally:
+                output.discard()
+        finally:
+            mem.free(buffer)
+    finally:
+        _close(i32(source))
+
+
+def h264_encode_file(path: str, target: str, keyint: int) -> None:
+    source: int = _open_input(path)
+    try:
+        size: int = _input_size(source)
+        buffer: int = mem.alloc(_H264_ENCODE_BUFFER_BYTES)
+        try:
+            output: _Output = _Output(target)
+            try:
+                _write_y4m_avc(source, output.fd, size, buffer, keyint, _read_exact, _write_exact)
+                if _input_size(source) != size:
+                    raise ValueError("source size changed during H.264 encoding")
                 output.publish()
             finally:
                 output.discard()

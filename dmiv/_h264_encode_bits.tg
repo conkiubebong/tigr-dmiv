@@ -1,0 +1,99 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._y4m_output import _Y4mSink
+
+_AVC_WRITE_CHUNK: int = 65536
+
+
+class _AnnexBWriter:
+    """Sends bounded chunks of NAL octets to a sink."""
+    buffer: list[int]
+    used: int
+    byte: int
+    bits: int
+    zeros: int
+
+    def __init__(self) -> None:
+        self.buffer = []
+        # A slice header or escaped PCM macroblock fits in the extra space.
+        self.buffer.resize(_AVC_WRITE_CHUNK + 1024)
+        self.used = 0
+        self.byte = 0
+        self.bits = 0
+        self.zeros = 0
+
+    def flush(self, sink: _Y4mSink) -> None:
+        if self.used != 0:
+            sink.append(self.buffer, 0, self.used)
+            self.used = 0
+
+    def drain(self, sink: _Y4mSink) -> None:
+        if self.used >= _AVC_WRITE_CHUNK:
+            self.flush(sink)
+
+    def start(self, header: int, sink: _Y4mSink) -> None:
+        self.drain(sink)
+        at: int = self.used
+        self.buffer[at] = 0
+        self.buffer[at + 1] = 0
+        self.buffer[at + 2] = 0
+        self.buffer[at + 3] = 1
+        self.buffer[at + 4] = header
+        self.used += 5
+        self.zeros = 0
+
+    def octet(self, value: int) -> None:
+        if self.zeros == 2 and value <= 3:
+            self.buffer[self.used] = 3
+            self.used += 1
+            self.zeros = 0
+        self.buffer[self.used] = value
+        self.used += 1
+        if value == 0:
+            self.zeros += 1
+        else:
+            self.zeros = 0
+
+    def samples(self, row: list[int], count: int) -> None:
+        # Keep the output cursor and escape state local across a PCM row.
+        out: list[int] = self.buffer
+        used: int = self.used
+        zeros: int = self.zeros
+        for i in range(count):
+            value: int = row[i]
+            if zeros == 2 and value <= 3:
+                out[used] = 3
+                used += 1
+                zeros = 0
+            out[used] = value
+            used += 1
+            zeros = zeros + 1 if value == 0 else 0
+        self.used = used
+        self.zeros = zeros
+
+    def put(self, value: int, count: int) -> None:
+        remaining: int = count
+        while remaining != 0:
+            take: int = min(remaining, 8 - self.bits)
+            remaining -= take
+            self.byte = (self.byte << take) | ((value >> remaining) & ((1 << take) - 1))
+            self.bits += take
+            if self.bits == 8:
+                self.octet(self.byte)
+                self.bits = 0
+                self.byte = 0
+
+    def ue(self, value: int) -> None:
+        code: int = value + 1
+        lead: int = 0
+        while code >> (lead + 1) > 0:
+            lead += 1
+        self.put(0, lead)
+        self.put(code, lead + 1)
+
+    def align(self) -> None:
+        if self.bits != 0:
+            self.put(0, 8 - self.bits)
+
+    def end(self) -> None:
+        self.put(1, 1)
+        self.align()

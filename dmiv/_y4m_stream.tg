@@ -34,8 +34,7 @@ class _FileY4mSink(_Y4mSink):
         while at < end:
             take: int = min(end - at, _COPY_BYTES - self.pending)
             dest: int = self.buffer + self.pending
-            for i in range(take):
-                mem.write_u8(dest + i, octets[at + i])
+            mem.write_u8s(dest, octets, at, take)
             self.pending += take
             at += take
             if self.pending == _COPY_BYTES:
