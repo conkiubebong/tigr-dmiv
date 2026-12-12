@@ -89,6 +89,8 @@ The parser follows the public [RIFF description](https://learn.microsoft.com/en-
 
 `dmiv image-crop INPUT X Y WIDTH HEIGHT OUTPUT` copies a rectangle within the image. `dmiv image-resize INPUT WIDTH HEIGHT OUTPUT` shrinks it by exact area averaging. Both accept JPEG, PNG, GIF, TIFF and binary PGM, PPM or PAM, and write PGM, PPM or PAM. Coordinates use stored pixel order. With GIF or TIFF the operations select the first display frame or page. Resize weights color by alpha when present.
 
+For a local Gray8 or Gray16 PGM or grayscale PAM with the target at half the width and height, the Windows and Linux x64 CLI processes blocks of row pairs through one 1 MiB buffer. It averages each 2×2 block with one rounding step and writes PGM at the input depth. The Gray16 output stores samples most significant byte first. [Netpbm PGM](https://netpbm.sourceforge.net/doc/pgm.html)
+
 `dmiv image-over BACKGROUND FOREGROUND X Y OUTPUT` composites the foreground using straight-alpha source-over and writes RGBA PAM. It accepts the same inputs as crop and resize. Windows and Linux x64 stream same-depth RGBA PAM by row for headers the prefix reader supports.
 
 `dmiv tiff-page document.tif 1 page.pgm` exports the second TIFF page as binary PGM, PPM or PAM. It reports `page_index`, stored `orientation` and output `sample_depth` in JSON. Use `image-decode` to export the first page. TIFF supports classic and BigTIFF files using strips or tiles with uncompressed, PackBits, LZW or Deflate data. The CLI reads the TIFF file into memory and keeps the stored orientation in the exported raster. [TIFF source snapshot](dmiv/_vendor/tiff/README.md)

@@ -2,10 +2,12 @@
 """Check native crop and exact area resize across inputs and sample depths."""
 
 import argparse
+from array import array
 from concurrent.futures import ThreadPoolExecutor
 from itertools import product
 from pathlib import Path
 import subprocess
+from sys import byteorder
 from tempfile import TemporaryDirectory
 
 import gif_smoke
@@ -51,6 +53,64 @@ def area(raster, width, height, depth, channels, dw, dh):
     return pack(converted, step)
 
 
+def half_gray(raster, width, height, depth):
+    samples = raster
+    if depth == 16:
+        samples = array("H")
+        samples.frombytes(raster)
+        if byteorder == "little":
+            samples.byteswap()
+    means = ((samples[top+x] + samples[top+x+1] + samples[top+width+x] + samples[top+width+x+1] + 2) // 4
+             for top in range(0, width * height, 2 * width) for x in range(0, width, 2))
+    if depth == 8:
+        return bytes(means)
+    output = array("H", means)
+    if byteorder == "little":
+        output.byteswap()
+    return output.tobytes()
+
+
+def check_gray_half(source, output, run, exclusive):
+    cases = [(width, 6, 8) for width in (2, 4, 6, 8, 10, 12, 14, 18)]
+    cases.extend(((10, 6, 16), (1022, 1032, 8), (65534, 10, 16)))
+    for width, height, depth in cases:
+        pixels = bytes(((i * 53) ^ (i >> 4) ^ (i >> 12)) & 255
+                       for i in range(width * height * (depth // 8)))
+        encoded = portable_map(width, height, 1, depth, pixels)
+        if width == 2:
+            encoded = b"P5\n#" + b"x" * 5000 + b"\n2 6\n255\r\n" + pixels
+        elif width == 10:
+            maximum = (1 << depth) - 1
+            encoded = (f"P7\r\nWIDTH {width}\r\nHEIGHT {height}\r\nDEPTH 1\r\n"
+                       f"MAXVAL {maximum}\r\nTUPLTYPE GRAYSCALE\r\nENDHDR\r\n").encode() + pixels
+        source.write_bytes(encoded)
+        expected = portable_map(width // 2, height // 2, 1, depth, half_gray(pixels, width, height, depth))
+        result = run("image-resize", width // 2, height // 2)
+        assert result.returncode == 0 and not result.stderr and not result.stdout, result
+        assert output.read_bytes() == expected, (width, height, depth)
+        assert source.read_bytes() == encoded
+        output.unlink()
+
+    source.write_bytes(b"P5\r\n2 2\r\n255\r\n\x00\x00\xff\xff")
+    original = source.read_bytes()
+    expected = portable_map(1, 1, 1, 8, b"\x80")
+    assert run("image-resize", 1, 1, output=source).returncode == 1
+    assert source.read_bytes() == original
+    if exclusive:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: run("image-resize", 1, 1), range(2)))
+        assert sorted(result.returncode for result in results) == [0, 1], results
+        assert output.read_bytes() == expected
+        assert set(output.parent.iterdir()) == {source, output}
+        output.unlink()
+    single_separator = b"P5\n2 2\n255\n\x00\x00\xff\xff"
+    for malformed in (single_separator[:-1], single_separator + b"\x00"):
+        source.write_bytes(malformed)
+        failed = run("image-resize", 1, 1)
+        assert failed.returncode == 1 and failed.stderr and not output.exists(), failed
+    return len(cases)
+
+
 def check(exe, folder, exclusive, ffmpeg, pillow):
     source = folder / "ảnh nguồn"
     out = folder / "ảnh xuất.pnm"
@@ -84,7 +144,7 @@ def check(exe, folder, exclusive, ffmpeg, pillow):
             with Image.open(source) as image:
                 assert image.crop((x, y, x + w, y + h)).tobytes() == expected
 
-    tested = 0
+    tested = check_gray_half(source, out, run, exclusive)
     for depth, channels in product((8, 16), range(1, 5)):
         width, height = 7, 5
         vals = ((i * 727 + 5461 + (i // 11) * 3) % (1 << depth) for i in range(width * height * channels))

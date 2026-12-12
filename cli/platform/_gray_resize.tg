@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from _dispatch import _parse_index
+from dmiv._image import _pnm_header
+from dmiv._pnm import _RasterLayout
+from dmiv._stream import _COPY_BYTES
+from ._pnm import write_pnm_header
+
+
+def matches_gray_half(layout: _RasterLayout, args: list[str], first: int) -> bool:
+    if layout.channels != 1:
+        return False
+    width: int = _parse_index(args[first + 2], "resize width")
+    height: int = _parse_index(args[first + 3], "resize height")
+    return layout.width == width * 2 and layout.height == height * 2
+
+
+def _gray8_row(top: int, bottom: int, output: int, count: int) -> None:
+    # On little-endian x64, each 16-bit lane receives a 2x2 sum plus two.
+    # A lane is at most 1022, and the result mask isolates each mean byte.
+    bytes_in_lanes: int = 0x00ff00ff00ff00ff
+    end: int = count & -8
+    at: int = 0
+    for x in range(0, end, 8):
+        upper: int = mem.read_u64(top + x)
+        lower: int = mem.read_u64(bottom + x)
+        even: int = (upper & bytes_in_lanes) + (lower & bytes_in_lanes)
+        odd: int = ((upper >> 8) & bytes_in_lanes) + ((lower >> 8) & bytes_in_lanes)
+        means: int = ((even + odd + 0x0002000200020002) >> 2) & bytes_in_lanes
+        pairs: int = (means | (means >> 8)) & 0x0000ffff0000ffff
+        mem.write_u32(output + at, (pairs | (pairs >> 16)) & 0xffffffff)
+        at += 4
+    for x2 in range(end, count, 2):
+        hi: int = mem.read_u16(top + x2)
+        lo: int = mem.read_u16(bottom + x2)
+        total: int = (hi & 255) + (hi >> 8) + (lo & 255) + (lo >> 8)
+        mem.write_u8(output + at, (total + 2) >> 2)
+        at += 1
+
+
+def _gray16_row(top: int, bottom: int, output: int, count: int) -> None:
+    at: int = 0
+    for x in range(0, count, 4):
+        upper: int = mem.read_u32(top + x)
+        lower: int = mem.read_u32(bottom + x)
+        high: int = (upper & 255) + ((upper >> 16) & 255) + (lower & 255) + ((lower >> 16) & 255)
+        low: int = ((upper >> 8) & 255) + (upper >> 24) + ((lower >> 8) & 255) + (lower >> 24)
+        mean: int = ((high << 8) + low + 2) >> 2
+        mem.write_u16(output + at, (mean >> 8) | ((mean & 255) << 8))
+        at += 2
+
+
+def _half_rows(buffer: int, stride: int, pairs: int, depth: int) -> None:
+    top: int = buffer
+    target: int = buffer
+    for row in range(pairs):
+        bottom: int = top + stride
+        if depth == 8:
+            _gray8_row(top, bottom, target, stride)
+        else:
+            _gray16_row(top, bottom, target, stride)
+        top = bottom + stride
+        target += stride // 2
+
+
+def write_gray_half(source: int, target: int, buffer: int, layout: _RasterLayout,
+                    read: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
+    """Halve a validated single-channel Netpbm raster through a 1 MiB buffer."""
+    height: int = layout.height // 2
+    header: str = _pnm_header(layout.width // 2, height, 1, layout.depth)
+    write_pnm_header(target, buffer, header, write)
+    stride: int = layout.width * (layout.depth // 8)
+    pair_bytes: int = stride * 2
+    # The parser caps Netpbm widths at 65535, so two Gray16 rows always fit.
+    capacity: int = _COPY_BYTES // pair_bytes
+    row: int = 0
+    while row < height:
+        pairs: int = min(capacity, height - row)
+        read(source, buffer, layout.start + row * pair_bytes, pairs * pair_bytes)
+        # Compact into the prefix. Each result byte overwrites storage already read.
+        _half_rows(buffer, stride, pairs, layout.depth)
+        write(target, buffer, pairs * (stride // 2))
+        row += pairs

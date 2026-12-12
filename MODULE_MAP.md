@@ -30,6 +30,7 @@
 | `cli/linux.tg`, `cli/windows.tg` | Streaming CLI entry points |
 | `cli/platform/linux.tg`, `cli/platform/windows.tg` | Seekable file handles, synchronous block I/O and exclusive publication |
 | `cli/platform/_pnm.tg` | Bounded PGM, PPM and PAM output for the desktop writers |
+| `cli/platform/_gray_resize.tg` | Packed row-pair averaging and buffered Gray8 and Gray16 Netpbm resizing |
 | `packaging/bundle.py` | Portable archives, identity and checksum verification |
 | `tests/probe.tg` | Public API fixtures for metadata and malformed files |
 | `tests/cli_smoke.py` | Native CLI contract and Unicode filename checks |

@@ -8,11 +8,12 @@ from dmiv._mp4_packets import Mp4PacketIndex
 from dmiv._mkv_mux import _MkvPlan
 from dmiv._probe import _matroska_media_info
 from dmiv._stream import _COPY_BYTES, _Plan, _read_mkv_plan, _read_packet_index, _read_plan, _write_avc_track, _write_mkv_plan, _write_plan
-from _dispatch import _IMAGE_CROP, _IMAGE_OVER, CropRequest, _position, crop_request, decode_file, decode_gif_file, decode_tiff_file, encode_file, encode_gif_files, encode_png_file, print_gif_frame, print_tiff_page, transform_file
+from _dispatch import _IMAGE_CROP, _IMAGE_OVER, _IMAGE_RESIZE, CropRequest, _position, crop_request, decode_file, decode_gif_file, decode_tiff_file, encode_file, encode_gif_files, encode_png_file, print_gif_frame, print_tiff_page, transform_file
 from ._pnm import CropPlan, read_crop_plan, read_netpbm_layout, write_byte_list, write_crop, write_octets, write_pnm, write_transformed
 from dmiv._transforms import ImageRaster
 from dmiv._pnm import _RasterLayout
 from ._pam_over import write_pam_over
+from ._gray_resize import matches_gray_half, write_gray_half
 from _dispatch import print_matroska_packets, print_packets, print_probe, probe
 
 @extern("C", dll="libc.so.6", name="open")
@@ -348,10 +349,36 @@ def _pam_over_file(args: list[str], first: int) -> bool:
     finally:
         _close(i32(source))
 
+def _resize_gray_file(args: list[str], first: int) -> bool:
+    source: int = _open_input(args[first + 1])
+    try:
+        buffer: int = mem.alloc(_COPY_BYTES)
+        try:
+            size: int = _input_size(source)
+            layout: _RasterLayout = read_netpbm_layout(source, size, buffer, _read_exact)
+            if not matches_gray_half(layout, args, first):
+                return False
+            output: _Output = _Output(args[len(args) - 1])
+            try:
+                write_gray_half(source, output.fd, buffer, layout, _read_exact, _write_exact)
+                if _input_size(source) != size:
+                    raise ValueError("media input size changed during resize")
+                output.publish()
+            finally:
+                output.discard()
+            return True
+        finally:
+            mem.free(buffer)
+    finally:
+        _close(i32(source))
+
+
 def image_transform_file(args: list[str], first: int, action: int) -> None:
     if action == _IMAGE_OVER and _pam_over_file(args, first):
         return
     if action == _IMAGE_CROP and _crop_from_file(args, first):
+        return
+    if action == _IMAGE_RESIZE and _resize_gray_file(args, first):
         return
     image: ImageRaster = transform_file(args, first, action)
     buffer: int = mem.alloc(_COPY_BYTES)
