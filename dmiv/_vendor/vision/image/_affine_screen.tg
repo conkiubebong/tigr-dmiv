@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from math import sqrt
+from ._affine_peak import _PeakAnchors, _confirms
+from ._match_nms import CorrelationMatch
+
+
+class _ScreenTemplate:
+    width: int
+    height: int
+    stride: int
+    count: int
+    total: int
+    energy: int
+
+    def __init__(self, needle: bytearray, width: int, height: int, stride: int) -> None:
+        self.width = width
+        self.height = height
+        self.stride = stride
+        self.count = width * height
+        self.total = 0
+        square: int = 0
+        for y in range(height):
+            row: int = y * stride
+            for x in range(width):
+                value: int = int(needle[row + x])
+                self.total += value
+                square += value * value
+        # The caller bounds count so exact centered sums fit in signed 64 bits.
+        self.energy = self.count * square - self.total * self.total
+
+    def score(self, image: bytearray, at: int, stride: int, needle: bytearray) -> float:
+        total: int = 0
+        square: int = 0
+        dot: int = 0
+        for y in range(self.height):
+            row: int = at + y * stride
+            ref: int = y * self.stride
+            for x in range(self.width):
+                value: int = int(image[row + x])
+                total += value
+                square += value * value
+                dot += value * int(needle[ref + x])
+        energy: int = self.count * square - total * total
+        if energy == 0:
+            return 0.0
+        score: float = float(self.count * dot - total * self.total) / sqrt(float(energy) * float(self.energy))
+        if score > 1.0 - 0.000000000001:
+            return 1.0
+        return max(-1.0, score)
+
+
+class _ScreenSeed:
+    offset: int
+    score: float
+    perfect: bool
+
+    def __init__(self, offset: int, score: float, perfect: bool = False) -> None:
+        self.offset = offset
+        self.score = score
+        self.perfect = perfect
+
+
+def _screen_seed(image: bytearray, width: int, height: int, stride: int, needle: bytearray,
+                 template: _ScreenTemplate, anchors: _PeakAnchors, floor: float) -> _ScreenSeed:
+    # Continue looking for perfect affine matches after the tentative scoring
+    # budget is spent. A near match is only an incumbent for the certified scan.
+    budget: int = min(512, max(1, width * height // template.count))
+    tolerance: int = anchors.span * 3
+    for y in range(height - template.height + 1):
+        row: int = y * stride
+        low: int = row + anchors.low
+        high: int = row + anchors.high
+        probe: int = row + anchors.check
+        for x in range(width - template.width + 1):
+            base: int = int(image[low + x])
+            scale: int = int(image[high + x]) - base
+            if scale <= 0 or (int(image[probe + x]) - base) * anchors.span != anchors.delta * scale:
+                continue
+            at: int = row + x
+            if _confirms(image, at, stride, needle, template.width, template.height, template.stride, anchors, base, scale):
+                return _ScreenSeed(at, 1.0, True)
+            if budget > 0:
+                residual: int = (int(image[at + anchors.check2]) - base) * anchors.span - anchors.delta2 * scale
+                if abs(residual) <= tolerance:
+                    score: float = template.score(image, at, stride, needle)
+                    if score >= floor:
+                        return _ScreenSeed(at, score)
+                    budget -= 1
+    return _ScreenSeed(-1, -1.0)
+
+
+def _weight_square(span: int, delta: int) -> int:
+    return span * span + delta * delta + (span - delta) * (span - delta)
+
+
+class _ScreenLimits:
+    first: list[int]
+    second: list[int]
+    ordered: bool
+
+    def __init__(self, template: _ScreenTemplate, anchors: _PeakAnchors, floor: float) -> None:
+        self.first = []
+        self.second = []
+        # Each triple annihilates both the template and a constant image.
+        # Cauchy-Schwarz then bounds |residual| by |w| sqrt((1-rho²) Vx).
+        rho: float = floor - 0.0000000001
+        orthogonal: float = sqrt(1.0 - rho * rho)
+        variance_root: float = sqrt(float(template.count) * 16256.25)
+        needle_root: float = sqrt(float(template.energy) / float(template.count))
+        # Separating the observed dark and bright samples gives a lower bound
+        # on their difference: d >= (rho * span / sqrt(Vt) - sqrt(2) *
+        # sqrt(1-rho²)) sqrt(Vx). For a positive coefficient this also bounds
+        # the candidate variance using just d, without scanning the window.
+        slope: float = rho * float(anchors.span) / needle_root - sqrt(2.0) * orthogonal - 0.0000000001
+        self.ordered = slope > 0.0
+        weight1: float = sqrt(float(_weight_square(anchors.span, anchors.delta))) * orthogonal
+        weight2: float = sqrt(float(_weight_square(anchors.span, anchors.delta2))) * orthogonal
+        for scale in range(256):
+            root: float = variance_root
+            if self.ordered:
+                root = min(root, float(scale) / slope)
+            self.first.append(int(weight1 * root) + 1)
+            self.second.append(int(weight2 * root) + 1)
+
+
+def _scan_screened(image: bytearray, width: int, height: int, stride: int, needle: bytearray,
+                   template: _ScreenTemplate, anchors: _PeakAnchors, floor: float,
+                   find_all: bool) -> list[CorrelationMatch]:
+    limits: _ScreenLimits = _ScreenLimits(template, anchors, floor)
+    best_x: int = -1
+    best_y: int = -1
+    best: float = -1.0
+    result: list[CorrelationMatch] = []
+    for y in range(height - template.height + 1):
+        row: int = y * stride
+        low: int = row + anchors.low
+        high: int = row + anchors.high
+        probe1: int = row + anchors.check
+        probe2: int = row + anchors.check2
+        for x in range(width - template.width + 1):
+            base: int = int(image[low + x])
+            scale: int = int(image[high + x]) - base
+            if limits.ordered and scale <= 0:
+                continue
+            bucket: int = abs(scale)
+            if abs((int(image[probe1 + x]) - base) * anchors.span - anchors.delta * scale) <= limits.first[bucket]:
+                if abs((int(image[probe2 + x]) - base) * anchors.span - anchors.delta2 * scale) <= limits.second[bucket]:
+                    at: int = row + x
+                    score: float = template.score(image, at, stride, needle)
+                    if score >= floor:
+                        if find_all:
+                            result.append(CorrelationMatch(x, y, score))
+                        elif score > best:
+                            if score == 1.0:
+                                result.append(CorrelationMatch(x, y, score))
+                                return result
+                            best_x = x
+                            best_y = y
+                            best = score
+    if best_x >= 0:
+        result.append(CorrelationMatch(best_x, best_y, best))
+    return result

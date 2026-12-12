@@ -5,17 +5,21 @@ class _PeakAnchors:
     low: int
     high: int
     check: int
+    check2: int
     base: int
     span: int
     delta: int
+    delta2: int
 
     def __init__(self, needle: bytearray, width: int, height: int, needle_stride: int, image_stride: int) -> None:
         self.low = 0
         self.high = 0
         self.check = 0
+        self.check2 = 0
         self.base = int(needle[0])
         self.span = 0
         self.delta = 0
+        self.delta2 = 0
         high_value: int = self.base
         for y in range(height):
             a: int = y * needle_stride
@@ -29,16 +33,19 @@ class _PeakAnchors:
                     high_value = value
                     self.high = b + x
         self.span = high_value - self.base
-        self.check = self.low
-        for y in range(height):
-            a2: int = y * needle_stride
-            b2: int = y * image_stride
-            for x in range(width):
-                index: int = b2 + x
-                if index != self.low and index != self.high:
-                    self.check = index
-                    self.delta = int(needle[a2 + x]) - self.base
-                    return
+        self.check = self._pick(width, height, image_stride, width * height // 2, self.low)
+        self.check2 = self._pick(width, height, image_stride, width * height // 4, self.check)
+        self.delta = int(needle[self.check // image_stride * needle_stride + self.check % image_stride]) - self.base
+        self.delta2 = int(needle[self.check2 // image_stride * needle_stride + self.check2 % image_stride]) - self.base
+
+    def _pick(self, width: int, height: int, stride: int, start: int, skip: int) -> int:
+        count: int = width * height
+        for i in range(count):
+            index: int = (start + i) % count
+            offset: int = index // width * stride + index % width
+            if offset != self.low and offset != self.high and offset != skip:
+                return offset
+        return self.low
 
 
 def _confirms(image: bytearray, offset: int, stride: int, needle: bytearray, width: int, height: int,
@@ -53,9 +60,8 @@ def _confirms(image: bytearray, offset: int, stride: int, needle: bytearray, wid
 
 
 def _affine_peak(image: bytearray, width: int, height: int, stride: int, needle: bytearray,
-                 tw: int, th: int, ts: int) -> int:
+                 tw: int, th: int, ts: int, anchors: _PeakAnchors) -> int:
     """Return the first position whose normalized correlation is exactly one."""
-    anchors: _PeakAnchors = _PeakAnchors(needle, tw, th, ts, stride)
     for y in range(height - th + 1):
         start: int = y * stride
         for x in range(width - tw + 1):

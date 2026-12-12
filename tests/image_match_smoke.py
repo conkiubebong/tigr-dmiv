@@ -53,6 +53,18 @@ def verify(dmiv, directory):
     # RGB bytes outside every box, label and center are copied unmodified.
     assert buffer[:3] == bytes((scene[0],) * 3)
 
+    # Both replicas are near matches. The later, cleaner replica must win
+    # even when the earlier window supplies the first high search score.
+    scene[11 * width + 6] += 11
+    scene[20 * width + 36] += 4
+    screen.write_bytes(png(width, height, rgba(scene)))
+    best = json.loads(execute(dmiv, "image-match", screen, template, "--best"))
+    assert len(best) == 1 and (best[0]["x"], best[0]["y"]) == (36, 20)
+    assert best[0]["confidence"] >= 0.9997
+    all_hits = json.loads(execute(dmiv, "image-match", screen, template, "--threshold", "0.9997"))
+    assert [(hit["x"], hit["y"]) for hit in all_hits] == [(36, 20), (6, 11)]
+
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
