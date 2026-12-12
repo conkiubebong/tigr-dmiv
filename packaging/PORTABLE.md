@@ -6,6 +6,7 @@ Extract the entire bundle. Open a terminal in the extracted directory and use `.
 ./dmiv --help
 ./dmiv probe photo.jpg
 ./dmiv image-decode photo.jpg photo.ppm
+./dmiv image-encode photo.ppm 90 420 output.jpg
 ./dmiv image-decode transparent.png transparent.pam
 ./dmiv packets movie.mp4 0
 ./dmiv avc-extract movie.mp4 0 video.h264
@@ -13,5 +14,7 @@ Extract the entire bundle. Open a terminal in the extracted directory and use `.
 ```
 
 Use a new destination for export. Baseline JPEG and PNG decode to binary PGM for opaque grayscale, PPM for opaque RGB, or PAM for PNG with alpha. PNG export preserves individual 16-bit samples. See the [project README](https://github.com/conkiubebong/tigr-dmiv/blob/main/README.md) for the supported profiles and I/O behavior.
+
+Use a binary PGM or PPM with maxval 255 for JPEG encoding. Give quality from 1 through 100 and specify `444` for grayscale or full-chroma RGB, or `420` for RGB with chroma subsampling.
 
 The package includes the DMIV and codec dependency license notices. `BUILD.json` identifies the target and source revisions. Match the archive against the SHA-256 provided with the bundles.

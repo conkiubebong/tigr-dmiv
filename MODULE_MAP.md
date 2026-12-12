@@ -5,6 +5,7 @@
 | `dmiv/__init__.tg` | Public import `dmiv` |
 | `dmiv/_bmff.tg` | Shared ISO BMFF bounds, media spans and local sample descriptions |
 | `dmiv/_probe.tg` | JPEG, PNG, WAVE and ISO BMFF metadata parsing |
+| `dmiv/_pnm.tg` | Binary PGM or PPM parsing and bounded JPEG encoding |
 | `dmiv/_image.tg` | Still-image decoding entry points and Netpbm headers |
 | `dmiv/_vendor/jpeg/` | Pinned Tigr JPEG codec and adjacent license notices |
 | `dmiv/_vendor/png/` | Pinned PNG decoder and DEFLATE, checksum and hex dependencies |
@@ -21,6 +22,7 @@
 | `tests/probe.tg` | Public API fixtures for metadata and malformed files |
 | `tests/cli_smoke.py` | Native CLI contract and Unicode filename checks |
 | `tests/jpeg_smoke.py` | JPEG probe, PNM sample bytes, limits and concurrent publication |
+| `tests/jpeg_encode_smoke.py` | PNM import, JPEG sampling, decoded pixels and exclusive publication |
 | `tests/png_smoke.py` | PNG probe, 8-bit and 16-bit export, palette, transparency, Adam7 and limits |
 | `tests/faststart_smoke.py` | Binary layout, rejection, block boundaries and concurrent publication |
 | `tests/faststart_ffmpeg.py` | External packet, time-base and timestamp comparison |

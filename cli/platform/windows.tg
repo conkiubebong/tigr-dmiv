@@ -3,8 +3,8 @@ import mem
 from dmiv._image import _RasterOutput
 from dmiv._mp4 import Mp4PacketIndex
 from dmiv._stream import _COPY_BYTES, _Plan, _read_packet_index, _read_plan, _write_avc_track, _write_plan
-from _dispatch import decode_file
-from ._pnm import write_pnm
+from _dispatch import decode_file, encode_file
+from ._pnm import write_octets, write_pnm
 
 @extern("C", dll="kernel32.dll", name="CreateFileW")
 def _open(path: list[u16], access: u32, share: u32, security: int, mode: u32, flags: u32, template: int) -> int:
@@ -190,6 +190,20 @@ def image_decode_file(path: str, target: str) -> None:
         output: _Output = _Output(target)
         try:
             write_pnm(output.handle, buffer, image, _write_exact)
+            output.publish()
+        finally:
+            output.discard()
+    finally:
+        mem.free(buffer)
+
+
+def image_encode_file(path: str, quality: str, sampling: str, target: str) -> None:
+    encoded: bytearray = encode_file(path, quality, sampling, target)
+    buffer: int = mem.alloc(min(_COPY_BYTES, len(encoded)))
+    try:
+        output: _Output = _Output(target)
+        try:
+            write_octets(output.handle, buffer, encoded, _write_exact)
             output.publish()
         finally:
             output.discard()

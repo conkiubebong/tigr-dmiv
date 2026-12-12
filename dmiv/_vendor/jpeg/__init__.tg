@@ -2,3 +2,4 @@
 from ._headers import JpegInfo, jpeg_probe
 from ._render import JpegImage
 from ._decode import jpeg_decode
+from ._encode import jpeg_encode

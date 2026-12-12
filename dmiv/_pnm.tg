@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._vendor.jpeg import jpeg_encode
+
+
+def _whitespace(value: int) -> bool:
+    return value == 32 or (value >= 9 and value <= 13)
+
+
+def _comment_end(data: list[int], at: int) -> int:
+    while at < len(data) and data[at] != 10 and data[at] != 13:
+        at += 1
+    return at
+
+
+class _Header:
+    at: int
+
+    def __init__(self) -> None:
+        self.at = 2
+
+    def decimal(self, data: list[int]) -> int:
+        if self.at >= len(data) or (not _whitespace(data[self.at]) and data[self.at] != 35):
+            raise ValueError("expected a PGM or PPM header separator")
+        while self.at < len(data):
+            value: int = data[self.at]
+            if _whitespace(value):
+                self.at += 1
+            elif value == 35:
+                self.at = _comment_end(data, self.at + 1)
+            else:
+                break
+        start: int = self.at
+        number: int = 0
+        while self.at < len(data):
+            digit: int = data[self.at] - 48
+            if digit < 0 or digit > 9:
+                break
+            number = number * 10 + digit
+            if number > 65535:
+                raise ValueError("PGM or PPM header number exceeds 65535")
+            self.at += 1
+        if self.at == start:
+            raise ValueError("expected a PGM or PPM header number")
+        return number
+
+
+def encode_pnm_jpeg(data: list[int], quality: int = 85, subsample_420: bool = False,
+                    max_pixels: int = 16777216) -> bytearray:
+    """Encode one binary PGM or PPM raster with maxval 255 as baseline JPEG.
+
+    Supply file octets. The pixel limit applies before allocation. Invalid
+    geometry, samples, JPEG options or an excess raster raises ValueError.
+    """
+    if len(data) < 3 or data[0] != 80 or (data[1] != 53 and data[1] != 54):
+        raise ValueError("expected a binary PGM (P5) or PPM (P6) image")
+    channels: int = 1 if data[1] == 53 else 3
+    header: _Header = _Header()
+    width: int = header.decimal(data)
+    height: int = header.decimal(data)
+    maxval: int = header.decimal(data)
+    if maxval != 255:
+        raise ValueError("JPEG encoding requires PGM or PPM maxval 255")
+    if width < 1 or height < 1 or max_pixels < 1 or width > max_pixels // height:
+        raise ValueError("invalid PGM or PPM geometry or exceeded pixel budget")
+    if quality < 1 or quality > 100:
+        raise ValueError("JPEG quality must be in 1..100")
+    if channels == 1 and subsample_420:
+        raise ValueError("JPEG 4:2:0 requires RGB8 input")
+    at: int = header.at
+    if at < len(data) and data[at] == 35:
+        at = _comment_end(data, at + 1)
+    if at == len(data) or not _whitespace(data[at]):
+        raise ValueError("missing PGM or PPM raster separator")
+    stride: int = width * channels
+    count: int = stride * height
+    if data[at] == 13 and len(data) - at == count + 2 and data[at + 1] == 10:
+        at += 1
+    at += 1
+    if count != len(data) - at:
+        raise ValueError("PGM or PPM raster size does not match its header")
+    pixels: bytearray = bytearray(count)
+    for i in range(count):
+        sample: int = data[at + i]
+        if sample < 0 or sample > 255:
+            raise ValueError("PGM or PPM sample is outside the byte range")
+        pixels[i] = u8(sample)
+    return jpeg_encode(pixels, width, height, channels, stride, quality, subsample_420)

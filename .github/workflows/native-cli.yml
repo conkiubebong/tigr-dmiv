@@ -132,10 +132,12 @@ jobs:
             windows-x64|linux-x64)
               python "$tests/faststart_smoke.py" "$executable" --streaming
               python "$tests/jpeg_smoke.py" "$executable" --exclusive
+              python "$tests/jpeg_encode_smoke.py" "$executable" --exclusive
               ;;
             *)
               python "$tests/faststart_smoke.py" "$executable"
               python "$tests/jpeg_smoke.py" "$executable"
+              python "$tests/jpeg_encode_smoke.py" "$executable"
               ;;
           esac
       - name: Compare MP4 and AVC with FFmpeg

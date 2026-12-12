@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._encode_samples import _color_samples, _gray_samples, _subsampled_color
+from ._encode_stream import _Writer, _encode_block, _pack_codes
+from ._encode_tables import _HUFF_00, _HUFF_01, _HUFF_10, _HUFF_11, _QUANT_00, _QUANT_01
+from ._entropy import _zigzag_order
+from ._forward import _quantized_block
+
+
+def _quantization(writer: _Writer, scale: int, color: bool) -> list[int]:
+    quant: list[int] = []
+    quant.resize(256)
+    tables: int = 2 if color else 1
+    writer.marker(0xdb)
+    writer.word(2 + 65 * tables)
+    for table in range(tables):
+        writer.octet(table)
+        for i in range(64):
+            reference: int = _QUANT_00[i] if table == 0 else _QUANT_01[i]
+            sample: int = max(1, min(255, (reference * scale + 50) // 100))
+            at: int = table * 64 + i
+            quant[at] = sample << 18
+            quant[128 + at] = (1048576 + sample - 1) // sample
+            writer.octet(sample)
+    return quant
+
+
+def _frame_header(writer: _Writer, width: int, height: int, channels: int, sampling: int) -> None:
+    writer.marker(0xc0)
+    writer.word(8 + 3 * channels)
+    writer.octet(8)
+    writer.word(height)
+    writer.word(width)
+    writer.octet(channels)
+    for channel in range(channels):
+        writer.octet(channel + 1)
+        writer.octet(sampling if channel == 0 else 0x11)
+        writer.octet(0 if channel == 0 else 1)
+
+
+def jpeg_encode(pixels: bytearray, width: int, height: int, channels: int, stride: int,
+                quality: int = 85, subsample_420: bool = False) -> bytearray:
+    """Encode baseline Huffman JPEG from Gray8 or interleaved RGB8 bytes.
+
+    Stride is in bytes and the source must contain height complete rows.
+    Returns an independent JFIF bytearray. Color is 4:4:4 by default;
+    request 4:2:0 with subsample_420 for RGB input. Quality is 1 through
+    100. Invalid arguments raise ValueError before encoding.
+    """
+    if width < 1 or width > 65535 or height < 1 or height > 65535:
+        raise ValueError("JPEG dimensions must be in 1..65535")
+    if channels != 1 and channels != 3:
+        raise ValueError("JPEG encoding requires Gray8 or RGB8")
+    if stride < width * channels or height > len(pixels) // stride:
+        raise ValueError("invalid JPEG source stride or storage")
+    if quality < 1 or quality > 100:
+        raise ValueError("JPEG quality must be in 1..100")
+    if channels == 1 and subsample_420:
+        raise ValueError("JPEG 4:2:0 requires RGB8 input")
+
+    writer: _Writer = _Writer()
+    writer.marker(0xd8)
+    writer.segment(0xe0, [74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0])
+    scale: int = 5000 // quality if quality < 50 else 200 - 2 * quality
+    quant: list[int] = _quantization(writer, scale, channels == 3)
+    _frame_header(writer, width, height, channels, 0x22 if subsample_420 else 0x11)
+    writer.segment(0xc4, _HUFF_00)
+    writer.segment(0xc4, _HUFF_10)
+    codes: list[int] = []
+    codes.resize(1024)
+    _pack_codes(codes, 0, _HUFF_00)
+    _pack_codes(codes, 256, _HUFF_10)
+    if channels == 1:
+        writer.segment(0xda, [1, 1, 0, 0, 63, 0])
+    else:
+        writer.segment(0xc4, _HUFF_01)
+        writer.segment(0xc4, _HUFF_11)
+        _pack_codes(codes, 512, _HUFF_01)
+        _pack_codes(codes, 768, _HUFF_11)
+        writer.segment(0xda, [3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0])
+
+    order: list[int] = _zigzag_order()
+    samples: list[int] = []
+    samples.resize(384)
+    scratch: list[int] = []
+    scratch.resize(64)
+    transform: list[int] = []
+    transform.resize(64)
+    coefficients: list[int] = []
+    coefficients.resize(64)
+    predictors: list[int] = [0, 0, 0]
+    step: int = 16 if subsample_420 else 8
+    y_blocks: int = 4 if subsample_420 else 1
+    for y in range(0, height, step):
+        for x in range(0, width, step):
+            if channels == 1:
+                _gray_samples(pixels, samples, width, height, stride, x, y)
+            elif subsample_420:
+                _subsampled_color(pixels, samples, width, height, stride, x, y)
+            else:
+                _color_samples(pixels, samples, width, height, stride, x, y)
+            for block in range(y_blocks):
+                last_y: int = _quantized_block(samples, block * 64, scratch, transform, coefficients, order, quant, 0)
+                predictors[0] = _encode_block(writer, coefficients, codes, 0, predictors[0], last_y)
+            for channel in range(1, channels):
+                base: int = (y_blocks + channel - 1) * 64
+                last_chroma: int = _quantized_block(samples, base, scratch, transform, coefficients, order, quant, 64)
+                predictors[channel] = _encode_block(writer, coefficients, codes, 512, predictors[channel], last_chroma)
+    return writer.finish()

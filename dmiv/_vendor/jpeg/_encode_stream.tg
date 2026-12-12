@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+
+class _Writer:
+    data: bytearray
+    size: int
+    pending: int
+    count: int
+
+    def __init__(self) -> None:
+        self.data = bytearray(1024)
+        self.size = 0
+        self.pending = 0
+        self.count = 0
+
+    def octet(self, value: int) -> None:
+        if self.size == len(self.data):
+            larger: bytearray = bytearray(self.size * 2)
+            larger.copy_from(self.data)
+            self.data = larger
+        self.data[self.size] = u8(value & 255)
+        self.size += 1
+
+    def word(self, value: int) -> None:
+        self.octet(value >> 8)
+        self.octet(value)
+
+    def marker(self, value: int) -> None:
+        self.word(0xff00 | value)
+
+    def segment(self, marker: int, data: list[int]) -> None:
+        self.marker(marker)
+        self.word(len(data) + 2)
+        for octet in data:
+            self.octet(octet)
+
+    def bits(self, value: int, count: int) -> None:
+        self.pending = (self.pending << count) | value
+        self.count += count
+        while self.count >= 8:
+            self.count -= 8
+            octet: int = (self.pending >> self.count) & 255
+            self.octet(octet)
+            if octet == 255:
+                self.octet(0)
+        self.pending = self.pending & ((1 << self.count) - 1)
+
+    def finish(self) -> bytearray:
+        fill: int = (8 - self.count) & 7
+        self.bits((1 << fill) - 1, fill)
+        self.marker(0xd9)
+        result: bytearray = bytearray(self.size)
+        result.copy_from(self.data, 0, 0, self.size)
+        return result
+
+
+def _pack_codes(codes: list[int], base: int, table: list[int]) -> None:
+    code: int = 0
+    at: int = 17
+    for width in range(1, 17):
+        for i in range(table[width]):
+            codes[base + table[at]] = (code << 5) | width
+            code += 1
+            at += 1
+        code <<= 1
+
+
+def _category(value: int) -> int:
+    magnitude: int = abs(value)
+    size: int = 0
+    if magnitude >= 256:
+        magnitude >>= 8
+        size += 8
+    if magnitude >= 16:
+        magnitude >>= 4
+        size += 4
+    if magnitude >= 4:
+        magnitude >>= 2
+        size += 2
+    if magnitude >= 2:
+        magnitude >>= 1
+        size += 1
+    return size + magnitude
+
+
+def _symbol(writer: _Writer, code: int, value: int, category: int) -> None:
+    amplitude: int = value
+    if amplitude < 0:
+        amplitude += (1 << category) - 1
+    # Up to 16 code bits, 11 amplitude bits and 7 buffered bits fit
+    # the native 64-bit int, including on the ARMv7 backend.
+    writer.bits(((code >> 5) << category) | amplitude, (code & 31) + category)
+
+
+def _encode_block(writer: _Writer, coefficients: list[int], codes: list[int],
+                  dc_base: int, previous: int, last: int) -> int:
+    dc: int = coefficients[0]
+    difference: int = dc - previous
+    category: int = _category(difference)
+    _symbol(writer, codes[dc_base + category], difference, category)
+
+    ac_base: int = dc_base + 256
+    zeros: int = 0
+    for index in range(1, last + 1):
+        sample: int = coefficients[index]
+        if sample == 0:
+            zeros += 1
+        else:
+            while zeros >= 16:
+                zrl: int = codes[ac_base + 0xf0]
+                writer.bits(zrl >> 5, zrl & 31)
+                zeros -= 16
+            ac_category: int = _category(sample)
+            ac: int = codes[ac_base + (zeros << 4) + ac_category]
+            _symbol(writer, ac, sample, ac_category)
+            zeros = 0
+    if last < 63:
+        eob: int = codes[ac_base]
+        writer.bits(eob >> 5, eob & 31)
+    return dc

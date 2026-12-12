@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+
+def _gray_samples(pixels: bytearray, samples: list[int], width: int, height: int,
+                  stride: int, x: int, y: int) -> None:
+    for row in range(8):
+        source: int = min(y + row, height - 1) * stride
+        for col in range(8):
+            samples[row * 8 + col] = int(pixels[source + min(x + col, width - 1)]) - 128
+
+
+def _color_samples(pixels: bytearray, samples: list[int], width: int, height: int,
+                   stride: int, x: int, y: int) -> None:
+    for row in range(8):
+        source: int = min(y + row, height - 1) * stride
+        for col in range(8):
+            index: int = source + min(x + col, width - 1) * 3
+            r: int = int(pixels[index])
+            g: int = int(pixels[index + 1])
+            b: int = int(pixels[index + 2])
+            at: int = row * 8 + col
+            # JFIF full-range YCbCr, centered on zero for the DCT.
+            samples[at] = ((19595 * r + 38470 * g + 7471 * b + 32768) >> 16) - 128
+            samples[at + 64] = ((b << 15) - 11059 * r - 21709 * g + 32767) >> 16
+            samples[at + 128] = ((r << 15) - 27439 * g - 5329 * b + 32767) >> 16
+
+
+def _subsampled_color(pixels: bytearray, samples: list[int], width: int, height: int,
+                      stride: int, x: int, y: int) -> None:
+    for row in range(0, 16, 2):
+        for col in range(0, 16, 2):
+            cb: int = 0
+            cr: int = 0
+            y_block: int = (row & 8) * 16 + (col & 8) * 8 + (row & 7) * 8 + (col & 7)
+            for dy in range(2):
+                source: int = min(y + row + dy, height - 1) * stride
+                for dx in range(2):
+                    index: int = source + min(x + col + dx, width - 1) * 3
+                    r: int = int(pixels[index])
+                    g: int = int(pixels[index + 1])
+                    b: int = int(pixels[index + 2])
+                    samples[y_block + dy * 8 + dx] = ((19595 * r + 38470 * g + 7471 * b + 32768) >> 16) - 128
+                    cb += ((b << 15) - 11059 * r - 21709 * g + 32767) >> 16
+                    cr += ((r << 15) - 27439 * g - 5329 * b + 32767) >> 16
+            at: int = row * 4 + (col >> 1)
+            samples[256 + at] = (cb + 2) >> 2
+            samples[320 + at] = (cr + 2) >> 2
+    cols: int = min(8, (width - x + 1) >> 1)
+    rows: int = min(8, (height - y + 1) >> 1)
+    if cols < 8 or rows < 8:
+        # Pad on the chroma grid after averaging. Beyond the last real
+        # sample, repeat that sample, including both rows of its source pair.
+        for row in range(rows):
+            for col in range(cols, 8):
+                at2: int = row * 8 + col
+                samples[256 + at2] = samples[256 + row * 8 + cols - 1]
+                samples[320 + at2] = samples[320 + row * 8 + cols - 1]
+        for row in range(rows, 8):
+            for col in range(8):
+                at3: int = row * 8 + col
+                samples[256 + at3] = samples[256 + (rows - 1) * 8 + col]
+                samples[320 + at3] = samples[320 + (rows - 1) * 8 + col]

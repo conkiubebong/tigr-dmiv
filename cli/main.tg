@@ -4,7 +4,7 @@ import sys
 from dmiv import Mp4PacketIndex, mp4_avc_annexb, mp4_faststart, mp4_track_packets
 from dmiv._image import _RasterOutput, _pnm_bytes
 from dmiv._probe import _read_local_file
-from _dispatch import _AVC_EXTRACT, _FASTSTART, _HELP, _IMAGE_DECODE, _INVALID, _PACKETS, command, decode_file, first_argument, print_packets, probe, track_number
+from _dispatch import _AVC_EXTRACT, _FASTSTART, _HELP, _IMAGE_DECODE, _IMAGE_ENCODE, _INVALID, _PACKETS, command, decode_file, encode_file, first_argument, print_packets, probe, track_number
 
 def faststart_file(path: str, target: str) -> None:
     if fs.exists(target):
@@ -31,6 +31,17 @@ def avc_extract_file(path: str, track: int, target: str) -> None:
     fs.write_bytes(target, output)
 
 
+def image_encode_file(path: str, quality: str, sampling: str, target: str) -> None:
+    encoded: bytearray = encode_file(path, quality, sampling, target)
+    output: list[int] = []
+    output.resize(len(encoded))
+    for i in range(len(encoded)):
+        output[i] = int(encoded[i])
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    fs.write_bytes(target, output)
+
+
 def main(args: list[str]) -> int:
     # The portable entry point uses direct calls on the ARM backends.
     first: int = first_argument(args)
@@ -44,6 +55,8 @@ def main(args: list[str]) -> int:
             faststart_file(args[first + 1], args[first + 2])
         elif action == _IMAGE_DECODE:
             image_decode_file(args[first + 1], args[first + 2])
+        elif action == _IMAGE_ENCODE:
+            image_encode_file(args[first + 1], args[first + 2], args[first + 3], args[first + 4])
         elif action == _PACKETS:
             track: int = track_number(args[first + 2])
             data: list[int] = _read_local_file(args[first + 1])

@@ -2,6 +2,17 @@
 from ._stream import _Stream, _octet
 
 
+def _zigzag_order() -> list[int]:
+    order: list[int] = []
+    for diagonal in range(15):
+        first: int = max(0, diagonal - 7)
+        last: int = min(7, diagonal)
+        for offset in range(last - first + 1):
+            column: int = first + offset if diagonal % 2 == 0 else last - offset
+            order.append((diagonal - column) * 8 + column)
+    return order
+
+
 class _Quantizers:
     values: list[int]
     defined: list[bool]
@@ -11,13 +22,7 @@ class _Quantizers:
         self.values = []
         self.values.resize(256)
         self.defined = [False, False, False, False]
-        self.zigzag = []
-        for diagonal in range(15):
-            first: int = max(0, diagonal - 7)
-            last: int = min(7, diagonal)
-            for offset in range(last - first + 1):
-                column: int = first + offset if diagonal % 2 == 0 else last - offset
-                self.zigzag.append((diagonal - column) * 8 + column)
+        self.zigzag = _zigzag_order()
 
     def read(self, data: list[int], start: int, end: int) -> None:
         at: int = start
