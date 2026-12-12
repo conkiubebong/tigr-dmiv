@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from dmiv import JpegImage
+from dmiv._image import _pnm_header
+from dmiv._stream import _COPY_BYTES
+
+
+def write_pnm(handle: int, buffer: int, image: JpegImage, write: Callable[[int, int, int], None]) -> None:
+    header: str = _pnm_header(image)
+    for i in range(len(header)):
+        mem.write_u8(buffer + i, ord(header[i]))
+    write(handle, buffer, len(header))
+
+    pixels: bytearray = image.pixels
+    offset: int = 0
+    while offset < len(pixels):
+        count: int = len(pixels) - offset
+        if count > _COPY_BYTES:
+            count = _COPY_BYTES
+        for i in range(count):
+            mem.write_u8(buffer + i, int(pixels[offset + i]))
+        write(handle, buffer, count)
+        offset += count

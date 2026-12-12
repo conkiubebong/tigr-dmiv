@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-from dmiv import MediaInfo, MediaTrack, probe_file
+import fs
+from dmiv import JpegImage, MediaInfo, MediaTrack, decode_image, probe_file
+from dmiv._probe import _read_local_file
 
 _HELP: int = 0
 _PROBE: int = 1
 _FASTSTART: int = 2
 _INVALID: int = 3
+_IMAGE_DECODE: int = 4
 
 def first_argument(args: list[str]) -> int:
     # Source runs and native Windows builds include an executable slot.
@@ -19,14 +22,18 @@ def command(args: list[str], first: int) -> int:
         print("Tigr DMIV - DaoMai Image & Video")
         print("Usage: dmiv probe FILE")
         print("       dmiv faststart INPUT OUTPUT")
-        print("Inspect a WAVE or ISO BMFF file and write JSON.")
+        print("       dmiv image-decode INPUT OUTPUT")
+        print("Inspect a JPEG, WAVE or ISO BMFF file and write JSON.")
         print("Move an unfragmented MP4 movie box before its media data.")
+        print("Decode a baseline JPEG to binary PGM or PPM.")
         return _HELP
     if len(args) == first + 2 and args[first] == "probe":
         return _PROBE
     if len(args) == first + 3 and args[first] == "faststart":
         return _FASTSTART
-    eprint("usage: dmiv probe FILE | dmiv faststart INPUT OUTPUT")
+    if len(args) == first + 3 and args[first] == "image-decode":
+        return _IMAGE_DECODE
+    eprint("usage: dmiv probe FILE | dmiv faststart INPUT OUTPUT | dmiv image-decode INPUT OUTPUT")
     return _INVALID
 
 
@@ -43,4 +50,39 @@ def probe(path: str) -> None:
             duration = str(track.duration_ticks)
         payload += '{"kind":"' + track.kind + '","timescale":' + str(track.timescale) + ',"duration_ticks":' + duration + "}"
         i += 1
-    print(payload + "]}")
+    payload += "]"
+    if info.container == "jpeg":
+        payload += ',"image":{"width":' + str(info.width) + ',"height":' + str(info.height)
+        payload += ',"components":' + str(info.components) + ',"sample_depth":' + str(info.sample_depth)
+        payload += ',"frame_marker":' + str(info.frame_marker) + "}"
+    print(payload + "}")
+
+
+def decode_file(path: str, target: str) -> JpegImage:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    return decode_image(data)
+
+
+def run_cli(args: list[str], relocate: Callable[[str, str], None], export_image: Callable[[str, str], None]) -> int:
+    first: int = first_argument(args)
+    action: int = command(args, first)
+    if action == _HELP:
+        return 0
+    if action == _INVALID:
+        return 2
+    try:
+        if action == _FASTSTART:
+            relocate(args[first + 1], args[first + 2])
+        elif action == _IMAGE_DECODE:
+            export_image(args[first + 1], args[first + 2])
+        else:
+            probe(args[first + 1])
+    except ValueError as error:
+        eprint("dmiv: " + str(error))
+        return 1
+    except:
+        eprint("dmiv: could not process media file")
+        return 1
+    return 0

@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._headers import _Plane
+from ._entropy import _Huffman, _Quantizers, _amplitude
+from ._stream import _Stream
+
+
+def _clip(value: int) -> u8:
+    if value < 0:
+        return u8(0)
+    if value > 255:
+        return u8(255)
+    return u8(value)
+
+
+class _Block:
+    coefficients: list[int]
+    scratch: list[int]
+    zeros: list[int]
+
+    def __init__(self) -> None:
+        self.coefficients = []
+        self.coefficients.resize(64)
+        self.scratch = []
+        self.scratch.resize(64)
+        self.zeros = []
+        self.zeros.resize(64)
+    def decode(self, data: list[int], stream: _Stream, codes: _Huffman, quantizers: _Quantizers,
+               plane: _Plane, samples: bytearray, x: int, y: int) -> None:
+        self.coefficients.copy_from(self.zeros)
+        base: int = plane.quantizer * 64
+        dc_size: int = codes.symbol(data, stream, plane.dc_table)
+        if dc_size > 11:
+            raise ValueError("invalid JPEG DC category")
+        plane.predictor += _amplitude(data, stream, dc_size)
+        if plane.predictor < -2047 or plane.predictor > 2047:
+            raise ValueError("JPEG DC predictor is out of range")
+        dc: int = plane.predictor * quantizers.values[base]
+        self.coefficients[0] = dc
+
+        position: int = 1
+        nonzero: bool = False
+        while position < 64:
+            ac: int = codes.symbol(data, stream, plane.ac_table)
+            if ac == 0:
+                break
+            if ac == 0xf0:
+                position += 16
+                if position > 64:
+                    raise ValueError("JPEG zero run exceeds block")
+            else:
+                position += ac >> 4
+                size: int = ac & 15
+                if position >= 64 or size == 0 or size > 10:
+                    raise ValueError("invalid JPEG AC run or category")
+                self.coefficients[quantizers.zigzag[position]] = _amplitude(data, stream, size) * quantizers.values[base + position]
+                position += 1
+                nonzero = True
+
+        # An interleaved scan can include whole dummy blocks at MCU edges.
+        if x >= plane.width or y >= plane.height:
+            return
+        if nonzero:
+            for row in range(8):
+                _inverse_line(self.coefficients, self.scratch, row * 8, 1)
+            for column in range(8):
+                _inverse_line(self.scratch, self.coefficients, column, 8)
+            for row in range(8):
+                at: int = plane.offset + (y + row) * plane.stride + x
+                for column in range(8):
+                    pixel: int = ((self.coefficients[row * 8 + column] + 134217728) >> 28) + 128
+                    samples[at + column] = _clip(pixel)
+        else:
+            gray: u8 = _clip(((dc + 4) >> 3) + 128)
+            for row in range(8):
+                at2: int = plane.offset + (y + row) * plane.stride + x
+                for column in range(8):
+                    samples[at2 + column] = gray
+
+
+def _inverse_line(src: list[int], dst: list[int], base: int, step: int) -> None:
+    a0: int = src[base]
+    a1: int = src[base + step]
+    a2: int = src[base + 2 * step]
+    a3: int = src[base + 3 * step]
+    a4: int = src[base + 4 * step]
+    a5: int = src[base + 5 * step]
+    a6: int = src[base + 6 * step]
+    a7: int = src[base + 7 * step]
+    dc: int = a0 * 5793
+    if (a1 | a2 | a3 | a4 | a5 | a6 | a7) == 0:
+        for point in range(8):
+            dst[base + point * step] = dc
+        return
+    # Q14 cosine basis with a factor of one half per axis. Reflection reverses
+    # the odd terms. Reuse the two even rotations for all four mirrored pairs.
+    a4_scaled: int = a4 * 5793
+    even_plus: int = dc + a4_scaled
+    even_minus: int = dc - a4_scaled
+    mix0: int = a2 * 7568 + a6 * 3135
+    mix1: int = a2 * 3135 - a6 * 7568
+    even0: int = even_plus + mix0
+    even1: int = even_minus + mix1
+    even2: int = even_minus - mix1
+    even3: int = even_plus - mix0
+    odd0: int = 8035 * a1 + 6811 * a3 + 4551 * a5 + 1598 * a7
+    odd1: int = 6811 * a1 - 1598 * a3 - 8035 * a5 - 4551 * a7
+    odd2: int = 4551 * a1 - 8035 * a3 + 1598 * a5 + 6811 * a7
+    odd3: int = 1598 * a1 - 4551 * a3 + 6811 * a5 - 8035 * a7
+    dst[base] = even0 + odd0
+    dst[base + step] = even1 + odd1
+    dst[base + 2 * step] = even2 + odd2
+    dst[base + 3 * step] = even3 + odd3
+    dst[base + 4 * step] = even3 - odd3
+    dst[base + 5 * step] = even2 - odd2
+    dst[base + 6 * step] = even1 - odd1
+    dst[base + 7 * step] = even0 - odd0

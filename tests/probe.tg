@@ -29,6 +29,13 @@ assert video_info.tracks[0].kind == "video"
 assert video_info.tracks[0].timescale == 1000
 assert video_info.tracks[0].duration_ticks == 2000
 
+jpeg: list[int] = [255, 216, 255, 192, 0, 11, 8, 0, 17, 0, 25, 1, 1, 17, 0]
+image_info: MediaInfo = probe_bytes(jpeg)
+assert image_info.container == "jpeg" and len(image_info.tracks) == 0
+assert image_info.width == 25 and image_info.height == 17 and image_info.components == 1
+assert image_info.sample_depth == 8 and image_info.frame_marker == 192
+assert info.width == 0 and video_info.sample_depth == 0
+
 def rejected(data: list[int]) -> bool:
     try:
         probe_bytes(data)
@@ -40,5 +47,8 @@ movie[31] = 97
 assert rejected(movie)
 wave[4] = 41
 assert rejected(wave)
-assert rejected([1, 2, 3, 4])
+unknown: list[int] = [1, 2, 3, 4]
+assert rejected(unknown)
+jpeg[5] = 12
+assert rejected(jpeg)
 print("probe checks passed")

@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._stream import _Stream, _check_soi, _octet, _u16
+from ._headers import _Frame, _Plane, _ceil_div, _is_frame, _read_frame
+from ._entropy import _Huffman, _Quantizers
+from ._transform import _Block
+from ._render import JpegImage, _render
+
+
+def _prepare(frame: _Frame, samples: bytearray, max_pixels: int) -> None:
+    width: int = frame.info.width
+    height: int = frame.info.height
+    count: int = frame.info.components
+    if frame.info.sample_depth != 8 or height == 0 or (count != 1 and count != 3):
+        raise ValueError("JPEG decode requires known height and one or three 8-bit components")
+    if height > max_pixels // width:
+        raise ValueError("JPEG image exceeds the pixel budget")
+    blocks: int = 0
+    for plane in frame.planes:
+        blocks += plane.horizontal * plane.vertical
+    if blocks > 10:
+        raise ValueError("JPEG frame has too many blocks per MCU")
+    size: int = 0
+    for plane2 in frame.planes:
+        size += plane2.place(width, height, frame.max_h, frame.max_v, size)
+    samples.resize(size)
+
+
+def _scan_components(data: list[int], start: int, end: int, frame: _Frame, codes: _Huffman, quantizers: _Quantizers) -> list[int]:
+    if end <= start:
+        raise ValueError("missing JPEG scan parameters")
+    count: int = _octet(data, start)
+    if count < 1 or count > frame.info.components or end - start != 4 + 2 * count:
+        raise ValueError("invalid JPEG scan component count")
+    if data[end - 3] != 0 or data[end - 2] != 63 or data[end - 1] != 0:
+        raise ValueError("invalid JPEG sequential scan parameters")
+    selected: list[int] = []
+    for index in range(count):
+        at: int = start + 1 + 2 * index
+        plane_index: int = frame.plane_index(_octet(data, at))
+        if plane_index < 0 or plane_index in selected:
+            raise ValueError("invalid JPEG scan component selector")
+        plane: _Plane = frame.planes[plane_index]
+        if plane.complete:
+            raise ValueError("duplicate JPEG sequential component scan")
+        selector: int = _octet(data, at + 1)
+        dc: int = selector >> 4
+        ac: int = selector & 15
+        if dc > 3 or ac > 3 or not quantizers.defined[plane.quantizer] or not codes.defined[dc] or not codes.defined[4 + ac]:
+            raise ValueError("JPEG scan is missing quantization or Huffman tables")
+        plane.dc_table = dc
+        plane.ac_table = 4 + ac
+        plane.predictor = 0
+        selected.append(plane_index)
+    return selected
+
+
+def _scan(data: list[int], stream: _Stream, frame: _Frame, codes: _Huffman, quantizers: _Quantizers, block: _Block, samples: bytearray,
+          selected: list[int], interval: int) -> None:
+    mcu_width: int = _ceil_div(frame.info.width, 8 * frame.max_h)
+    mcu_height: int = _ceil_div(frame.info.height, 8 * frame.max_v)
+    single: bool = len(selected) == 1
+    if single:
+        mono: _Plane = frame.planes[selected[0]]
+        mcu_width = _ceil_div(mono.width, 8)
+        mcu_height = _ceil_div(mono.height, 8)
+    units: int = 0
+    restart: int = 0
+    for row in range(mcu_height):
+        for column in range(mcu_width):
+            if interval != 0 and units == interval:
+                stream.align()
+                if stream.marker(data) != 0xd0 + restart:
+                    raise ValueError("missing or out-of-order JPEG restart marker")
+                for index in selected:
+                    frame.planes[index].predictor = 0
+                units = 0
+                restart = (restart + 1) & 7
+            for item in selected:
+                plane: _Plane = frame.planes[item]
+                h: int = 1 if single else plane.horizontal
+                v: int = 1 if single else plane.vertical
+                for block_y in range(v):
+                    for block_x in range(h):
+                        block.decode(data, stream, codes, quantizers, plane, samples, (column * h + block_x) * 8,
+                                     (row * v + block_y) * 8)
+            units += 1
+    stream.align()
+    for index2 in selected:
+        frame.planes[index2].complete = True
+
+
+def _read_scan(data: list[int], stream: _Stream, frame: _Frame, codes: _Huffman, quantizers: _Quantizers, block: _Block, samples: bytearray,
+               start: int, end: int, interval: int) -> None:
+    selected: list[int] = _scan_components(data, start, end, frame, codes, quantizers)
+    _scan(data, stream, frame, codes, quantizers, block, samples, selected, interval)
+
+
+def _is_jfif(data: list[int], at: int, end: int) -> bool:
+    return end - at >= 5 and data[at] == 74 and data[at + 1] == 70 and data[at + 2] == 73 and data[at + 3] == 70 and data[at + 4] == 0
+
+
+def _is_adobe(data: list[int], at: int, end: int) -> bool:
+    return end - at >= 12 and data[at] == 65 and data[at + 1] == 100 and data[at + 2] == 111 and data[at + 3] == 98 and data[at + 4] == 101
+
+
+def jpeg_decode(data: list[int], max_pixels: int = 16777216) -> JpegImage:
+    """Decode a baseline sequential Huffman JPEG into tightly packed Gray8 or RGB8.
+
+    The optional pixel budget is checked before allocating the image planes.
+    Raises ValueError for malformed JPEGs and unsupported coding modes.
+    """
+    if max_pixels < 1:
+        raise ValueError("JPEG pixel budget must be positive")
+    _check_soi(data)
+    stream: _Stream = _Stream()
+    codes: _Huffman = _Huffman()
+    quantizers: _Quantizers = _Quantizers()
+    samples: bytearray = bytearray(0)
+    block: _Block = _Block()
+    frame: _Frame = _Frame(0, 0, 0, 0, 0)
+    adobe: int = -1
+    jfif: bool = False
+    interval: int = 0
+    while True:
+        marker: int = stream.marker(data)
+        if marker == 0xd9:
+            if frame.info.components == 0:
+                raise ValueError("JPEG frame header is missing")
+            for plane in frame.planes:
+                if not plane.complete:
+                    raise ValueError("JPEG scan data is incomplete")
+            if frame.info.components == 3 and adobe > 1:
+                raise ValueError("unsupported JPEG Adobe color transform")
+            return _render(frame, samples, adobe, jfif)
+        if marker == 0xd8 or (marker >= 0xd0 and marker <= 0xd7):
+            raise ValueError("unexpected standalone JPEG marker")
+        if marker == 1:
+            continue
+        end: int = stream.segment(data)
+        start: int = stream.position
+        stream.position = end
+        if _is_frame(marker):
+            if marker != 0xc0:
+                raise ValueError("unsupported JPEG coding mode")
+            if frame.info.components != 0:
+                raise ValueError("duplicate JPEG frame header")
+            _read_frame(frame, data, start, end, marker)
+            _prepare(frame, samples, max_pixels)
+        elif marker == 0xdb:
+            quantizers.read(data, start, end)
+        elif marker == 0xc4:
+            codes.read(data, start, end)
+        elif marker == 0xdd:
+            if end - start != 2:
+                raise ValueError("invalid JPEG restart interval")
+            interval = _u16(data, start)
+        elif marker == 0xda:
+            _read_scan(data, stream, frame, codes, quantizers, block, samples, start, end, interval)
+        elif marker == 0xe0:
+            jfif = jfif or _is_jfif(data, start, end)
+        elif marker == 0xee:
+            if _is_adobe(data, start, end):
+                adobe = _octet(data, start + 11)
+        elif (marker < 0xe0 or marker > 0xef) and marker != 0xfe:
+            raise ValueError("unsupported JPEG marker")

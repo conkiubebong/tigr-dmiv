@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._vendor.jpeg import JpegImage, jpeg_decode
+
+
+def decode_image(data: list[int], max_pixels: int = 16777216) -> JpegImage:
+    """Decode a baseline JPEG to tightly packed Gray8 or RGB8 pixels.
+
+    Reject malformed or unsupported images and output above max_pixels with
+    ValueError before returning any raster.
+    """
+    return jpeg_decode(data, max_pixels)
+
+
+def _pnm_header(image: JpegImage) -> str:
+    magic: str = "P5" if image.channels == 1 else "P6"
+    return magic + "\n" + str(image.width) + " " + str(image.height) + "\n255\n"
+
+
+def _pnm_bytes(image: JpegImage) -> list[int]:
+    header: str = _pnm_header(image)
+    pixels: bytearray = image.pixels
+    start: int = len(header)
+    result: list[int] = []
+    result.resize(start + len(pixels))
+    for i in range(start):
+        result[i] = ord(header[i])
+    for i in range(len(pixels)):
+        result[start + i] = int(pixels[i])
+    return result

@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+def _octet(data: list[int], at: int) -> int:
+    value: int = data[at]
+    if value < 0 or value > 255:
+        raise ValueError("JPEG input contains a value outside octet range")
+    return value
+
+
+def _u16(data: list[int], at: int) -> int:
+    return (_octet(data, at) << 8) | _octet(data, at + 1)
+
+
+class _Stream:
+    position: int
+    pending: int
+    reservoir: int
+    available: int
+
+    def __init__(self) -> None:
+        self.position = 2
+        self.pending = -1
+        self.reservoir = 0
+        self.available = 0
+
+    def marker(self, data: list[int]) -> int:
+        if self.pending >= 0:
+            code: int = self.pending
+            self.pending = -1
+            return code
+        if self.position >= len(data) or data[self.position] != 255:
+            raise ValueError("expected a JPEG marker")
+        self.position += 1
+        while self.position < len(data) and data[self.position] == 255:
+            self.position += 1
+        if self.position >= len(data):
+            raise ValueError("truncated JPEG marker")
+        code2: int = _octet(data, self.position)
+        self.position += 1
+        if code2 == 0:
+            raise ValueError("unexpected stuffed byte outside a JPEG scan")
+        return code2
+
+    def segment(self, data: list[int]) -> int:
+        if len(data) - self.position < 2:
+            raise ValueError("truncated JPEG segment length")
+        size: int = _u16(data, self.position)
+        if size < 2 or size > len(data) - self.position:
+            raise ValueError("invalid JPEG segment length")
+        end: int = self.position + size
+        self.position += 2
+        return end
+
+    def fill(self, data: list[int], count: int) -> None:
+        while self.available < count and self.pending < 0 and self.position < len(data):
+            value: int = _octet(data, self.position)
+            self.position += 1
+            if value == 255:
+                if self.position >= len(data):
+                    raise ValueError("truncated JPEG marker in entropy data")
+                next_byte: int = _octet(data, self.position)
+                self.position += 1
+                if next_byte != 0:
+                    while next_byte == 255:
+                        if self.position >= len(data):
+                            raise ValueError("truncated JPEG marker in entropy data")
+                        next_byte = _octet(data, self.position)
+                        self.position += 1
+                    if next_byte == 0:
+                        raise ValueError("invalid JPEG byte stuffing")
+                    self.pending = next_byte
+                    return
+            self.reservoir = (self.reservoir << 8) | value
+            self.available += 8
+
+    def take(self, count: int) -> int:
+        self.available -= count
+        value: int = self.reservoir >> self.available
+        self.reservoir &= (1 << self.available) - 1
+        return value
+
+    def bits(self, data: list[int], count: int) -> int:
+        self.fill(data, count)
+        if self.available < count:
+            raise ValueError("truncated JPEG entropy data")
+        return self.take(count)
+
+    def align(self) -> None:
+        # Entropy-coded data pads a partial final octet with one bits.
+        if self.available > 7 or self.reservoir != (1 << self.available) - 1:
+            raise ValueError("invalid JPEG scan padding")
+        self.reservoir = 0
+        self.available = 0
+
+
+def _check_soi(data: list[int]) -> None:
+    if len(data) < 2 or data[0] != 255 or data[1] != 216:
+        raise ValueError("invalid JPEG start of image")

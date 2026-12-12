@@ -1,0 +1,163 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._headers import _Frame, _Plane
+from ._transform import _clip
+
+
+class JpegImage:
+    """Tightly packed row-major Gray8 or RGB8 pixels."""
+    width: int
+    height: int
+    channels: int
+    pixels: bytearray
+
+    def __init__(self, width: int, height: int, channels: int) -> None:
+        self.width = width
+        self.height = height
+        self.channels = channels
+        self.pixels = bytearray(width * height * channels)
+
+
+class _HorizontalRow:
+    index: int
+    values: list[int]
+
+    def __init__(self, width: int) -> None:
+        self.index = -1
+        self.values = []
+        self.values.resize(width)
+
+
+class _Rows:
+    width: int
+    horizontal: bool
+    left: list[int]
+    right: list[int]
+    fraction: list[int]
+    row: bytearray
+    even: _HorizontalRow
+    odd: _HorizontalRow
+
+    def __init__(self, width: int, plane: _Plane, max_h: int) -> None:
+        self.width = width
+        self.horizontal = plane.horizontal != max_h
+        self.left = []
+        self.right = []
+        self.fraction = []
+        self.row = bytearray(width)
+        cache_width: int = width if self.horizontal else 0
+        self.even = _HorizontalRow(cache_width)
+        self.odd = _HorizontalRow(cache_width)
+        if self.horizontal:
+            scale: int = 2 * max_h
+            for x in range(width):
+                center: int = (2 * x + 1) * plane.horizontal - max_h
+                low: int = center // scale
+                self.left.append(max(0, low))
+                self.right.append(min(plane.width - 1, low + 1))
+                self.fraction.append((center - low * scale) * 256 // scale)
+
+    def sample(self, samples: bytearray, plane: _Plane, y: int, max_v: int) -> None:
+        if not self.horizontal and plane.vertical == max_v:
+            self.row.copy_from(samples, plane.offset + y * plane.stride, 0, self.width)
+            return
+        scale: int = 2 * max_v
+        center: int = (2 * y + 1) * plane.vertical - max_v
+        low: int = center // scale
+        top: int = max(0, low)
+        bottom: int = min(plane.height - 1, low + 1)
+        fy: int = (center - low * scale) * 256 // scale
+        if self.horizontal:
+            # The two adjacent input rows have different parity. Cache their
+            # horizontal interpolation in Q8 and round only after both axes.
+            if (top & 1) == 0:
+                self._interpolate(samples, plane, top, bottom, fy, self.even, self.odd)
+            else:
+                self._interpolate(samples, plane, top, bottom, fy, self.odd, self.even)
+        else:
+            a: int = plane.offset + top * plane.stride
+            b: int = plane.offset + bottom * plane.stride
+            for x in range(self.width):
+                sample: int = (int(samples[a + x]) * (256 - fy) + int(samples[b + x]) * fy + 128) >> 8
+                self.row[x] = u8(sample)
+
+    def _expand(self, samples: bytearray, plane: _Plane, y: int, cached: _HorizontalRow) -> None:
+        if cached.index == y:
+            return
+        offset: int = plane.offset + y * plane.stride
+        for x in range(self.width):
+            fraction: int = self.fraction[x]
+            cached.values[x] = int(samples[offset + self.left[x]]) * (256 - fraction) + int(samples[offset + self.right[x]]) * fraction
+        cached.index = y
+
+    def _interpolate(self, samples: bytearray, plane: _Plane, top: int, bottom: int, fy: int,
+                     a: _HorizontalRow, b: _HorizontalRow) -> None:
+        self._expand(samples, plane, top, a)
+        if top == bottom or fy == 0:
+            for x in range(self.width):
+                self.row[x] = u8((a.values[x] + 128) >> 8)
+            return
+        self._expand(samples, plane, bottom, b)
+        for x in range(self.width):
+            value: int = (a.values[x] * (256 - fy) + b.values[x] * fy + 32768) >> 16
+            self.row[x] = u8(value)
+
+
+def _render(frame: _Frame, samples: bytearray, adobe: int, jfif: bool) -> JpegImage:
+    width: int = frame.info.width
+    height: int = frame.info.height
+    num: int = frame.info.components
+    image: JpegImage = JpegImage(width, height, num)
+    if num == 1:
+        mono: _Plane = frame.planes[0]
+        for y in range(height):
+            image.pixels.copy_from(samples, mono.offset + y * mono.stride, y * width, width)
+        return image
+
+    red: int = frame.plane_index(82)
+    green: int = frame.plane_index(71)
+    blue: int = frame.plane_index(66)
+    named_rgb: bool = red >= 0 and green >= 0 and blue >= 0
+    rgb: bool = not jfif and (adobe == 0 or (adobe < 0 and named_rgb))
+    first: int = 0
+    second: int = 1
+    third: int = 2
+    if rgb and named_rgb:
+        first = red
+        second = green
+        third = blue
+    elif not rgb:
+        one: int = frame.plane_index(1)
+        two: int = frame.plane_index(2)
+        three: int = frame.plane_index(3)
+        if one >= 0 and two >= 0 and three >= 0:
+            first = one
+            second = two
+            third = three
+
+    a: _Plane = frame.planes[first]
+    b: _Plane = frame.planes[second]
+    c: _Plane = frame.planes[third]
+    ar: _Rows = _Rows(width, a, frame.max_h)
+    br: _Rows = _Rows(width, b, frame.max_h)
+    cr: _Rows = _Rows(width, c, frame.max_h)
+    at: int = 0
+    for y in range(height):
+        ar.sample(samples, a, y, frame.max_v)
+        br.sample(samples, b, y, frame.max_v)
+        cr.sample(samples, c, y, frame.max_v)
+        if rgb:
+            for x in range(width):
+                image.pixels[at] = ar.row[x]
+                image.pixels[at + 1] = br.row[x]
+                image.pixels[at + 2] = cr.row[x]
+                at += 3
+        else:
+            for x in range(width):
+                luma: int = int(ar.row[x])
+                cb: int = int(br.row[x]) - 128
+                chroma_red: int = int(cr.row[x]) - 128
+                image.pixels[at] = _clip(luma + ((91881 * chroma_red + 32768) >> 16))
+                image.pixels[at + 1] = _clip(luma + ((-22554 * cb - 46802 * chroma_red + 32768) >> 16))
+                image.pixels[at + 2] = _clip(luma + ((116130 * cb + 32768) >> 16))
+                at += 3
+    return image

@@ -1,0 +1,141 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._stream import _Stream, _check_soi, _octet, _u16
+
+
+class JpegInfo:
+    """Dimensions and coding parameters from a JPEG frame header.
+
+    frame_marker is the marker's low octet, such as 0xC0 for baseline DCT
+    or 0xC2 for Huffman progressive DCT.
+    """
+    width: int
+    height: int
+    components: int
+    sample_depth: int
+    frame_marker: int
+
+    def __init__(self, width: int, height: int, components: int, sample_depth: int, frame_marker: int) -> None:
+        self.width = width
+        self.height = height
+        self.components = components
+        self.sample_depth = sample_depth
+        self.frame_marker = frame_marker
+
+
+class _Plane:
+    ident: int
+    horizontal: int
+    vertical: int
+    quantizer: int
+    dc_table: int
+    ac_table: int
+    predictor: int
+    width: int
+    height: int
+    stride: int
+    complete: bool
+    offset: int
+
+    def __init__(self, ident: int, horizontal: int, vertical: int, quantizer: int) -> None:
+        self.ident = ident
+        self.horizontal = horizontal
+        self.vertical = vertical
+        self.quantizer = quantizer
+        self.dc_table = 0
+        self.ac_table = 0
+        self.predictor = 0
+        self.width = 0
+        self.height = 0
+        self.stride = 0
+        self.complete = False
+        self.offset = 0
+
+    def place(self, width: int, height: int, max_h: int, max_v: int, offset: int) -> int:
+        self.width = _ceil_div(width * self.horizontal, max_h)
+        self.height = _ceil_div(height * self.vertical, max_v)
+        self.stride = _ceil_div(self.width, 8) * 8
+        rows: int = _ceil_div(self.height, 8) * 8
+        self.offset = offset
+        return self.stride * rows
+
+
+class _Frame:
+    info: JpegInfo
+    planes: list[_Plane]
+    max_h: int
+    max_v: int
+
+    def __init__(self, width: int, height: int, components: int, depth: int, marker: int) -> None:
+        self.info = JpegInfo(width, height, components, depth, marker)
+        self.planes = []
+        self.max_h = 0
+        self.max_v = 0
+
+    def append_plane(self, ident: int, h: int, v: int, q: int) -> None:
+        plane: _Plane = _Plane(ident, h, v, q)
+        self.planes.append(plane)
+        self.max_h = max(self.max_h, h)
+        self.max_v = max(self.max_v, v)
+
+    def plane_index(self, ident: int) -> int:
+        for index in range(len(self.planes)):
+            if self.planes[index].ident == ident:
+                return index
+        return -1
+
+
+def _ceil_div(value: int, divisor: int) -> int:
+    return (value + divisor - 1) // divisor
+
+
+def _is_frame(marker: int) -> bool:
+    return marker >= 0xc0 and marker <= 0xcf and marker != 0xc4 and marker != 0xc8 and marker != 0xcc
+
+
+def _read_frame(frame: _Frame, data: list[int], start: int, end: int, marker: int) -> None:
+    if end - start < 6:
+        raise ValueError("truncated JPEG frame header")
+    depth: int = _octet(data, start)
+    height: int = _u16(data, start + 1)
+    width: int = _u16(data, start + 3)
+    components: int = _octet(data, start + 5)
+    if depth < 2 or depth > 16 or width == 0 or components == 0 or end - start != 6 + 3 * components:
+        raise ValueError("invalid JPEG frame header")
+    frame.info.width = width
+    frame.info.height = height
+    frame.info.components = components
+    frame.info.sample_depth = depth
+    frame.info.frame_marker = marker
+    for index in range(components):
+        at: int = start + 6 + 3 * index
+        ident: int = _octet(data, at)
+        sampling: int = _octet(data, at + 1)
+        h: int = sampling >> 4
+        v: int = sampling & 15
+        q: int = _octet(data, at + 2)
+        if frame.plane_index(ident) >= 0 or h < 1 or h > 4 or v < 1 or v > 4 or q > 3:
+            raise ValueError("invalid JPEG frame component")
+        frame.append_plane(ident, h, v, q)
+
+
+def _probe_frame(data: list[int], start: int, end: int, marker: int) -> JpegInfo:
+    frame: _Frame = _Frame(0, 0, 0, 0, 0)
+    _read_frame(frame, data, start, end, marker)
+    return JpegInfo(frame.info.width, frame.info.height, frame.info.components,
+                    frame.info.sample_depth, frame.info.frame_marker)
+
+
+def jpeg_probe(data: list[int]) -> JpegInfo:
+    """Read a JPEG frame header without decoding pixels or scanning entropy data."""
+    _check_soi(data)
+    stream: _Stream = _Stream()
+    while stream.position < len(data):
+        marker: int = stream.marker(data)
+        if marker == 0xd9 or marker == 0xda or marker == 0xd8 or (marker >= 0xd0 and marker <= 0xd7):
+            raise ValueError("JPEG frame header is missing")
+        if marker != 1:
+            end: int = stream.segment(data)
+            if _is_frame(marker):
+                return _probe_frame(data, stream.position, end, marker)
+            stream.position = end
+    raise ValueError("JPEG frame header is missing")

@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import mem
+from dmiv import JpegImage
 from dmiv._stream import _COPY_BYTES, _Plan, _read_plan, _write_plan
+from _dispatch import decode_file
+from ._pnm import write_pnm
 
 @extern("C", dll="kernel32.dll", name="CreateFileW")
 def _open(path: list[u16], access: u32, share: u32, security: int, mode: u32, flags: u32, template: int) -> int:
@@ -72,36 +75,52 @@ def _write_exact(target: int, buffer: int, count: int) -> None:
         done: int = 0
         while done < count:
             if _write(target, buffer + done, u32(count - done), actual, 0) == i32(0):
-                raise ValueError("error writing MP4 output")
+                raise ValueError("error writing media output")
             got: int = mem.read_u32(actual)
             if got == 0:
-                raise ValueError("short write in MP4 output")
+                raise ValueError("short write in media output")
             done += got
     finally:
         mem.free(actual)
 
 
-def _save_plan(source: int, target: str, buffer: int, plan: _Plan) -> None:
-    temporary: str = target + ".dmiv-tmp-" + str(int(_pid()))
-    tmp_path: list[u16] = temporary.encode_utf16z()
-    target_path: list[u16] = target.encode_utf16z()
-    handle: int = _open(tmp_path, u32(_GENERIC_WRITE), u32(0), 0, u32(_CREATE_NEW), u32(_NORMAL), 0)
-    if handle == -1:
-        raise ValueError("could not exclusively open temporary MP4 output")
-    try:
-        try:
-            _write_plan(source, handle, buffer, plan, _read_exact, _write_exact)
-        finally:
-            closed: int = int(_close(handle))
-        if closed == 0:
-            raise ValueError("could not close MP4 output")
-        if _move(tmp_path, target_path, u32(0)) == i32(0):
+class _Output:
+    temporary: list[u16]
+    target: list[u16]
+    handle: int
+
+    def __init__(self, target: str) -> None:
+        temporary: str = target + ".dmiv-tmp-" + str(int(_pid()))
+        self.temporary = temporary.encode_utf16z()
+        self.target = target.encode_utf16z()
+        self.handle = _open(self.temporary, u32(_GENERIC_WRITE), u32(0), 0, u32(_CREATE_NEW), u32(_NORMAL), 0)
+        if self.handle == -1:
+            raise ValueError("could not exclusively open temporary media output")
+
+    def publish(self) -> None:
+        handle: int = self.handle
+        self.handle = -1
+        if _close(handle) == i32(0):
+            raise ValueError("could not close media output")
+        if _move(self.temporary, self.target, u32(0)) == i32(0):
             error: int = int(_error())
             if error == 80 or error == 183:
                 raise ValueError("output path already exists")
-            raise ValueError("could not publish MP4 output")
+            raise ValueError("could not publish media output")
+
+    def discard(self) -> None:
+        if self.handle != -1:
+            _close(self.handle)
+        _delete(self.temporary)
+
+
+def _save_plan(source: int, target: str, buffer: int, plan: _Plan) -> None:
+    output: _Output = _Output(target)
+    try:
+        _write_plan(source, output.handle, buffer, plan, _read_exact, _write_exact)
+        output.publish()
     finally:
-        _delete(tmp_path)
+        output.discard()
 
 
 def faststart_file(path: str, target: str) -> None:
@@ -121,3 +140,17 @@ def faststart_file(path: str, target: str) -> None:
             mem.free(buffer)
     finally:
         _close(source)
+
+
+def image_decode_file(path: str, target: str) -> None:
+    image: JpegImage = decode_file(path, target)
+    buffer: int = mem.alloc(_COPY_BYTES)
+    try:
+        output: _Output = _Output(target)
+        try:
+            write_pnm(output.handle, buffer, image, _write_exact)
+            output.publish()
+        finally:
+            output.discard()
+    finally:
+        mem.free(buffer)

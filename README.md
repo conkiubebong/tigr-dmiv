@@ -1,40 +1,50 @@
 # Tigr DMIV
 
-DaoMai Image & Video is an independently developed multimedia toolkit written in Tigr. The `dmiv` CLI and Tigr library share container inspection and unfragmented MP4 layout operations.
+DaoMai Image & Video is an independently developed multimedia toolkit written in Tigr. The CLI and library share JPEG decoding, media inspection and unfragmented MP4 layout operations.
 
 ## Build and use
 
-Use DaoMai 0.2.5 or newer. From the checkout, run:
+The native build workflow uses DaoMai 0.2.6 built from Tigr commit `5b61942`. From the checkout, run:
 
 ```sh
 daomai run --path . cli/main.tg -- probe sample.mp4
 mkdir -p out
 daomai build --release --strict --path . cli/linux.tg -o out/dmiv
 ./out/dmiv faststart sample.mp4 web.mp4
+./out/dmiv probe photo.jpg
+./out/dmiv image-decode photo.jpg photo.ppm
 daomai run --path . tests/probe.tg
 python3 tests/cli_smoke.py out/dmiv
+python3 tests/jpeg_smoke.py out/dmiv --exclusive
 python3 tests/faststart_smoke.py out/dmiv --streaming
 python3 tests/faststart_ffmpeg.py out/dmiv /path/to/ffmpeg
 ```
 
-For Windows x64, create `out/` and build `cli/windows.tg` with `-o out/dmiv.exe`. Run the smoke tests with that executable. The CLI writes JSON to stdout and errors to stderr. It returns 0 for success, 1 for rejected media or a missing path, and 2 for an invalid command. A lower-level read failure may exit with the DaoMai runtime status.
+For Windows x64, create `out/` and build `cli/windows.tg` with `-o out/dmiv.exe`. Run the smoke tests with that executable. The probe command writes JSON to stdout. Diagnostics go to stderr. The CLI returns 0 for success, 1 for rejected media or a missing path, and 2 for an invalid command. A lower-level I/O failure may exit with the DaoMai runtime status.
 
-For Android ARM64 and ARMv7, build the portable entry point `cli/main.tg` with `--target android-arm64` or `--target android-armv7`. Use a DaoMai build from Tigr commit `5b61942` or newer for the ARM buffer operations. Both Android ABIs pass the probe and MP4 fast-start smoke tests on a physical device. The portable entry point also cross-builds for both macOS targets.
+For Android and macOS, build the portable entry point `cli/main.tg` with `--release --strict --path .` and one of `--target android-arm64`, `--target android-armv7`, `--target macos-arm64` or `--target macos-x64`. ARM builds need the buffer operations in Tigr `5b61942` or a later compiler build.
 
-The [Native CLI workflow](.github/workflows/native-cli.yml) builds all six binaries from a pinned Tigr revision and runs the CLI and fast-start smoke tests on Windows x64, Linux x64, and both macOS hosts. The workflow artifacts include SHA-256 checksums and licenses.
+The [Native CLI workflow](.github/workflows/native-cli.yml) packages all six targets from a pinned Tigr revision. It publishes a Windows ZIP and tar.gz archives for Linux, both macOS targets, and both Android targets as workflow artifacts. The bundle set includes SHA-256 checksums, and each archive includes build identity and license notices. The desktop jobs run the CLI, JPEG and fast-start smoke tests using the verified, extracted executable.
 
 ## Public API
 
-Use `from dmiv import MediaInfo, MediaTrack, probe_bytes, probe_file`. Build with the checkout on the import path or place the `dmiv/` directory in the consumer's `modules/` directory.
+Use `from dmiv import MediaInfo, MediaTrack, JpegImage, probe_bytes, probe_file, decode_image`. Build with the checkout on the import path or place the complete `dmiv/` directory in the consumer's `modules/` directory.
 
 - `probe_bytes(data)` inspects a borrowed list of octets. Invalid or unsupported container structure raises `ValueError`.
 - `probe_file(path)` loads the whole local file and calls the same parser. Large production inputs need a future seekable reader.
-- `MediaInfo` contains `container`, `size_bytes` and `tracks`.
+- `MediaInfo` contains `container`, `size_bytes` and `tracks`. For JPEG, `tracks` is empty and `width`, `height`, `components`, `sample_depth` and `frame_marker` report the frame header. These fields are zero for the other containers. A zero JPEG height means the height is deferred in the bitstream.
 - `MediaTrack` contains `kind`, `timescale` and `duration_ticks`. A duration of -1 represents an unknown duration and is reported as JSON null.
+- `decode_image(data, max_pixels=16777216)` decodes a baseline JPEG into a `JpegImage`. Its `pixels` are tightly packed Gray8 or RGB8 octets in row order. A malformed image, unsupported coding mode or exceeded pixel budget raises `ValueError`.
 
-The preview inspects RIFF/WAVE and the ISO BMFF structures used by MP4/MOV. WAVE duration is derived for basic PCM and IEEE float. ISO BMFF reports media-clock duration from track headers. The preview does not verify compressed media samples, edit lists or fragment durations. See the [capability matrix](CAPABILITIES.md) for supported operations and verification.
+WAVE duration is derived for basic PCM and IEEE float. ISO BMFF reports media-clock duration from track headers. Reported track duration omits edit-list effects and fragment durations. JPEG probe output contains an `image` object with the frame fields above. See the [capability matrix](CAPABILITIES.md) for supported operations and verification.
 
 The parser follows the public [RIFF description](https://learn.microsoft.com/en-us/windows/win32/xaudio2/resource-interchange-file-format--riff-) and [QuickTime file format documentation](https://developer.apple.com/documentation/quicktime-file-format/quicktime_movie_files). DMIV does not include or link FFmpeg code.
+
+## JPEG image export
+
+`dmiv image-decode photo.jpg photo.ppm` writes binary PGM for grayscale and PPM for color, preserving decoded sample values. It accepts eight-bit baseline sequential JPEG, with a default pixel budget of 16,777,216. Progressive JPEG frame inspection is available through `probe`; progressive raster decoding remains pending. The decoder is a pinned source snapshot from [Tigr JPEG](dmiv/_vendor/README.md).
+
+The Windows x64 and Linux x64 entry points publish the finished file from a temporary sibling without replacing an existing destination. Linux publication requires a filesystem that supports hard links. The portable entry point checks the destination before writing with the DaoMai file writer. An I/O failure can leave a partial file, and concurrent writers need separate destinations.
 
 ## MP4 fast-start
 

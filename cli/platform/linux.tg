@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import mem
+from dmiv import JpegImage
 from dmiv._stream import _COPY_BYTES, _Plan, _read_plan, _write_plan
+from _dispatch import decode_file
+from ._pnm import write_pnm
 
 @extern("C", dll="libc.so.6", name="open")
 def _open(path: int, flags: i32, mode: u32) -> i32:
@@ -65,7 +68,7 @@ def _write_exact(target: int, buffer: int, count: int) -> None:
         if got < 0 and _errno() == _EINTR:
             continue
         if got <= 0:
-            raise ValueError("error writing MP4 output")
+            raise ValueError("error writing media output")
         done += got
 
 
@@ -77,38 +80,57 @@ def _c_string(path: str) -> int:
     return result
 
 
-def _save_temp(source: int, target: int, temporary: int, buffer: int, plan: _Plan) -> None:
-    fd: int = int(_open(temporary, i32(_O_WRITE_CREATE_EXCLUSIVE), u32(438)))
-    if fd < 0:
-        raise ValueError("could not exclusively open temporary MP4 output")
-    try:
+class _Output:
+    target: str
+    temporary: str
+    fd: int
+
+    def __init__(self, target: str) -> None:
+        self.target = target
+        self.temporary = target + ".dmiv-tmp-" + str(int(_pid()))
+        temporary: int = _c_string(self.temporary)
         try:
-            _write_plan(source, fd, buffer, plan, _read_exact, _write_exact)
-            if _seek(i32(source), 0, i32(2)) != plan.size:
-                raise ValueError("MP4 source size changed during copy")
+            self.fd = int(_open(temporary, i32(_O_WRITE_CREATE_EXCLUSIVE), u32(438)))
         finally:
-            closed: int = int(_close(i32(fd)))
-        if closed != 0:
-            raise ValueError("could not close MP4 output")
-        # Publish the complete file without replacing an existing path.
-        if _link(temporary, target) != i32(0):
-            if _errno() == _EEXIST:
-                raise ValueError("output path already exists")
-            raise ValueError("could not publish MP4 output")
-    finally:
+            mem.free(temporary)
+        if self.fd < 0:
+            raise ValueError("could not exclusively open temporary media output")
+
+    def publish(self) -> None:
+        fd: int = self.fd
+        self.fd = -1
+        if _close(i32(fd)) != i32(0):
+            raise ValueError("could not close media output")
+        temporary: int = _c_string(self.temporary)
+        try:
+            target: int = _c_string(self.target)
+            try:
+                if _link(temporary, target) != i32(0):
+                    if _errno() == _EEXIST:
+                        raise ValueError("output path already exists")
+                    raise ValueError("could not publish media output")
+            finally:
+                mem.free(target)
+        finally:
+            mem.free(temporary)
+
+    def discard(self) -> None:
+        if self.fd >= 0:
+            _close(i32(self.fd))
+        temporary: int = _c_string(self.temporary)
         _unlink(temporary)
+        mem.free(temporary)
 
 
 def _save_plan(source: int, target: str, buffer: int, plan: _Plan) -> None:
-    target_path: int = _c_string(target)
+    output: _Output = _Output(target)
     try:
-        temporary: int = _c_string(target + ".dmiv-tmp-" + str(int(_pid())))
-        try:
-            _save_temp(source, target_path, temporary, buffer, plan)
-        finally:
-            mem.free(temporary)
+        _write_plan(source, output.fd, buffer, plan, _read_exact, _write_exact)
+        if _seek(i32(source), 0, i32(2)) != plan.size:
+            raise ValueError("MP4 source size changed during copy")
+        output.publish()
     finally:
-        mem.free(target_path)
+        output.discard()
 
 
 def faststart_file(path: str, target: str) -> None:
@@ -131,3 +153,17 @@ def faststart_file(path: str, target: str) -> None:
             mem.free(buffer)
     finally:
         _close(i32(source))
+
+
+def image_decode_file(path: str, target: str) -> None:
+    image: JpegImage = decode_file(path, target)
+    buffer: int = mem.alloc(_COPY_BYTES)
+    try:
+        output: _Output = _Output(target)
+        try:
+            write_pnm(output.fd, buffer, image, _write_exact)
+            output.publish()
+        finally:
+            output.discard()
+    finally:
+        mem.free(buffer)

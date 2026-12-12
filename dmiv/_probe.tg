@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import fs
 from ._bmff import _Box, _read_box, _u32
+from ._vendor.jpeg import JpegInfo, jpeg_probe
 
 class MediaTrack:
     """A media handler and its duration in native clock ticks."""
@@ -14,15 +15,25 @@ class MediaTrack:
         self.duration_ticks = -1
 
 class MediaInfo:
-    """Container metadata. Tracks may have unknown durations."""
+    """Container metadata with track and still-image fields."""
     container: str
     size_bytes: int
     tracks: list[MediaTrack]
+    width: int
+    height: int
+    components: int
+    sample_depth: int
+    frame_marker: int
 
     def __init__(self, container: str, size_bytes: int) -> None:
         self.container = container
         self.size_bytes = size_bytes
         self.tracks = []
+        self.width = 0
+        self.height = 0
+        self.components = 0
+        self.sample_depth = 0
+        self.frame_marker = 0
 
 def _le32(data: list[int], at: int) -> int:
     return data[at] | (data[at + 1] << 8) | (data[at + 2] << 16) | (data[at + 3] << 24)
@@ -152,7 +163,16 @@ def _probe_wave(data: list[int]) -> MediaInfo:
     return info
 
 def probe_bytes(data: list[int]) -> MediaInfo:
-    """Inspect WAVE and recognized ISO BMFF files. Input values must be octets."""
+    """Inspect JPEG, WAVE and recognized ISO BMFF files using input octets."""
+    if len(data) >= 2 and data[0] == 255 and data[1] == 216:
+        header: JpegInfo = jpeg_probe(data)
+        info: MediaInfo = MediaInfo("jpeg", len(data))
+        info.width = header.width
+        info.height = header.height
+        info.components = header.components
+        info.sample_depth = header.sample_depth
+        info.frame_marker = header.frame_marker
+        return info
     if len(data) >= 12 and _u32(data, 0) == 0x52494646 and _u32(data, 8) == 0x57415645:
         return _probe_wave(data)
     if len(data) >= 8:
@@ -161,9 +181,12 @@ def probe_bytes(data: list[int]) -> MediaInfo:
             return _probe_bmff(data)
     raise ValueError("unknown media container")
 
-def probe_file(path: str) -> MediaInfo:
-    """Read an entire local file and inspect its container metadata."""
+def _read_local_file(path: str) -> list[int]:
     if not fs.exists(path) or fs.exists(path + "/"):
         raise ValueError("expected an existing media file")
-    data: list[int] = fs.read_bytes(path)
+    return fs.read_bytes(path)
+
+def probe_file(path: str) -> MediaInfo:
+    """Read an entire local file and inspect its container metadata."""
+    data: list[int] = _read_local_file(path)
     return probe_bytes(data)

@@ -1,0 +1,137 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._stream import _Stream, _octet
+
+
+class _Quantizers:
+    values: list[int]
+    defined: list[bool]
+    zigzag: list[int]
+
+    def __init__(self) -> None:
+        self.values = []
+        self.values.resize(256)
+        self.defined = [False, False, False, False]
+        self.zigzag = []
+        for diagonal in range(15):
+            first: int = max(0, diagonal - 7)
+            last: int = min(7, diagonal)
+            for offset in range(last - first + 1):
+                column: int = first + offset if diagonal % 2 == 0 else last - offset
+                self.zigzag.append((diagonal - column) * 8 + column)
+
+    def read(self, data: list[int], start: int, end: int) -> None:
+        at: int = start
+        if at == end:
+            raise ValueError("empty JPEG quantization segment")
+        while at < end:
+            ident: int = _octet(data, at)
+            if ident > 3 or end - at < 65:
+                raise ValueError("invalid JPEG baseline quantization table")
+            at += 1
+            for i in range(64):
+                sample: int = _octet(data, at + i)
+                if sample == 0:
+                    raise ValueError("zero JPEG quantizer")
+                self.values[ident * 64 + i] = sample
+            self.defined[ident] = True
+            at += 64
+
+
+class _Huffman:
+    code_start: list[int]
+    code_end: list[int]
+    symbol_start: list[int]
+    symbols: list[int]
+    quick: list[int]
+    defined: list[bool]
+
+    def __init__(self) -> None:
+        self.code_start = []
+        self.code_start.resize(128)
+        self.code_end = []
+        self.code_end.resize(128)
+        self.symbol_start = []
+        self.symbol_start.resize(128)
+        self.symbols = []
+        self.symbols.resize(2048)
+        self.quick = []
+        self.quick.resize(2048)
+        self.defined = [False, False, False, False, False, False, False, False]
+
+    def read(self, data: list[int], start: int, end: int) -> None:
+        at: int = start
+        if at == end:
+            raise ValueError("empty JPEG Huffman segment")
+        while at < end:
+            if end - at < 17:
+                raise ValueError("truncated JPEG Huffman table")
+            spec: int = _octet(data, at)
+            selector: int = spec & 15
+            group: int = spec >> 4
+            if group > 1 or selector > 3:
+                raise ValueError("invalid JPEG Huffman table selector")
+            table: int = group * 4 + selector
+            first: int = at + 17
+            count: int = 0
+            for i in range(16):
+                count += _octet(data, at + 1 + i)
+            if count == 0 or count > 256 or count > end - first:
+                raise ValueError("invalid JPEG Huffman symbol count")
+            self._build_huffman(data, at + 1, first, table)
+            at = first + count
+
+    def _build_huffman(self, data: list[int], counts: int, first: int, table: int) -> None:
+        base: int = table * 256
+        for index in range(256):
+            self.quick[base + index] = 0
+        used: int = 0
+        code: int = 0
+        for width in range(1, 17):
+            count: int = _octet(data, counts + width - 1)
+            # An all-ones code conflicts with the prescribed scan padding.
+            if code + count >= 1 << width:
+                raise ValueError("oversubscribed JPEG Huffman codes")
+            entry: int = table * 16 + width - 1
+            self.code_start[entry] = code
+            self.code_end[entry] = code + count
+            self.symbol_start[entry] = base + used
+            for index in range(count):
+                symbol: int = _octet(data, first + used + index)
+                self.symbols[base + used + index] = symbol
+                if width <= 8:
+                    prefix: int = base + ((code + index) << (8 - width))
+                    for tail in range(1 << (8 - width)):
+                        self.quick[prefix + tail] = (width << 8) | symbol
+            used += count
+            code = (code + count) << 1
+        self.defined[table] = True
+
+    def symbol(self, data: list[int], stream: _Stream, table: int) -> int:
+        stream.fill(data, 8)
+        code: int = 0
+        width: int = 0
+        if stream.available >= 8:
+            prefix: int = stream.reservoir >> (stream.available - 8)
+            quick: int = self.quick[table * 256 + prefix]
+            if quick != 0:
+                stream.take(quick >> 8)
+                return quick & 255
+            code = stream.take(8)
+            width = 8
+        while width < 16:
+            code = (code << 1) | stream.bits(data, 1)
+            entry: int = table * 16 + width
+            first: int = self.code_start[entry]
+            if code >= first and code < self.code_end[entry]:
+                return self.symbols[self.symbol_start[entry] + code - first]
+            width += 1
+        raise ValueError("invalid JPEG Huffman code")
+
+
+def _amplitude(data: list[int], stream: _Stream, width: int) -> int:
+    if width == 0:
+        return 0
+    value: int = stream.bits(data, width)
+    if value < (1 << (width - 1)):
+        return value + 1 - (1 << width)
+    return value
