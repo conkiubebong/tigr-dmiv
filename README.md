@@ -8,11 +8,13 @@ Use DaoMai 0.2.4 or newer. From the checkout, run:
 
 ```sh
 daomai run --path . cli/main.tg -- probe sample.mp4
-daomai build --path . cli/main.tg -o dmiv
+mkdir -p out
+daomai build --path . cli/main.tg -o out/dmiv
 daomai run --path . tests/probe.tg
+python3 tests/cli_smoke.py out/dmiv
 ```
 
-On Windows, build with `-o dmiv.exe`. The CLI writes JSON to stdout and errors to stderr. It returns 0 for success, 1 for rejected media or a missing path, and 2 for an invalid command. A lower-level read failure may exit with the DaoMai runtime status.
+On Windows, create `out/` and use `out/dmiv.exe` for the build output and smoke-test argument. The CLI writes JSON to stdout and errors to stderr. It returns 0 for success, 1 for rejected media or a missing path, and 2 for an invalid command. A lower-level read failure may exit with the DaoMai runtime status.
 
 ## Public API
 
