@@ -8,6 +8,8 @@
 | `dmiv/_ebml.tg` | EBML integers, bounded element headers and exact binary clock conversion |
 | `dmiv/_matroska.tg`, `dmiv/_matroska_tracks.tg` | First Segment metadata, track entries and public container APIs |
 | `dmiv/_matroska_blocks.tg`, `dmiv/_matroska_stream.tg` | Matroska frame spans, lacing, presentation timing and native paged input |
+| `dmiv/_ebml_write.tg`, `dmiv/_matroska_write.tg` | EBML element serialization and Matroska tracks, blocks and cues |
+| `dmiv/_mkv_mux.tg`, `dmiv/_mkv_timeline.tg`, `dmiv/_mp4_aac.tg` | AVC/AAC remux sequencing, edit lists and AAC configuration |
 | `dmiv/_vendor/gif/` | Tigr Image GIF encoder, decoder, logical-screen compositing and LZW |
 | `dmiv/_vendor/png/_encoder.tg` | Tigr Image static PNG encoding with adaptive filters and Adam7 |
 | `dmiv/_composite.tg` | Mixed-layout image compositing with sample depth preservation |
@@ -45,5 +47,6 @@
 | `tests/mp4_packets_ffmpeg.py` | External packet clocks, payload hashes and exact decoded frames |
 | `tests/matroska_smoke.py`, `tests/matroska_ffprobe.py` | Matroska/WebM fixtures, sparse offsets and independent FFprobe comparisons |
 | `tests/matroska_api.tg` | Borrowed input, packet limits and public fields |
+| `tests/remux_mkv_smoke.py`, `tests/remux_mkv_ffprobe.py` | Stream-copy structure, large offsets, publication, packet hashes and decoded samples |
 
 The CLI imports the core. FFmpeg is used by a comparison test.

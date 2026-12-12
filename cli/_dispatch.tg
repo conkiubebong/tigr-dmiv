@@ -22,6 +22,7 @@ _PNG_ENCODE: int = 11
 _IMAGE_CROP: int = 12
 _IMAGE_RESIZE: int = 13
 _IMAGE_OVER: int = 14
+_REMUX_MKV: int = 15
 
 def first_argument(args: list[str]) -> int:
     # Source runs and native Windows builds include an executable slot.
@@ -47,6 +48,7 @@ def command(args: list[str], first: int) -> int:
         print("       dmiv image-over BACKGROUND FOREGROUND X Y OUTPUT")
         print("       dmiv packets FILE TRACK")
         print("       dmiv avc-extract FILE TRACK OUTPUT")
+        print("       dmiv remux-mkv INPUT OUTPUT [--media-clock]")
         print("Inspect JPEG, PNG, GIF, TIFF, WAVE, MP4, MOV, Matroska or WebM and write JSON.")
         print("Move an unfragmented MP4 movie box before its media data.")
         print("Decode a JPEG, PNG raster, first GIF frame or first TIFF page to PGM, PPM or PAM.")
@@ -59,6 +61,7 @@ def command(args: list[str], first: int) -> int:
         print("Blend a positioned foreground over a background and export RGBA PAM.")
         print("List compressed samples in an MP4, MOV, Matroska or WebM track as newline-delimited JSON.")
         print("Extract an MP4 or MOV AVC track as an Annex B elementary stream.")
+        print("Copy MP4 or MOV AVC/AAC tracks into Matroska.")
         return _HELP
     if len(args) == first + 2 and args[first] == "probe":
         return _PROBE
@@ -86,6 +89,10 @@ def command(args: list[str], first: int) -> int:
         return _PACKETS
     if len(args) == first + 4 and args[first] == "avc-extract":
         return _AVC_EXTRACT
+    if len(args) == first + 3 and args[first] == "remux-mkv":
+        return _REMUX_MKV
+    if len(args) == first + 4 and args[first] == "remux-mkv" and args[first + 3] == "--media-clock":
+        return _REMUX_MKV
     eprint("invalid DMIV command or arguments. Use dmiv --help for usage.")
     return _INVALID
 
@@ -354,7 +361,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             export_tiff: Callable[[str, int, str], None],
             write_png: Callable[[list[str], int], None],
             export_transform: Callable[[list[str], int, int], None],
-            inspect_file: Callable[[str], None]) -> int:
+            inspect_file: Callable[[str], None],
+            remux: Callable[[str, str, bool], None]) -> int:
     first: int = first_argument(args)
     action: int = command(args, first)
     if action == _HELP:
@@ -383,6 +391,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             packets(args[first + 1], track)
         elif action == _AVC_EXTRACT:
             export_avc(args[first + 1], track_number(args[first + 2]), args[first + 3])
+        elif action == _REMUX_MKV:
+            remux(args[first + 1], args[first + 2], len(args) == first + 4)
         else:
             inspect_file(args[first + 1])
     except ValueError as error:

@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Verify Matroska stream copy against independent packet and decoder outputs."""
+
+import argparse
+from fractions import Fraction
+import json
+from pathlib import Path
+from subprocess import run
+from tempfile import TemporaryDirectory
+
+
+def execute(*args):
+    result = run(args, capture_output=True, check=False, timeout=45)
+    assert result.returncode == 0, (args, result.stderr)
+    return result.stdout
+
+
+def fixtures(ffmpeg, root):
+    base = [
+        ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=12",
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+    ]
+    codecs = [
+        "-c:v", "libx264", "-x264-params", "bframes=2:b-adapt=0:keyint=6:scenecut=0",
+        "-c:a", "aac", "-threads", "1",
+    ]
+    edited = root / "edited.mp4"
+    execute(*base, "-t", "1.5", *codecs, "-color_primaries", "bt709", "-color_trc", "bt709",
+            "-colorspace", "bt709", "-color_range", "tv", "-movflags", "+faststart+write_colr", edited)
+    yield edited, False
+    yield edited, True
+
+    vfr = root / "vfr-gap.mov"
+    execute(ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=25",
+            "-itsoffset", "0.15", "-f", "lavfi", "-i", "sine=frequency=660:sample_rate=44100", "-t", "1.7",
+            "-vf", "select='not(mod(n,2))+not(mod(n,5))',setsar=4/3", "-fps_mode", "vfr", *codecs, vfr)
+    yield vfr, False
+
+    audio = root / "stereo.m4a"
+    execute(ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=32000",
+            "-t", "1.3", "-c:a", "aac", "-ac", "2", "-threads", "1", "-use_editlist", "0", audio)
+    yield audio, False
+
+
+def observe(ffprobe, source, media_clock=False):
+    flags = ["-ignore_editlist", "1"] if media_clock else []
+    return json.loads(execute(ffprobe, "-v", "error", *flags, "-show_packets", "-show_streams",
+                              "-show_data_hash", "sha256", "-of", "json", source))
+
+
+def check_packets(reference, candidate):
+    assert len(reference["streams"]) == len(candidate["streams"])
+    total = 0
+    priming = 0
+    for i, (before, after) in enumerate(zip(reference["streams"], candidate["streams"])):
+        common = ["codec_type", "codec_name", "extradata_hash"]
+        if before["codec_type"] == "video":
+            common.extend(("width", "height", "sample_aspect_ratio", "color_space", "color_transfer",
+                           "color_primaries", "color_range"))
+        else:
+            common.extend(("sample_rate", "channels"))
+        assert all(before.get(key) == after.get(key) for key in common), (before, after)
+        src = [packet for packet in reference["packets"] if packet["stream_index"] == i]
+        dst = [packet for packet in candidate["packets"] if packet["stream_index"] == i]
+        assert len(src) == len(dst) > 0
+        left_clock, right_clock = (Fraction(stream["time_base"]) for stream in (before, after))
+        for old, new in zip(src, dst):
+            assert (old["size"], old["data_hash"]) == (new["size"], new["data_hash"])
+            assert ("K" in old["flags"]) == ("K" in new["flags"])
+            left_pts, right_pts = (packet["pts"] * scale
+                                   for packet, scale in ((old, left_clock), (new, right_clock)))
+            skip_src = sum(int(entry.get("skip_samples", 0)) for entry in old.get("side_data_list", []))
+            skip_dst = sum(int(entry.get("skip_samples", 0)) for entry in new.get("side_data_list", []))
+            assert skip_src == skip_dst, (old, new)
+            if skip_src:
+                assert right_pts >= left_pts and right_pts - left_pts <= Fraction(skip_src, int(before["sample_rate"]))
+                priming += skip_src
+            else:
+                assert abs(left_pts - right_pts) <= Fraction(51, 1_000_000), (old, new, left_pts, right_pts)
+        total += len(src)
+    return total, priming
+
+
+def decode(ffmpeg, source, media_clock, kind, *options):
+    input_flags = ["-ignore_editlist", "1"] if media_clock else []
+    if kind == "video":
+        format_flags = ["-map", "0:v:0", "-threads", "1", "-c:v", "rawvideo",
+                        "-enc_time_base", "1:10000", "-pix_fmt", "yuv420p", "-fps_mode", "passthrough"]
+        label = "rawvideo"
+    else:
+        format_flags = ["-map", "0:a:0", "-threads", "1", "-c:a", "pcm_s16le"]
+        label = "s16le"
+    return execute(ffmpeg, "-v", "error", "-nostdin", *input_flags, *options, "-i", source,
+                   *format_flags, "-f", label, "-")
+
+
+def verify(dmiv, ffmpeg, ffprobe):
+    with TemporaryDirectory(prefix="mkv-stream-copy-") as directory:
+        root = Path(directory)
+        for i, (source, media_clock) in enumerate(fixtures(ffmpeg, root)):
+            destination = root / f"stream-copy-{i}.mkv"
+            args = ["--media-clock"] if media_clock else []
+            execute(dmiv, "remux-mkv", source, destination, *args)
+            reference = observe(ffprobe, source, media_clock)
+            candidate = observe(ffprobe, destination)
+            count, priming = check_packets(reference, candidate)
+            kinds = {stream["codec_type"] for stream in reference["streams"]}
+            sizes = []
+            for kind in sorted(kinds):
+                decoded = decode(ffmpeg, source, media_clock, kind)
+                assert decoded and decoded == decode(ffmpeg, destination, False, kind), (source, kind)
+                sizes.append(f"{len(decoded)} {kind} bytes")
+            if "video" in kinds and not media_clock:
+                old = decode(ffmpeg, source, False, "video", "-ss", "0.713")
+                new = decode(ffmpeg, destination, False, "video", "-ss", "0.713")
+                assert old and old == new, (source, len(old), len(new))
+            print(f"{source.name} {'media clock' if media_clock else 'edited clock'}: "
+                  f"{count} packet hashes and clocks, {priming} priming samples, {', '.join(sizes)}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("dmiv", "ffmpeg", "ffprobe"):
+        parser.add_argument(name, type=Path)
+    args = parser.parse_args()
+    verify(args.dmiv.resolve(), args.ffmpeg.resolve(), args.ffprobe.resolve())

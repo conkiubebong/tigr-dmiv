@@ -149,6 +149,11 @@ def _index_movie(data: list[int], movie_at: int, movie_end: int, layout: _Layout
         raise ValueError("MP4 track index and packet budget must be nonnegative")
     movie: _Box = _box(data, movie_at, movie_end)
     track: _Box = _select_track(data, movie, track_index)
+    return _index_track(data, track, layout, layout.movie.start - movie_at, track_index, max_packets)
+
+
+def _index_track(data: list[int], track: _Box, layout: _Layout, origin: int, track_index: int, max_packets: int) -> Mp4PacketIndex:
+    """Read packet tables for an already selected track box."""
     media: _Box = _required_child(data, track, 0x6d646961) # mdia
     header: _Box = _required_child(data, media, 0x6d646864) # mdhd
     handler: _Box = _required_child(data, media, 0x68646c72) # hdlr
@@ -161,10 +166,22 @@ def _index_movie(data: list[int], movie_at: int, movie_end: int, layout: _Layout
     refs: int = _validate_dref(data, dref)
     samples: _Box = _required_child(data, minf, 0x7374626c) # stbl
     result: Mp4PacketIndex = Mp4PacketIndex(track_index, info.kind, info.timescale)
-    _describe(data, samples, refs, layout.movie.start - movie_at, result)
+    _describe(data, samples, refs, origin, result)
     sizes: _Sizes = _sample_sizes(data, samples, max_packets)
     _walk_chunks(data, samples, layout, sizes, result)
     return result
+
+
+def _memory_demux_layout(data: list[int]) -> _Layout:
+    layout: _Layout = _Layout()
+    at: int = 0
+    box: _Box = _Box(0, 0, 0, 0)
+    while at < len(data):
+        _read_box(data, at, len(data), box)
+        _add_demux_box(layout, box)
+        at = box.end
+    _require_demux_layout(layout)
+    return layout
 
 
 def mp4_track_packets(data: list[int], track_index: int = 0, max_packets: int = 1000000) -> Mp4PacketIndex:
@@ -175,12 +192,5 @@ def mp4_track_packets(data: list[int], track_index: int = 0, max_packets: int = 
     start at one. Invalid or unsupported layouts and budget violations raise
     ValueError.
     """
-    layout: _Layout = _Layout()
-    at: int = 0
-    box: _Box = _Box(0, 0, 0, 0)
-    while at < len(data):
-        _read_box(data, at, len(data), box)
-        _add_demux_box(layout, box)
-        at = box.end
-    _require_demux_layout(layout)
+    layout: _Layout = _memory_demux_layout(data)
     return _index_movie(data, layout.movie.start, layout.movie.end, layout, track_index, max_packets)

@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+def _uint_width(value: int) -> int:
+    width: int = 1
+    while width < 8 and value >> (width * 8) != 0:
+        width += 1
+    return width
+
+
+def _size_width(value: int) -> int:
+    width: int = 1
+    while width < 8 and value >= (1 << (7 * width)) - 1:
+        width += 1
+    if value < 0 or value >= (1 << (7 * width)) - 1:
+        raise ValueError("Matroska output element exceeds its size field")
+    return width
+
+
+def _append_be(out: list[int], value: int, width: int) -> None:
+    for i in range(width):
+        out.append((value >> ((width - i - 1) * 8)) & 255)
+
+
+def _append_bytes(out: list[int], data: list[int], start: int, count: int) -> None:
+    at: int = len(out)
+    out.resize(at + count)
+    out.copy_from(data, start, at, count)
+
+
+def _element_header(out: list[int], kind: int, size: int) -> None:
+    _append_be(out, kind, _uint_width(kind))
+    width: int = _size_width(size)
+    _append_be(out, (1 << (7 * width)) | size, width)
+
+
+def _write_element(out: list[int], kind: int, body: list[int]) -> None:
+    _element_header(out, kind, len(body))
+    _append_bytes(out, body, 0, len(body))
+
+
+def _write_uint_fixed(out: list[int], kind: int, value: int, width: int) -> None:
+    _element_header(out, kind, width)
+    _append_be(out, value, width)
+
+
+def _write_uint(out: list[int], kind: int, value: int) -> None:
+    _write_uint_fixed(out, kind, value, _uint_width(value))
+
+
+def _write_ascii(out: list[int], kind: int, value: str) -> None:
+    _element_header(out, kind, len(value))
+    for i in range(len(value)):
+        out.append(ord(value[i]))
+
+
+def _write_float_integer(out: list[int], kind: int, value: int) -> None:
+    """Write a nonnegative integer as an exactly representable binary64."""
+    if value < 0 or value > (1 << 53):
+        raise ValueError("Matroska numeric metadata exceeds its exact float range")
+    bits: int = 0
+    if value > 0:
+        log: int = 0
+        while value >> (log + 1) != 0:
+            log += 1
+        fraction: int = 0
+        if log == 53:
+            fraction = value >> 1
+        else:
+            fraction = value << (52 - log)
+        bits = ((1023 + log) << 52) | (fraction & ((1 << 52) - 1))
+    _write_uint_fixed(out, kind, bits, 8)
+
+
+def _patch_element_size(out: list[int], at: int, size: int) -> None:
+    """Fill a reserved eight-byte EBML size."""
+    if size < 0 or size >= (1 << 56) - 1:
+        raise ValueError("Matroska output exceeds the supported element size")
+    encoded: int = (1 << 56) | size
+    for i in range(8):
+        out[at + i] = (encoded >> ((7 - i) * 8)) & 255

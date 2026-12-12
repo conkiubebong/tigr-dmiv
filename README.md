@@ -1,6 +1,6 @@
 # Tigr DMIV
 
-DaoMai Image & Video is an independently developed multimedia toolkit written in Tigr. The CLI and library share PNG, JPEG, GIF and TIFF decoding, JPEG, PNG and GIF encoding, media inspection, MP4 and Matroska/WebM packet indexing, and MP4 AVC extraction.
+DaoMai Image & Video is an independently developed multimedia toolkit written in Tigr. The CLI and library share PNG, JPEG, GIF and TIFF decoding, JPEG, PNG and GIF encoding, media inspection, MP4 and Matroska/WebM packet indexing, MP4 AVC extraction, and MP4-to-Matroska stream copy.
 
 ## Build and use
 
@@ -20,6 +20,7 @@ daomai build --release --strict --path . cli/linux.tg -o out/dmiv
 ./out/dmiv tiff-page document.tif 1 page.pgm
 ./out/dmiv packets movie.mp4 0
 ./out/dmiv packets video.webm 0
+./out/dmiv remux-mkv movie.mp4 movie.mkv
 ./out/dmiv avc-extract movie.mp4 0 video.h264
 daomai run --path . tests/probe.tg
 python3 tests/cli_smoke.py out/dmiv
@@ -32,6 +33,8 @@ python3 tests/tiff_smoke.py out/dmiv --exclusive
 python3 tests/mp4_packets_smoke.py out/dmiv --sparse
 python3 tests/matroska_smoke.py out/dmiv --sparse
 python3 tests/matroska_ffprobe.py out/dmiv /path/to/ffmpeg /path/to/ffprobe
+python3 tests/remux_mkv_smoke.py out/dmiv --exclusive --sparse
+python3 tests/remux_mkv_ffprobe.py out/dmiv /path/to/ffmpeg /path/to/ffprobe
 python3 tests/mp4_avc_smoke.py out/dmiv
 python3 tests/faststart_smoke.py out/dmiv --streaming
 python3 tests/faststart_ffmpeg.py out/dmiv /path/to/ffmpeg
@@ -64,6 +67,7 @@ Build with the checkout on the import path or place the complete `dmiv/` directo
 - `mp4_avc_annexb(data, track_index=0)` returns an AVC elementary stream in a new list of octets. It preserves the NAL units in decode order. Invalid tracks and malformed NAL lengths raise `ValueError`.
 - `probe_matroska(data)` returns `MatroskaInfo` and its `MatroskaTrack` entries in container order. Track metadata includes the EBML track number, codec ID, codec private byte span, coded width and height, audio sample rate rounded to Hz, channel count, codec delay and default frame duration.
 - `matroska_track_packets(data, track_index, max_packets=2000000)` returns a `MatroskaPacketIndex` with byte spans and presentation metadata in storage order. Each `MatroskaPacket` has `has_pts`, `pts_ns`, `duration_ns` and `discard_padding_ns`; a missing frame duration is −1. Malformed selected blocks and exceeded budgets raise `ValueError`.
+- `mp4_to_matroska(data, media_clock=False, max_output=134217728)` returns a new Matroska byte list from AVC and AAC tracks. It borrows the MP4/MOV input and raises `ValueError` on unsupported structures or exhausted budgets.
 
 WAVE duration is derived for basic PCM and IEEE float. ISO BMFF reports media-clock duration from track headers. Reported track duration omits edit-list effects and fragment durations. JPEG and PNG probe output contains an `image` object with the fields above. PNG probing validates the signature and IHDR without decoding pixels. See the [capability matrix](CAPABILITIES.md) for supported operations and verification.
 
@@ -112,6 +116,14 @@ The x64 Windows and Linux builds index only movie metadata and reuse one 1 MiB I
 `dmiv probe video.webm` reports the document type, segment clock scale, stored segment duration, and video, audio or subtitle track metadata. `dmiv packets video.webm 0` selects a track by zero-based entry position. It emits newline-delimited JSON with a track record, an optional `codec_private` span, and one packet per stored frame. Packet offsets address the original compressed payload. Presentation timestamps and durations are integer nanoseconds, with `timescale` set to 1,000,000,000. DTS is null. A laced frame after the first has a timestamp when the track declares a default frame duration. Unknown clocks use null. The index includes keyframe, invisible, discardable and signed discard padding fields.
 
 The reader handles the first Segment, including unknown-size Segments and Clusters, SimpleBlock and BlockGroup, and unlaced, Xiph, fixed-size and EBML lacing. TrackTimestampScale and CodecDelay contribute to the presentation clock. A BlockGroup supplies explicit duration for a single-frame block. The parser caps the index at two million packets and rejects packet indexing for tracks with content compression or encryption. The Windows and Linux x64 CLI reads metadata and headers using a 16 KiB page and seeks across payloads. The portable entry loads the file into memory. Cue-based seeking, muxing and codec-specific side data are outside this packet interface. [EBML specification](https://www.rfc-editor.org/rfc/rfc8794.html) · [Matroska specification](https://www.rfc-editor.org/rfc/rfc9559.html)
+
+## Remux MP4 or MOV to Matroska
+
+`dmiv remux-mkv INPUT OUTPUT` transfers AVC (`avc1` or `avc3`) and AAC-LC (`mp4a`) packets into a new Matroska file. It copies compressed payloads and codec configuration bytes. The output includes seek entries, clusters and keyframe cues. It copies pixel aspect ratio and the color matrix, primaries, transfer and range carried by supported QuickTime or MP4 color boxes. [Matroska codec mappings](https://www.matroska.org/technical/codec_specs.html) · [QuickTime color information](https://developer.apple.com/documentation/quicktime-file-format/color_parameter_atom)
+
+The muxer keeps each track's coded packet order and rounds presentation timestamps to the nearest 100 microseconds. It handles one normal-rate media edit and an optional leading gap, with AAC priming and end trimming represented as signed discard padding. A video edit that hides coded frames requires `--media-clock`, which uses the stored media timeline and shifts all tracks together only if an input timestamp is negative.
+
+The input must be a local unfragmented file with at most 32 nonempty AVC/AAC tracks, one sample description per track and at most one million packets. Metadata such as rotation matrices, chapters and arbitrary tags is outside the conversion. On Windows and Linux x64 the CLI loads a bounded movie index, copies payloads through one 1 MiB buffer and publishes the destination exclusively. The other entry point uses full-file I/O and a 128 MiB output limit.
 
 ## License
 

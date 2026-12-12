@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import fs
 import sys
-from dmiv import matroska_track_packets, mp4_avc_annexb, mp4_faststart, mp4_track_packets
+from dmiv import matroska_track_packets, mp4_avc_annexb, mp4_faststart, mp4_to_matroska, mp4_track_packets
 from dmiv._ebml import _has_ebml_signature
 from dmiv._image import _RasterOutput, _pnm_bytes, _pnm_header
 from dmiv._transforms import ImageRaster
 from dmiv._probe import _read_local_file
 from _dispatch import _AVC_EXTRACT, _FASTSTART, _GIF_ENCODE, _GIF_FRAME, _HELP, _IMAGE_CROP, _IMAGE_DECODE, _IMAGE_ENCODE, _IMAGE_OVER, _IMAGE_RESIZE, _INVALID, _PACKETS, _PNG_ENCODE, _TIFF_PAGE, command, decode_file, decode_gif_file, decode_tiff_file, encode_file, encode_gif_files, encode_png_file, first_argument, gif_frame_number, print_gif_frame, print_matroska_packets, print_packets, print_tiff_page, probe, tiff_page_number, track_number, transform_file
+from _dispatch import _REMUX_MKV
 
 def faststart_file(path: str, target: str) -> None:
     if fs.exists(target):
@@ -44,6 +45,16 @@ def avc_extract_file(path: str, track: int, target: str) -> None:
         raise ValueError("output path already exists")
     data: list[int] = _read_local_file(path)
     output: list[int] = mp4_avc_annexb(data, track)
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    fs.write_bytes(target, output)
+
+
+def remux_mkv_file(path: str, target: str, media_clock: bool) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    output: list[int] = mp4_to_matroska(data, media_clock)
     if fs.exists(target):
         raise ValueError("output path already exists")
     fs.write_bytes(target, output)
@@ -124,6 +135,8 @@ def main(args: list[str]) -> int:
                 print_packets(mp4_track_packets(data, track))
         elif action == _AVC_EXTRACT:
             avc_extract_file(args[first + 1], track_number(args[first + 2]), args[first + 3])
+        elif action == _REMUX_MKV:
+            remux_mkv_file(args[first + 1], args[first + 2], len(args) == first + 4)
         else:
             probe(args[first + 1])
     except ValueError as error:

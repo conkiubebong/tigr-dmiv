@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._bmff import _Box, _find_child, _required_child, _u32, _u64_offset
+from ._ebml import _MAX_INT
+from ._mp4 import Mp4Packet
+from ._probe import MediaTrack, _read_clock
+
+_TICK_NS: int = 100000
+
+
+def _clock_sum(left: int, right: int) -> int:
+    if (right > 0 and left > _MAX_INT - right) or (right < 0 and left < -_MAX_INT - right):
+        raise ValueError("Matroska remux timeline exceeds the signed 64-bit range")
+    return left + right
+
+
+def _positive_ns(ticks: int, scale: int) -> int:
+    seconds: int = ticks // scale
+    fraction: int = ((ticks % scale) * 1000000000 + scale // 2) // scale
+    if seconds > (_MAX_INT - fraction) // 1000000000:
+        raise ValueError("MP4 media time exceeds the Matroska remux clock")
+    return seconds * 1000000000 + fraction
+
+
+def _media_ns(ticks: int, scale: int) -> int:
+    if ticks < 0:
+        return -_positive_ns(-ticks, scale)
+    return _positive_ns(ticks, scale)
+
+
+def _mkv_ticks(ns: int) -> int:
+    """Round a nonnegative nanosecond time to the segment clock."""
+    return ns // _TICK_NS + (1 if ns % _TICK_NS >= _TICK_NS // 2 else 0)
+
+
+class _TrackEdit:
+    lead_ns: int
+    start_ns: int
+    length_ns: int
+
+    def __init__(self) -> None:
+        self.lead_ns = 0
+        self.start_ns = 0
+        self.length_ns = -1
+
+
+def _edit_media_time(data: list[int], at: int, wide: bool) -> int:
+    value: int = _u32(data, at)
+    if wide:
+        if value == 4294967295 and _u32(data, at + 4) == 4294967295:
+            return -1
+        return _u64_offset(data, at)
+    if value >= 2147483648:
+        return value - 4294967296
+    return value
+
+
+def _track_edit(data: list[int], movie: _Box, track: _Box, timescale: int, media_clock: bool) -> _TrackEdit:
+    edit: _TrackEdit = _TrackEdit()
+    if media_clock:
+        return edit
+    container: _Box = _find_child(data, track, 0x65647473) # edts
+    if container.kind == 0:
+        return edit
+    table: _Box = _required_child(data, container, 0x656c7374) # elst
+    if table.end - table.body < 8:
+        raise ValueError("truncated MP4 edit list")
+    version: int = _u32(data, table.body)
+    if version != 0 and version != 16777216:
+        raise ValueError("unsupported MP4 edit list version")
+    wide: bool = version != 0
+    field: int = 8 if wide else 4
+    stride: int = field * 2 + 4
+    count: int = _u32(data, table.body + 4)
+    if count < 1 or count > 2 or table.end - table.body != 8 + count * stride:
+        raise ValueError("Matroska remux requires one media edit and an optional leading gap")
+    movie_clock: MediaTrack = MediaTrack()
+    _read_clock(data, _required_child(data, movie, 0x6d766864), movie_clock) # mvhd
+    for i in range(count):
+        at: int = table.body + 8 + i * stride
+        span: int = _u64_offset(data, at) if wide else _u32(data, at)
+        start: int = _edit_media_time(data, at + field, wide)
+        if _u32(data, at + field * 2) != 65536 or span == 0:
+            raise ValueError("Matroska remux requires nonempty MP4 edits at normal speed")
+        if i == 0 and count == 2 and start == -1:
+            edit.lead_ns = _media_ns(span, movie_clock.timescale)
+        elif i == count - 1 and start >= 0:
+            edit.start_ns = _media_ns(start, timescale)
+            edit.length_ns = _media_ns(span, movie_clock.timescale)
+        else:
+            raise ValueError("unsupported MP4 edit list sequence")
+    return edit
+
+
+class _FrameTime:
+    pts: int
+    duration: int
+    visible_end: int
+    padding: int
+
+    def __init__(self) -> None:
+        self.pts = 0
+        self.duration = 0
+        self.visible_end = 0
+        self.padding = 0
+
+
+def _map_frame_time(packet: Mp4Packet, scale: int, edit: _TrackEdit, audio: bool, time: _FrameTime) -> None:
+    time.pts = _media_ns(packet.pts, scale)
+    time.duration = _media_ns(packet.duration, scale)
+    time.padding = 0
+    if edit.length_ns < 0:
+        time.visible_end = _clock_sum(time.pts, time.duration)
+        return
+    at: int = _clock_sum(time.pts, -edit.start_ns)
+    end: int = _clock_sum(at, time.duration)
+    if audio:
+        start_trim: int = min(time.duration, max(0, -at))
+        end_trim: int = min(time.duration, end - edit.length_ns) if end > edit.length_ns else 0
+        if start_trim > 0 and end_trim > 0:
+            raise ValueError("AAC edit trims both sides of one packet")
+        time.padding = end_trim - start_trim
+    else:
+        if at < 0 or at >= edit.length_ns:
+            raise ValueError("MP4 video edit hides a coded frame. Use --media-clock to copy all media")
+        time.duration = min(time.duration, edit.length_ns - at)
+    time.pts = _clock_sum(edit.lead_ns, min(max(0, at), edit.length_ns))
+    time.visible_end = _clock_sum(edit.lead_ns, min(max(0, end), edit.length_ns))

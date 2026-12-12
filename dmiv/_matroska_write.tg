@@ -1,0 +1,146 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._ebml import _EBML_HEADER
+from ._ebml_write import _append_be, _append_bytes, _element_header, _size_width, _uint_width
+from ._ebml_write import _write_ascii, _write_element, _write_float_integer, _write_uint, _write_uint_fixed
+from ._mkv_timeline import _TICK_NS
+
+
+def _mkv_document_header() -> list[int]:
+    header: list[int] = []
+    _write_uint(header, 0x4286, 1) # EBMLVersion
+    _write_uint(header, 0x42f7, 1) # EBMLReadVersion
+    _write_uint(header, 0x42f2, 4) # EBMLMaxIDLength
+    _write_uint(header, 0x42f3, 8) # EBMLMaxSizeLength
+    _write_ascii(header, 0x4282, "matroska")
+    _write_uint(header, 0x4287, 4) # DocTypeVersion
+    _write_uint(header, 0x4285, 2) # DocTypeReadVersion: SimpleBlock
+    result: list[int] = []
+    _write_element(result, _EBML_HEADER, header)
+    return result
+
+
+def _mkv_segment_info(duration_ticks: int) -> list[int]:
+    info: list[int] = []
+    _write_uint(info, 0x2ad7b1, _TICK_NS)
+    _write_float_integer(info, 0x4489, duration_ticks)
+    _write_ascii(info, 0x4d80, "DaoMai Image and Video")
+    _write_ascii(info, 0x5741, "DaoMai Image and Video")
+    result: list[int] = []
+    _write_element(result, 0x1549a966, info)
+    return result
+
+
+class _MuxFormat:
+    codec: str
+    config: list[int]
+    width: int
+    height: int
+    display_width: int
+    display_height: int
+    sample_rate: int
+    channels: int
+    color_matrix: int
+    color_primaries: int
+    color_transfer: int
+    color_range: int
+
+    def __init__(self) -> None:
+        self.codec = ""
+        self.config = []
+        self.width = 0
+        self.height = 0
+        self.display_width = 0
+        self.display_height = 0
+        self.sample_rate = 0
+        self.channels = 0
+        self.color_matrix = -1
+        self.color_primaries = 0
+        self.color_transfer = 0
+        self.color_range = 0
+
+
+def _mkv_track_entry(tracks: list[int], number: int, format: _MuxFormat, default_ns: int, primary: bool) -> None:
+    body: list[int] = []
+    _write_uint(body, 0xd7, number) # TrackNumber
+    _write_uint(body, 0x73c5, number) # TrackUID
+    audio: bool = format.sample_rate > 0
+    _write_uint(body, 0x83, 2 if audio else 1)
+    _write_uint(body, 0x88, 1 if primary else 0) # FlagDefault
+    _write_uint(body, 0x9c, 0) # FlagLacing
+    _write_ascii(body, 0x86, format.codec)
+    _write_element(body, 0x63a2, format.config)
+    _write_uint(body, 0x23e383, default_ns)
+    details: list[int] = []
+    if audio:
+        _write_float_integer(details, 0xb5, format.sample_rate)
+        _write_uint(details, 0x9f, format.channels)
+        _write_element(body, 0xe1, details)
+    else:
+        _write_uint(details, 0xb0, format.width)
+        _write_uint(details, 0xba, format.height)
+        if format.display_width != 0:
+            _write_uint(details, 0x54b0, format.display_width)
+            _write_uint(details, 0x54ba, format.display_height)
+            _write_uint(details, 0x54b2, 3) # DisplayUnit: display aspect ratio
+        if format.color_matrix >= 0:
+            color: list[int] = []
+            _write_uint(color, 0x55b1, format.color_matrix)
+            _write_uint(color, 0x55ba, format.color_transfer)
+            _write_uint(color, 0x55bb, format.color_primaries)
+            if format.color_range > 0:
+                _write_uint(color, 0x55b9, format.color_range)
+            _write_element(details, 0x55b0, color)
+        _write_element(body, 0xe0, details)
+    _write_element(tracks, 0xae, body)
+
+
+def _mkv_seek_entry(index: list[int], kind: int, at: int) -> None:
+    pair: list[int] = []
+    _write_uint_fixed(pair, 0x53ab, kind, _uint_width(kind))
+    _write_uint_fixed(pair, 0x53ac, at, 8)
+    _write_element(index, 0x4dbb, pair)
+
+
+def _mkv_seek_head(info: int, tracks: int, cues: int) -> list[int]:
+    entries: list[int] = []
+    _mkv_seek_entry(entries, 0x1549a966, info)
+    _mkv_seek_entry(entries, 0x1654ae6b, tracks)
+    if cues >= 0:
+        _mkv_seek_entry(entries, 0x1c53bb6b, cues)
+    output: list[int] = []
+    _write_element(output, 0x114d9b74, entries)
+    return output
+
+
+def _mkv_cue(entries: list[int], pts: int, track: int, cluster: int) -> None:
+    body: list[int] = []
+    seek: list[int] = []
+    _write_uint(seek, 0xf7, track)
+    _write_uint(seek, 0xf1, cluster)
+    _write_uint(body, 0xb3, pts)
+    _write_element(body, 0xb7, seek)
+    _write_element(entries, 0xbb, body)
+
+
+def _mkv_frame_header(out: list[int], group: list[int], number: int, relative: int, sync: bool,
+                      payload: int, duration: int, padding: int) -> None:
+    block_size: int = payload + 4
+    flags: int = 128 if sync else 0
+    if duration >= 0 or padding != 0:
+        group.clear()
+        if duration >= 0:
+            _write_uint(group, 0x9b, duration)
+        if padding != 0:
+            _write_uint_fixed(group, 0x75a2, padding, 8)
+        if not sync:
+            # RFC 9559 allows a zero ReferenceBlock for unknown dependencies.
+            _write_uint(group, 0xfb, 0)
+        _element_header(out, 0xa0, len(group) + 1 + _size_width(block_size) + block_size)
+        _append_bytes(out, group, 0, len(group))
+        _element_header(out, 0xa1, block_size)
+        flags = 0
+    else:
+        _element_header(out, 0xa3, block_size)
+    out.append(number | 128)
+    _append_be(out, relative, 2)
+    out.append(flags)

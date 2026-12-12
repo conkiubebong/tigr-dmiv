@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._bmff import _Box, _box, _find_child, _required_child, _u32
+from ._mp4 import Mp4SampleDescription
+
+
+class _AacDescription:
+    start: int
+    end: int
+    sample_rate: int
+    channels: int
+
+    def __init__(self) -> None:
+        self.start = 0
+        self.end = 0
+        self.sample_rate = 0
+        self.channels = 0
+
+
+class _MpegDescriptor:
+    tag: int
+    body: int
+    end: int
+
+    def __init__(self) -> None:
+        self.tag = 0
+        self.body = 0
+        self.end = 0
+
+
+def _read_descriptor(data: list[int], at: int, end: int, result: _MpegDescriptor) -> None:
+    if end - at < 2:
+        raise ValueError("truncated MP4 elementary stream descriptor")
+    result.tag = data[at]
+    at += 1
+    size: int = 0
+    for i in range(4):
+        if at >= end:
+            raise ValueError("truncated MP4 descriptor length")
+        digit: int = data[at]
+        at += 1
+        size = (size << 7) | (digit & 127)
+        if digit < 128:
+            if size > end - at:
+                raise ValueError("MP4 descriptor exceeds its parent")
+            result.body = at
+            result.end = at + size
+            return
+    raise ValueError("invalid MP4 descriptor length")
+
+
+def _config_descriptor(data: list[int], esds: _Box, result: _MpegDescriptor) -> None:
+    if esds.end - esds.body < 4 or _u32(data, esds.body) != 0:
+        raise ValueError("invalid MP4 esds full-box header")
+    _read_descriptor(data, esds.body + 4, esds.end, result)
+    if result.tag != 3 or result.end - result.body < 3:
+        raise ValueError("invalid MP4 ES_Descriptor")
+    flags: int = data[result.body + 2]
+    at: int = result.body + 3
+    if flags & 128 != 0:
+        at += 2
+    if flags & 64 != 0:
+        if at >= result.end:
+            raise ValueError("truncated MP4 descriptor URL")
+        at += 1 + data[at]
+    if flags & 32 != 0:
+        at += 2
+    _read_descriptor(data, at, result.end, result)
+    if result.tag != 4 or result.end - result.body < 13:
+        raise ValueError("missing MP4 DecoderConfigDescriptor")
+    if data[result.body] != 64 or data[result.body + 1] >> 2 != 5:
+        raise ValueError("MP4 track does not carry MPEG-4 AAC")
+    _read_descriptor(data, result.body + 13, result.end, result)
+    if result.tag != 5 or result.end - result.body < 2:
+        raise ValueError("missing MP4 AAC AudioSpecificConfig")
+
+
+def _read_aac_description(data: list[int], desc: Mp4SampleDescription, origin: int) -> _AacDescription:
+    if desc.format != 0x6d703461:
+        raise ValueError("Matroska remux requires mp4a for AAC")
+    at: int = desc.offset - origin
+    sample: _Box = _box(data, at, at + desc.size)
+    if sample.end - sample.body < 28:
+        raise ValueError("truncated MP4 audio sample entry")
+    version: int = (data[sample.body + 8] << 8) | data[sample.body + 9]
+    prefix: int = 28
+    if version == 1:
+        prefix = 44
+    elif version == 2:
+        prefix = 64
+    elif version != 0:
+        raise ValueError("unsupported MP4 audio sample entry version")
+    if prefix > sample.end - sample.body:
+        raise ValueError("truncated QuickTime audio sample entry")
+    children: _Box = _Box(sample.kind, sample.start, sample.body + prefix, sample.end)
+    esds: _Box = _find_child(data, children, 0x65736473)
+    if esds.kind == 0:
+        wave: _Box = _required_child(data, children, 0x77617665)
+        esds.set_from(_required_child(data, wave, 0x65736473))
+    config: _MpegDescriptor = _MpegDescriptor()
+    _config_descriptor(data, esds, config)
+    return _aac_specific_config(data, config)
+
+
+def _aac_specific_config(data: list[int], config: _MpegDescriptor) -> _AacDescription:
+    at: int = config.body
+    if data[at] >> 3 != 2:
+        raise ValueError("Matroska remux supports AAC Low Complexity")
+    rate_index: int = ((data[at] & 7) << 1) | (data[at + 1] >> 7)
+    rates: list[int] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350]
+    rate: int = 0
+    channels: int = 0
+    if rate_index == 15:
+        if config.end - at < 5:
+            raise ValueError("truncated explicit AAC sample rate")
+        rate = ((data[at + 1] & 127) << 17) | (data[at + 2] << 9) | (data[at + 3] << 1) | (data[at + 4] >> 7)
+        channels = (data[at + 4] >> 3) & 15
+    elif rate_index < len(rates):
+        rate = rates[rate_index]
+        channels = (data[at + 1] >> 3) & 15
+    if rate == 0 or channels < 1 or channels > 7:
+        raise ValueError("unsupported AAC sample rate or channel configuration")
+    result: _AacDescription = _AacDescription()
+    result.start = config.body
+    result.end = config.end
+    result.sample_rate = rate
+    result.channels = 8 if channels == 7 else channels
+    return result

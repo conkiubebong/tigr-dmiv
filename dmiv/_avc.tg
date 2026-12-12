@@ -32,15 +32,24 @@ def _parameter_sets(data: list[int], at: int, end: int, count: int, kind: int, o
     return at
 
 
-def _configuration(data: list[int], desc: Mp4SampleDescription, origin: int) -> _AvcConfig:
+def _avc_entry(data: list[int], desc: Mp4SampleDescription, origin: int) -> _Box:
     if desc.format != 0x61766331 and desc.format != 0x61766333: # avc1, avc3
         raise ValueError("AVC export requires an avc1 or avc3 sample entry")
     start: int = desc.offset - origin
     entry: _Box = _box(data, start, start + desc.size)
     if entry.end - entry.body < 78:
         raise ValueError("truncated AVC visual sample entry")
+    return entry
+
+
+def _avc_record(data: list[int], entry: _Box) -> _Box:
     children: _Box = _Box(entry.kind, entry.start, entry.body + 78, entry.end)
-    avcc: _Box = _required_child(data, children, 0x61766343) # avcC
+    return _required_child(data, children, 0x61766343) # avcC
+
+
+def _configuration(data: list[int], desc: Mp4SampleDescription, origin: int) -> _AvcConfig:
+    entry: _Box = _avc_entry(data, desc, origin)
+    avcc: _Box = _avc_record(data, entry)
     at: int = avcc.body
     if avcc.end - at < 7 or data[at] != 1 or (data[at + 4] & 252) != 252 or (data[at + 5] & 224) != 224:
         raise ValueError("invalid AVC decoder configuration")

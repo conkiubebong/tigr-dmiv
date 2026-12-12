@@ -3,6 +3,7 @@ import mem
 from ._avc import _AvcConfig, _avc_configurations, _nal_size
 from ._bmff import _Box, _Layout, _read_box_header
 from ._faststart import _add_box, _finish_layout, _patch_movie
+from ._mkv_mux import _MkvPlan, _make_remux_plan
 from ._mp4 import Mp4Packet, Mp4PacketIndex, _MAX_MP4_PACKETS, _add_demux_box, _index_movie, _require_demux_layout
 
 _COPY_BYTES: int = 1048576
@@ -106,6 +107,66 @@ def _write_octets(target: int, buffer: int, octets: list[int], write: Callable[[
             mem.write_u8(buffer + i, octets[at + i])
         write(target, buffer, count)
         at += count
+
+
+def _read_mkv_plan(source: int, size: int, buffer: int, read_at: Callable[[int, int, int, int], None], media_clock: bool) -> _MkvPlan:
+    layout: _Layout = _scan_layout(source, size, buffer, read_at, False)
+    movie: list[int] = _read_demux_movie(source, buffer, layout, read_at)
+    return _make_remux_plan(movie, 0, len(movie), layout, media_clock)
+
+
+class _MuxSink:
+    """Batch framing and directly read media into the available output space."""
+    target: int
+    buffer: int
+    pending: int
+
+    def __init__(self, target: int, buffer: int) -> None:
+        self.target = target
+        self.buffer = buffer
+        self.pending = 0
+
+
+def _flush_mkv(sink: _MuxSink, write: Callable[[int, int, int], None]) -> None:
+    if sink.pending > 0:
+        write(sink.target, sink.buffer, sink.pending)
+        sink.pending = 0
+
+
+def _stage_mkv_framing(sink: _MuxSink, octets: list[int], at: int, end: int, write: Callable[[int, int, int], None]) -> None:
+    while at < end:
+        count: int = min(end - at, _COPY_BYTES - sink.pending)
+        dest: int = sink.buffer + sink.pending
+        for i in range(count):
+            mem.write_u8(dest + i, octets[at + i])
+        sink.pending += count
+        at += count
+        if sink.pending == _COPY_BYTES:
+            _flush_mkv(sink, write)
+
+
+def _stage_mkv_media(sink: _MuxSink, source: int, at: int, end: int,
+                     read_at: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
+    while at < end:
+        count: int = min(end - at, _COPY_BYTES - sink.pending)
+        read_at(source, sink.buffer + sink.pending, at, count)
+        sink.pending += count
+        at += count
+        if sink.pending == _COPY_BYTES:
+            _flush_mkv(sink, write)
+
+
+def _write_mkv_plan(source: int, target: int, buffer: int, plan: _MkvPlan,
+                    read_at: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
+    sink: _MuxSink = _MuxSink(target, buffer)
+    _stage_mkv_framing(sink, plan.prefix, 0, len(plan.prefix), write)
+    at: int = 0
+    for frame in plan.copies:
+        _stage_mkv_framing(sink, plan.framing, at, frame.header_end, write)
+        _stage_mkv_media(sink, source, frame.offset, frame.offset + frame.size, read_at, write)
+        at = frame.header_end
+    _stage_mkv_framing(sink, plan.footer, 0, len(plan.footer), write)
+    _flush_mkv(sink, write)
 
 
 def _write_plan(source: int, target: int, buffer: int, plan: _Plan, read_at: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
