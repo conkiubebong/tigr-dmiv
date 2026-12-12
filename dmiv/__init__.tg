@@ -18,3 +18,5 @@ from ._pnm import encode_pnm_bmp, encode_pnm_gif, encode_pnm_jpeg, encode_pnm_pn
 from ._vendor.bmp import BmpImage, BmpInfo, decode_bmp, encode_bmp, probe_bmp
 from ._vendor.gif import GifAnimation, GifDecoder, GifEncoder, GifFrame, GifInfo, GifPalette, decode_gif, encode_gif, probe_gif, quantize_gif
 from ._vendor.tiff import TiffImage, TiffInfo, decode_tiff, probe_tiff
+
+from ._h264_frames import h264_annexb_y4m, mp4_avc_y4m

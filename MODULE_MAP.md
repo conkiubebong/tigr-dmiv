@@ -32,6 +32,8 @@
 | `dmiv/_mp4.tg`, `dmiv/_mp4_tables.tg`, `dmiv/_mp4_fragments.tg` | Local packet indexing, chunk and fragment runs, shared fragment defaults and per-track media clocks |
 | `dmiv/_mp4_packets.tg` | MP4 packet and description types shared by static and fragmented indexing |
 | `dmiv/_avc.tg` | AVC configuration records and Annex B framing |
+| `dmiv/_h264_frames.tg`, `dmiv/_h264_stream.tg` | Annex B and AVC decode orchestration, cropped YUV4MPEG2 output and bounded native writing |
+| `dmiv/_vendor/h264/` | Tigr H.264 decoder snapshot |
 | `dmiv/_stream.tg` | Seekable metadata and bounded payload copy for fast-start, AVC extraction and Matroska remux |
 | `cli/_dispatch.tg` | Command parsing, dispatch, help and probe output |
 | `cli/main.tg` | Portable CLI with whole-file I/O |
@@ -56,6 +58,7 @@
 | `tests/faststart_smoke.py` | Binary layout, rejection, block boundaries and concurrent publication |
 | `tests/faststart_ffmpeg.py` | External packet, time-base and timestamp comparison |
 | `tests/mp4_packets_smoke.py`, `tests/mp4_avc_smoke.py` | Packet spans, tables, AVC framing and malformed input checks |
+| `tests/h264_decode_ffmpeg.py` | FFmpeg frame oracle for Annex B, MP4 and MOV decode plus publication tests |
 | `tests/mp4_packets_ffmpeg.py` | External packet clocks, payload hashes and exact decoded frames |
 | `tests/mp4_fragments_smoke.py`, `tests/mp4_fragments_ffprobe.py` | Fragment defaults, absolute and relative addressing, signed clocks, sparse offsets, malformed inputs and independent packet and decode checks |
 | `tests/matroska_smoke.py`, `tests/matroska_ffprobe.py` | Matroska/WebM fixtures, sparse offsets and independent FFprobe comparisons |

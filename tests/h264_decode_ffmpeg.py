@@ -1,0 +1,153 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Compare the DMIV H.264 decoder's output planes with software FFmpeg."""
+import argparse
+from pathlib import Path
+from subprocess import PIPE, Popen, run
+from tempfile import TemporaryDirectory
+
+CASES = [
+    ("annex.h264", 128, 96, 15, 1, None, 15),
+    ("cropped.mp4", 94, 62, 30000, 1001, 1, 14),
+    ("fragments.mp4", 144, 96, 12, 1, 0, 15),
+    ("inband.mp4", 128, 96, 19, 1, 0, 13),
+    ("quicktime.mov", 112, 72, 24, 1, 0, 10),
+]
+PAGE = 1048576
+
+
+def execute(*args, check=True):
+    result = run(args, stdout=PIPE, stderr=PIPE, check=False, timeout=120)
+    if check and result.returncode:
+        raise AssertionError((args, result.returncode, result.stderr))
+    return result
+
+
+def generate(ffmpeg, root):
+    root.mkdir(parents=True, exist_ok=True)
+    for name, w, h, num, den, track, frames in CASES:
+        path = root / name
+        container = ["-f", "h264"] if path.suffix == ".h264" else []
+        testsrc = ["-f", "lavfi", "-i", f"testsrc2=size={w}x{h}:rate={num}/{den}"]
+        outputs = ["-map", "0:v:0"]
+        values = []
+        tags = []
+        if track == 1:
+            testsrc += ["-f", "lavfi", "-i", "sine=frequency=550:sample_rate=48000"]
+            outputs = ["-map", "1:a:0", "-map", "0:v:0", "-c:a", "aac", "-shortest"]
+        if name == "fragments.mp4":
+            tags = ["-movflags", "frag_keyframe+empty_moov+default_base_moof"]
+        if name == "inband.mp4":
+            tags = ["-tag:v", "avc3"]
+            values += ["repeat-headers=1"]
+        if name == "cropped.mp4":
+            values += ["slices=3"]
+        x264 = ":".join(["bframes=0", "ref=2", "keyint=7", "scenecut=0", "threads=1", *values])
+        execute(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", *testsrc, *outputs,
+                "-frames:v", str(frames), "-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p",
+                "-x264-params", x264, *tags, *container, path)
+        yuv = execute(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-i", path,
+                      "-map", "0:v:0", "-fps_mode", "passthrough", "-threads:v", "1",
+                      "-pix_fmt", "yuv420p", "-f", "rawvideo", "-").stdout
+        assert len(yuv) == frames * (w * h + 2 * ((w + 1) // 2) * ((h + 1) // 2)), name
+        path.with_suffix(".yuv").write_bytes(yuv)
+    execute(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+            "testsrc2=size=128x96:rate=12", "-frames:v", "7", "-c:v", "libx264", "-profile:v", "main",
+            "-pix_fmt", "yuv420p", "-x264-params", "cabac=1:bframes=2:b-adapt=0:threads=1", "-f", "h264",
+            root / "unsupported.h264")
+    execute(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+            "testsrc2=size=128x96:rate=12", "-frames:v", "7", "-c:v", "libx264", "-profile:v", "main",
+            "-pix_fmt", "yuv420p", "-x264-params", "cabac=0:bframes=2:b-adapt=0:threads=1", "-f", "h264",
+            root / "b-slices.h264")
+    assert b"moof" in (root / "fragments.mp4").read_bytes()
+    assert b"avc3" in (root / "inband.mp4").read_bytes()
+
+
+def check_y4m(path, expected, w, h, num, den):
+    data = path.read_bytes()
+    header = f"YUV4MPEG2 W{w} H{h} F{num}:{den} Ip A0:0 C420mpeg2\n".encode("ascii")
+    frame = w * h + 2 * ((w + 1) // 2) * ((h + 1) // 2)
+    assert data.startswith(header), path
+    at = len(header)
+    for i in range(0, len(expected), frame):
+        assert data[at:at + 6] == b"FRAME\n", (path, i // frame)
+        at += 6
+        assert data[at:at + frame] == expected[i:i + frame], (path, i // frame)
+        at += frame
+    assert at == len(data), path
+
+
+def expect_failure(dmiv, args, output, phrase):
+    result = execute(dmiv, *args, check=False)
+    assert result.returncode == 1 and phrase in result.stderr, (args, result.returncode, result.stderr)
+    assert not output.exists() and not list(output.parent.glob("*.dmiv-tmp-*"))
+
+
+def check(dmiv, root, exclusive):
+    with TemporaryDirectory(prefix="DMIV H264 ảnh ") as folder:
+        work = Path(folder)
+        for name, w, h, num, den, track, _ in CASES:
+            source = root / name
+            output = work / f"{name}.y4m"
+            command = ["h264-decode", source] if track is None else ["avc-decode", source, str(track)]
+            execute(dmiv, *command, output, str(num), str(den))
+            check_y4m(output, source.with_suffix(".yuv").read_bytes(), w, h, num, den)
+        source = root / "annex.h264"
+        expected = source.with_suffix(".yuv").read_bytes()
+        crossing = work / "crossing.h264"
+        crossing.write_bytes(bytes(PAGE - 3) + source.read_bytes())
+        output = work / "crossing.y4m"
+        execute(dmiv, "h264-decode", crossing, output, "15", "1")
+        check_y4m(output, expected, 128, 96, 15, 1)
+        repeated = work / "repeated.h264"
+        repeated.write_bytes(source.read_bytes() * 4)
+        flushed = work / "flushed.y4m"
+        execute(dmiv, "h264-decode", repeated, flushed, "15", "1")
+        check_y4m(flushed, expected * 4, 128, 96, 15, 1)
+        assert flushed.stat().st_size > PAGE
+        failed = work / "bad.y4m"
+        expect_failure(dmiv, ["h264-decode", root / "unsupported.h264", failed, "12", "1"], failed, b"unsupported")
+        expect_failure(dmiv, ["h264-decode", root / "b-slices.h264", failed, "12", "1"], failed, b"unsupported")
+        expect_failure(dmiv, ["avc-decode", root / "cropped.mp4", "0", failed, "30", "1"], failed, b"video track")
+        expect_failure(dmiv, ["h264-decode", source, failed, "0", "1"], failed, b"frame-rate")
+        invalid = work / "invalid.h264"
+        invalid.write_bytes(b"not a video stream")
+        expect_failure(dmiv, ["h264-decode", invalid, failed, "15", "1"], failed, b"start code")
+        invalid.write_bytes(repeated.read_bytes() + b"\0\0\0\1")
+        expect_failure(dmiv, ["h264-decode", invalid, failed, "15", "1"], failed, b"empty")
+        published = output.read_bytes()
+        result = execute(dmiv, "h264-decode", source, output, "15", "1", check=False)
+        assert result.returncode == 1 and b"already exists" in result.stderr and output.read_bytes() == published
+        if exclusive:
+            concurrent = work / "concurrent.y4m"
+            command = [dmiv, "h264-decode", source, concurrent, "15", "1"]
+            with Popen(command, stdout=PIPE, stderr=PIPE) as first, Popen(command, stdout=PIPE, stderr=PIPE) as second:
+                errors = [first.communicate(timeout=60)[1], second.communicate(timeout=60)[1]]
+                assert sorted([first.returncode, second.returncode]) == [0, 1], errors
+            assert concurrent.read_bytes() == published
+        assert not list(work.glob("*.dmiv-tmp-*"))
+    print("PASS H.264 Y4M, byte-exact Annex B and AVC planes, crop, fragments, range and publication checks")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_subparsers(dest="action", required=True)
+    gen = actions.add_parser("generate")
+    gen.add_argument("ffmpeg", type=Path)
+    gen.add_argument("fixtures", type=Path)
+    run_check = actions.add_parser("check")
+    run_check.add_argument("dmiv", type=Path)
+    run_check.add_argument("fixtures", type=Path)
+    run_check.add_argument("--exclusive", action="store_true")
+    both = actions.add_parser("run")
+    both.add_argument("dmiv", type=Path)
+    both.add_argument("ffmpeg", type=Path)
+    both.add_argument("--exclusive", action="store_true")
+    args = parser.parse_args()
+    if args.action == "generate":
+        generate(args.ffmpeg.resolve(), args.fixtures.resolve())
+    elif args.action == "check":
+        check(args.dmiv.resolve(), args.fixtures.resolve(), args.exclusive)
+    else:
+        with TemporaryDirectory(prefix="DMIV H264 reference ") as temp:
+            generate(args.ffmpeg.resolve(), Path(temp))
+            check(args.dmiv.resolve(), Path(temp), args.exclusive)

@@ -18,6 +18,7 @@ Extract the entire bundle. Open a terminal in the extracted directory and use `.
 ./dmiv image-over background.pam foreground.png -12 20 composite.pam
 ./dmiv packets movie.mp4 0
 ./dmiv avc-extract movie.mp4 0 video.h264
+./dmiv avc-decode movie.mp4 0 video.y4m 30 1
 ./dmiv faststart movie.mp4 movie-web.mp4
 ```
 
@@ -36,5 +37,7 @@ Crop and area resize write PGM, PPM or PAM at the original sample depth. The coo
 Use `image-find` for exact or thresholded template matching, `image-gray` to write Gray8 PGM, and `screencap-decode` for raw Android screenshots. The Windows and Linux x64 executables also provide `image-match` with multiple templates, normalized correlation, overlap suppression and annotated PPM output.
 
 Layer compositing writes a straight-alpha RGBA PAM the size of the background. It keeps 16-bit depth when either source has 16-bit samples. A negative position places part of the layer beyond the top or left edge.
+
+`h264-decode` and `avc-decode` decode supported H.264 to progressive 8-bit I420 in YUV4MPEG2. Provide positive frame-rate numerator and denominator arguments. Use `h264-decode INPUT OUTPUT FPS_NUM FPS_DEN` for an Annex B file. Windows and Linux write by blocks and publish exclusively. The portable CLI caps buffered output at 64 MiB.
 
 The package includes the DMIV and codec dependency license notices. `BUILD.json` identifies the target and source revisions. Match the archive against the SHA-256 provided with the bundles.

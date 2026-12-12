@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import mem
+from dmiv._h264_stream import _write_h264_y4m
 from dmiv._image import _RasterOutput
 from dmiv._matroska import MatroskaInfo
 from dmiv._matroska_blocks import MatroskaPacketIndex
@@ -216,6 +217,26 @@ def avc_extract_file(path: str, track: int, target: str) -> None:
             output: _Output = _Output(target)
             try:
                 _write_avc_track(source, output.handle, size, buffer, track, _read_exact, _write_exact)
+                output.publish()
+            finally:
+                output.discard()
+        finally:
+            mem.free(buffer)
+    finally:
+        _close(source)
+
+
+def h264_decode_file(path: str, track: int, target: str, numerator: int, denominator: int) -> None:
+    source: int = _open_input(path)
+    try:
+        buffer: int = mem.alloc(2 * _COPY_BYTES)
+        try:
+            size: int = _input_size(source, buffer)
+            output: _Output = _Output(target)
+            try:
+                _write_h264_y4m(source, output.handle, size, buffer, track, numerator, denominator, _read_exact, _write_exact)
+                if _input_size(source, buffer) != size:
+                    raise ValueError("source size changed during H.264 decoding")
                 output.publish()
             finally:
                 output.discard()

@@ -23,6 +23,8 @@ daomai build --release --strict --path . cli/linux.tg -o out/dmiv
 ./out/dmiv packets video.webm 0
 ./out/dmiv remux-mkv movie.mp4 movie.mkv
 ./out/dmiv avc-extract movie.mp4 0 video.h264
+./out/dmiv avc-decode movie.mp4 0 video.y4m 30000 1001
+./out/dmiv h264-decode video.h264 video-30fps.y4m 30 1
 daomai run --path . tests/probe.tg
 python3 tests/cli_smoke.py out/dmiv
 python3 tests/jpeg_smoke.py out/dmiv --exclusive
@@ -39,6 +41,7 @@ python3 tests/matroska_smoke.py out/dmiv --sparse
 python3 tests/matroska_ffprobe.py out/dmiv /path/to/ffmpeg /path/to/ffprobe
 python3 tests/remux_mkv_smoke.py out/dmiv --exclusive --sparse
 python3 tests/remux_mkv_ffprobe.py out/dmiv /path/to/ffmpeg /path/to/ffprobe
+python3 tests/h264_decode_ffmpeg.py run out/dmiv /path/to/ffmpeg --exclusive
 python3 tests/mp4_avc_smoke.py out/dmiv
 python3 tests/faststart_smoke.py out/dmiv --streaming
 python3 tests/faststart_ffmpeg.py out/dmiv /path/to/ffmpeg
@@ -117,6 +120,10 @@ The parser handles local MP4 and MOV with `stco` or `co64`, fixed or variable `s
 Fragmented input may contain an initialization movie and multiple `moof` boxes, including a movie with ordinary samples before the first fragment. The reader handles `trex` defaults, `tfhd` overrides, explicit and fragment-relative data bases, consecutive runs and optional `tfdt` decode times. An absent `tfdt` continues that track's decode clock from the previous sample. Signed version-1 composition offsets are used as stored. An initialization-only file reports zero packets for an empty track. Supply the initialization and media fragments in the same local file. [ISO BMFF byte stream format](https://www.w3.org/TR/mse-byte-stream-format-isobmff/)
 
 `dmiv avc-extract movie.mp4 0 video.h264` writes Annex B from `avc1` and `avc3` tracks. It converts 1-, 2- and 4-byte NAL lengths and emits configuration parameter sets at the start and when the sample description changes. The output is still compressed AVC and can be passed into [Tigr H.264](https://github.com/conkiubebong/tigr-h264). [ISO AVC carriage specification](https://www.iso.org/standard/89118.html)
+
+`dmiv h264-decode INPUT OUTPUT FPS_NUM FPS_DEN` reads Annex B. `dmiv avc-decode INPUT TRACK OUTPUT FPS_NUM FPS_DEN` reads an `avc1` or `avc3` track from conventional or fragmented MP4/MOV directly. Both write progressive YUV4MPEG2 with cropped 8-bit I420 planes. The caller specifies a constant output rate. The Y4M header uses MPEG-2 chroma siting and leaves the sample aspect ratio unspecified. Container edits, presentation clocks and color metadata are outside this output path. [H.264 specification](https://www.itu.int/rec/T-REC-H.264)
+
+The vendored Tigr decoder accepts the progressive 4:2:0 CAVLC subset with I and P slices. It rejects unsupported tools such as CABAC, B slices and interlacing. Y4M requires consistent cropped dimensions. The desktop decode path uses 1 MiB input and output buffers with exclusive publication. The portable CLI uses buffered output with a 64 MiB limit. The public `h264_annexb_y4m` and `mp4_avc_y4m` APIs accept a caller-selected byte budget for their owned result. [Source snapshot](dmiv/_vendor/h264/README.md)
 
 The x64 Windows and Linux builds index movie and fragment metadata and reuse one 1 MiB I/O buffer for extraction. They publish the output without replacing existing files. These builds cap `moov` and each `moof` at 64 MiB. The portable build on macOS and Android loads the whole input and output in memory. Use separate destinations for concurrent portable writers.
 

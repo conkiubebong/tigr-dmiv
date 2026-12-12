@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from ._avc import _AvcConfig, _avc_configurations
+from ._bmff import _Layout
+from ._h264_frames import _H264Frames, _Y4mSink, _feed_annexb, _feed_mp4_avc
+from ._media_stream import _PagedMediaInput
+from ._mp4_packets import Mp4PacketIndex
+from ._stream import _COPY_BYTES, _read_demux_movie, _read_index_from_layout, _scan_layout
+
+
+class _FileY4mSink(_Y4mSink):
+    target: int
+    buffer: int
+    pending: int
+    write: Callable[[int, int, int], None]
+
+    def __init__(self, target: int, buffer: int, write: Callable[[int, int, int], None]) -> None:
+        super().__init__(0)
+        self.target = target
+        self.buffer = buffer
+        self.pending = 0
+        self.write = write
+
+    def flush(self) -> None:
+        if self.pending != 0:
+            self.write(self.target, self.buffer, self.pending)
+            self.pending = 0
+
+    def append(self, octets: list[int], start: int, count: int) -> None:
+        at: int = start
+        end: int = start + count
+        while at < end:
+            take: int = min(end - at, _COPY_BYTES - self.pending)
+            dest: int = self.buffer + self.pending
+            for i in range(take):
+                mem.write_u8(dest + i, octets[at + i])
+            self.pending += take
+            at += take
+            if self.pending == _COPY_BYTES:
+                self.flush()
+
+
+def _decode_mp4_file(source: int, size: int, buffer: int, track: int,
+                      frames: _H264Frames, sink: _Y4mSink, read_at: Callable[[int, int, int, int], None]) -> None:
+    layout: _Layout = _scan_layout(source, size, buffer, read_at, False)
+    movie: list[int] = _read_demux_movie(source, buffer, layout, read_at)
+    index: Mp4PacketIndex = _read_index_from_layout(source, buffer, layout, movie, track, read_at)
+    configs: list[_AvcConfig] = _avc_configurations(movie, index, layout.movie.start)
+    input: _PagedMediaInput = _PagedMediaInput(source, size, buffer, read_at, _COPY_BYTES)
+    empty: list[int] = []
+    _feed_mp4_avc(input, empty, index, configs, frames, sink)
+
+
+def _write_h264_y4m(source: int, target: int, size: int, buffer: int, track: int, numerator: int, denominator: int,
+                    read_at: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
+    frames: _H264Frames = _H264Frames(numerator, denominator)
+    sink: _FileY4mSink = _FileY4mSink(target, buffer + _COPY_BYTES, write)
+    if track >= 0:
+        _decode_mp4_file(source, size, buffer, track, frames, sink, read_at)
+    else:
+        input: _PagedMediaInput = _PagedMediaInput(source, size, buffer, read_at, _COPY_BYTES)
+        empty: list[int] = []
+        _feed_annexb(input, empty, frames, sink)
+    frames.finish()
+    sink.flush()

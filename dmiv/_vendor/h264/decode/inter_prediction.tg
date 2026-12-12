@@ -1,0 +1,441 @@
+# tigr-h264 / h264_inter.tg
+#
+# Inter prediction for P macroblocks: motion vector prediction (H.264
+# 8.4.1.1 P_Skip, 8.4.1.3 median / directional, 8.4.1.3.2 neighbouring
+# partitions) and sample interpolation (8.4.2.2.1 luma quarter-sample,
+# 8.4.2.2.2 chroma eighth-sample).
+#
+# Motion data lives in picture-wide grids with one entry per 4x4 luma
+# block: d.refidx (reference index, -1 for intra), d.mvx / d.mvy (quarter
+# samples), d.refpic (frame-store slot of the reference, for deblocking).
+
+from dmiv._vendor.h264.decode.state import H264Decoder
+
+def median3(a: int, b: int, c: int) -> int:
+    if a > b:
+        if b > c:
+            return b
+        if a > c:
+            return c
+        return a
+    if a > c:
+        return a
+    if b > c:
+        return c
+    return b
+
+def mv_predict(d: H264Decoder, bx: int, by: int, w4: int, ref: int, mode: int):
+    """Motion vector prediction for the partition whose top-left 4x4 block
+    is (bx, by) inside the current macroblock and which is w4 blocks wide.
+    mode: 0 median; 1 = 16x8 upper (prefer B); 2 = 16x8 lower (prefer A);
+    3 = 8x16 left (prefer A); 4 = 8x16 right (prefer C).
+    Result in d.pmx, d.pmy."""
+    g = (d.mb_y * 4 + by) * d.b4w + d.mb_x * 4 + bx
+    avail_a = 0
+    ref_a = -1
+    ax = 0
+    ay = 0
+    if bx > 0 or d.avail_a != 0:
+        avail_a = 1
+        i = g - 1
+        ref_a = d.refidx[i]
+        ax = d.mvx[i]
+        ay = d.mvy[i]
+    avail_b = 0
+    ref_b = -1
+    bxv = 0
+    byv = 0
+    if by > 0 or d.avail_b != 0:
+        avail_b = 1
+        i = g - d.b4w
+        ref_b = d.refidx[i]
+        bxv = d.mvx[i]
+        byv = d.mvy[i]
+    # C, replaced by D when C is not available (6.4.11.7)
+    avail_c = 0
+    ref_c = -1
+    cxv = 0
+    cyv = 0
+    cx = bx + w4
+    if by == 0:
+        if cx < 4:
+            avail_c = d.avail_b
+        else:
+            avail_c = d.avail_c
+    elif cx < 4:
+        avail_c = (d.mvmask >> ((by - 1) * 4 + cx)) & 1
+    if avail_c != 0:
+        i = g - d.b4w + w4
+        ref_c = d.refidx[i]
+        cxv = d.mvx[i]
+        cyv = d.mvy[i]
+    else:
+        avail_d = 0
+        if bx > 0 and by > 0:
+            avail_d = 1
+        elif bx > 0:
+            avail_d = d.avail_b
+        elif by > 0:
+            avail_d = d.avail_a
+        else:
+            avail_d = d.avail_d
+        if avail_d != 0:
+            avail_c = 1
+            i = g - d.b4w - 1
+            ref_c = d.refidx[i]
+            cxv = d.mvx[i]
+            cyv = d.mvy[i]
+    if mode == 1 and ref_b == ref:
+        d.pmx = bxv
+        d.pmy = byv
+        return
+    if (mode == 2 or mode == 3) and ref_a == ref:
+        d.pmx = ax
+        d.pmy = ay
+        return
+    if mode == 4 and ref_c == ref:
+        d.pmx = cxv
+        d.pmy = cyv
+        return
+    if avail_b == 0 and avail_c == 0 and avail_a != 0:
+        d.pmx = ax
+        d.pmy = ay
+        return
+    n = 0
+    if ref_a == ref:
+        n = n + 1
+    if ref_b == ref:
+        n = n + 1
+    if ref_c == ref:
+        n = n + 1
+    if n == 1:
+        if ref_a == ref:
+            d.pmx = ax
+            d.pmy = ay
+        elif ref_b == ref:
+            d.pmx = bxv
+            d.pmy = byv
+        else:
+            d.pmx = cxv
+            d.pmy = cyv
+        return
+    d.pmx = median3(ax, bxv, cxv)
+    d.pmy = median3(ay, byv, cyv)
+
+def mv_predict_skip(d: H264Decoder):
+    """Motion vector of a P_Skip macroblock (8.4.1.1). Result in d.pmx, d.pmy."""
+    if d.avail_a == 0 or d.avail_b == 0:
+        d.pmx = 0
+        d.pmy = 0
+        return
+    g = (d.mb_y * 4) * d.b4w + d.mb_x * 4
+    i = g - 1
+    if d.refidx[i] == 0 and d.mvx[i] == 0 and d.mvy[i] == 0:
+        d.pmx = 0
+        d.pmy = 0
+        return
+    i = g - d.b4w
+    if d.refidx[i] == 0 and d.mvx[i] == 0 and d.mvy[i] == 0:
+        d.pmx = 0
+        d.pmy = 0
+        return
+    mv_predict(d, 0, 0, 4, 0, 0)
+
+def mv_store(d: H264Decoder, bx: int, by: int, w4: int, h4: int, ref: int, slot: int, mx: int, my: int):
+    """Record the motion of a partition in the grids and mark its blocks as
+    decoded in d.mvmask."""
+    y = 0
+    while y < h4:
+        g = (d.mb_y * 4 + by + y) * d.b4w + d.mb_x * 4 + bx
+        x = 0
+        while x < w4:
+            d.refidx[g + x] = ref
+            d.refpic[g + x] = slot
+            d.mvx[g + x] = mx
+            d.mvy[g + x] = my
+            d.mvmask = d.mvmask | (1 << ((by + y) * 4 + bx + x))
+            x = x + 1
+        y = y + 1
+
+# ---------------------------------------------------------------------------
+# Luma interpolation
+# ---------------------------------------------------------------------------
+
+def mc_copy(src: list[int], sb: int, ss: int, out: list[int], w: int, h: int):
+    y = 0
+    while y < h:
+        p = sb + y * ss
+        o = y * w
+        x = 0
+        while x < w:
+            out[o + x] = src[p + x]
+            x = x + 1
+        y = y + 1
+
+def mc_filt_h(src: list[int], sb: int, ss: int, out: list[int], w: int, h: int):
+    """Horizontal half-sample values b (6-tap, rounded and clipped)."""
+    y = 0
+    while y < h:
+        p = sb + y * ss
+        o = y * w
+        x = 0
+        while x < w:
+            q = p + x
+            v = (src[q - 2] + src[q + 3] - 5 * (src[q - 1] + src[q + 2]) + 20 * (src[q] + src[q + 1]) + 16) >> 5
+            if v < 0:
+                v = 0
+            elif v > 255:
+                v = 255
+            out[o + x] = v
+            x = x + 1
+        y = y + 1
+
+def mc_filt_v(src: list[int], sb: int, ss: int, out: list[int], w: int, h: int):
+    """Vertical half-sample values h."""
+    s2 = 2 * ss
+    s3 = 3 * ss
+    y = 0
+    while y < h:
+        p = sb + y * ss
+        o = y * w
+        x = 0
+        while x < w:
+            q = p + x
+            v = (src[q - s2] + src[q + s3] - 5 * (src[q - ss] + src[q + s2]) + 20 * (src[q] + src[q + ss]) + 16) >> 5
+            if v < 0:
+                v = 0
+            elif v > 255:
+                v = 255
+            out[o + x] = v
+            x = x + 1
+        y = y + 1
+
+def mc_filt_hv(src: list[int], sb: int, ss: int, mid: list[int], out: list[int], w: int, h: int):
+    """Centre half-sample values j: unrounded horizontal sums for rows
+    -2 .. h+2, then the vertical 6-tap filter on them, (x + 512) >> 10."""
+    r = 0
+    while r < h + 5:
+        p = sb + (r - 2) * ss
+        o = r * w
+        x = 0
+        while x < w:
+            q = p + x
+            mid[o + x] = src[q - 2] + src[q + 3] - 5 * (src[q - 1] + src[q + 2]) + 20 * (src[q] + src[q + 1])
+            x = x + 1
+        r = r + 1
+    y = 0
+    while y < h:
+        o = y * w
+        x = 0
+        while x < w:
+            m = o + x
+            v = (mid[m] + mid[m + 5 * w] - 5 * (mid[m + w] + mid[m + 4 * w]) + 20 * (mid[m + 2 * w] + mid[m + 3 * w]) + 512) >> 10
+            if v < 0:
+                v = 0
+            elif v > 255:
+                v = 255
+            out[o + x] = v
+            x = x + 1
+        y = y + 1
+
+def mc_put(dst: list[int], db: int, ds: int, a: list[int], w: int, h: int):
+    y = 0
+    while y < h:
+        p = db + y * ds
+        o = y * w
+        x = 0
+        while x < w:
+            dst[p + x] = a[o + x]
+            x = x + 1
+        y = y + 1
+
+def mc_put_avg(dst: list[int], db: int, ds: int, a: list[int], b: list[int], w: int, h: int):
+    y = 0
+    while y < h:
+        p = db + y * ds
+        o = y * w
+        x = 0
+        while x < w:
+            dst[p + x] = (a[o + x] + b[o + x] + 1) >> 1
+            x = x + 1
+        y = y + 1
+
+def mc_fetch_patch(pool: list[int], sbase: int, pw_pic: int, ph_pic: int, x0: int, y0: int, patch: list[int], w: int, h: int):
+    """Copy the w x h region whose top-left sample is (x0, y0) of the
+    picture at pool[sbase] into patch, clamping coordinates to the picture
+    (the reference picture padding of 8.4.2.2.1)."""
+    j = 0
+    while j < h:
+        yy = y0 + j
+        if yy < 0:
+            yy = 0
+        elif yy >= ph_pic:
+            yy = ph_pic - 1
+        row = sbase + yy * pw_pic
+        o = j * w
+        i = 0
+        while i < w:
+            xx = x0 + i
+            if xx < 0:
+                xx = 0
+            elif xx >= pw_pic:
+                xx = pw_pic - 1
+            patch[o + i] = pool[row + xx]
+            i = i + 1
+        j = j + 1
+
+def mc_copy_within(pool: list[int], sb: int, db: int, stride: int, w: int, h: int):
+    """Copy a w x h block between two pictures of the same pool."""
+    y = 0
+    while y < h:
+        s = sb + y * stride
+        t = db + y * stride
+        x = 0
+        while x < w:
+            pool[t + x] = pool[s + x]
+            x = x + 1
+        y = y + 1
+
+def mc_luma(d: H264Decoder, slot: int, x0: int, y0: int, w: int, h: int, mx: int, my: int):
+    """Predict the w x h luma block at (x0, y0) of the current picture from
+    reference slot `slot` with motion vector (mx, my) in quarter samples."""
+    pw = d.width
+    ph = d.height
+    fx = mx & 3
+    fy = my & 3
+    ix = x0 + (mx >> 2)
+    iy = y0 + (my >> 2)
+    sbase = slot * d.ysize
+    dst = d.cur_y + y0 * pw + x0
+    if fx == 0 and fy == 0:
+        if ix >= 0 and iy >= 0 and ix + w <= pw and iy + h <= ph:
+            mc_copy_within(d.pool_y, sbase + iy * pw + ix, dst, pw, w, h)
+        else:
+            mc_fetch_patch(d.pool_y, sbase, pw, ph, ix, iy, d.patch, w, h)
+            mc_put(d.pool_y, dst, pw, d.patch, w, h)
+        return
+    d.st_frac_mv = d.st_frac_mv + 1
+    inside = ix >= 2 and iy >= 2 and ix + w + 3 <= pw and iy + h + 3 <= ph
+    if inside:
+        g0 = sbase + iy * pw + ix
+        if fy == 0:
+            mc_filt_h(d.pool_y, g0, pw, d.ta, w, h)
+            if fx != 2:
+                mc_copy(d.pool_y, g0 + (fx >> 1), pw, d.tb, w, h)
+        elif fx == 0:
+            mc_filt_v(d.pool_y, g0, pw, d.ta, w, h)
+            if fy != 2:
+                mc_copy(d.pool_y, g0 + (fy >> 1) * pw, pw, d.tb, w, h)
+        elif fx == 2:
+            mc_filt_hv(d.pool_y, g0, pw, d.tm, d.ta, w, h)
+            if fy != 2:
+                mc_filt_h(d.pool_y, g0 + (fy >> 1) * pw, pw, d.tb, w, h)
+        elif fy == 2:
+            mc_filt_hv(d.pool_y, g0, pw, d.tm, d.ta, w, h)
+            mc_filt_v(d.pool_y, g0 + (fx >> 1), pw, d.tb, w, h)
+        else:
+            mc_filt_h(d.pool_y, g0 + (fy >> 1) * pw, pw, d.ta, w, h)
+            mc_filt_v(d.pool_y, g0 + (fx >> 1), pw, d.tb, w, h)
+    else:
+        qw = w + 5
+        mc_fetch_patch(d.pool_y, sbase, pw, ph, ix - 2, iy - 2, d.patch, qw, h + 5)
+        g0 = 2 * qw + 2
+        if fy == 0:
+            mc_filt_h(d.patch, g0, qw, d.ta, w, h)
+            if fx != 2:
+                mc_copy(d.patch, g0 + (fx >> 1), qw, d.tb, w, h)
+        elif fx == 0:
+            mc_filt_v(d.patch, g0, qw, d.ta, w, h)
+            if fy != 2:
+                mc_copy(d.patch, g0 + (fy >> 1) * qw, qw, d.tb, w, h)
+        elif fx == 2:
+            mc_filt_hv(d.patch, g0, qw, d.tm, d.ta, w, h)
+            if fy != 2:
+                mc_filt_h(d.patch, g0 + (fy >> 1) * qw, qw, d.tb, w, h)
+        elif fy == 2:
+            mc_filt_hv(d.patch, g0, qw, d.tm, d.ta, w, h)
+            mc_filt_v(d.patch, g0 + (fx >> 1), qw, d.tb, w, h)
+        else:
+            mc_filt_h(d.patch, g0 + (fy >> 1) * qw, qw, d.ta, w, h)
+            mc_filt_v(d.patch, g0 + (fx >> 1), qw, d.tb, w, h)
+    if (fx == 2 and fy == 0) or (fx == 0 and fy == 2) or (fx == 2 and fy == 2):
+        mc_put(d.pool_y, dst, pw, d.ta, w, h)
+    else:
+        mc_put_avg(d.pool_y, dst, pw, d.ta, d.tb, w, h)
+
+# ---------------------------------------------------------------------------
+# Chroma interpolation (4:2:0: the luma vector is in units of 1/8 chroma
+# sample)
+# ---------------------------------------------------------------------------
+
+def mc_chroma_plane(pool: list[int], sbase: int, dbase: int, cw: int, ch: int, x0: int, y0: int, w: int, h: int, mx: int, my: int):
+    """Predict the w x h chroma block at (x0, y0) of the picture at
+    pool[dbase] from the picture at pool[sbase]."""
+    fx = mx & 7
+    fy = my & 7
+    ix = x0 + (mx >> 3)
+    iy = y0 + (my >> 3)
+    dst = dbase + y0 * cw + x0
+    wa = (8 - fx) * (8 - fy)
+    wb = fx * (8 - fy)
+    wc = (8 - fx) * fy
+    wd = fx * fy
+    if ix >= 0 and iy >= 0 and ix + w < cw and iy + h < ch:
+        y = 0
+        while y < h:
+            s = sbase + (iy + y) * cw + ix
+            t = dst + y * cw
+            x = 0
+            if wb == 0 and wc == 0:
+                while x < w:
+                    pool[t + x] = pool[s + x]
+                    x = x + 1
+            else:
+                while x < w:
+                    q = s + x
+                    pool[t + x] = (wa * pool[q] + wb * pool[q + 1] + wc * pool[q + cw] + wd * pool[q + cw + 1] + 32) >> 6
+                    x = x + 1
+            y = y + 1
+        return
+    y = 0
+    while y < h:
+        ya = iy + y
+        yb = ya + 1
+        if ya < 0:
+            ya = 0
+        elif ya >= ch:
+            ya = ch - 1
+        if yb < 0:
+            yb = 0
+        elif yb >= ch:
+            yb = ch - 1
+        ra = sbase + ya * cw
+        rb = sbase + yb * cw
+        t = dst + y * cw
+        x = 0
+        while x < w:
+            xa = ix + x
+            xb = xa + 1
+            if xa < 0:
+                xa = 0
+            elif xa >= cw:
+                xa = cw - 1
+            if xb < 0:
+                xb = 0
+            elif xb >= cw:
+                xb = cw - 1
+            pool[t + x] = (wa * pool[ra + xa] + wb * pool[ra + xb] + wc * pool[rb + xa] + wd * pool[rb + xb] + 32) >> 6
+            x = x + 1
+        y = y + 1
+
+def mc_partition(d: H264Decoder, bx: int, by: int, w4: int, h4: int, slot: int, mx: int, my: int):
+    """Luma and chroma prediction of one partition of the current
+    macroblock (position and size in 4x4-block units)."""
+    lx = d.mb_x * 16 + bx * 4
+    ly = d.mb_y * 16 + by * 4
+    mc_luma(d, slot, lx, ly, w4 * 4, h4 * 4, mx, my)
+    sb = slot * d.csize
+    cx = lx >> 1
+    cy = ly >> 1
+    mc_chroma_plane(d.pool_u, sb, d.cur_c, d.cwidth, d.cheight, cx, cy, w4 * 2, h4 * 2, mx, my)
+    mc_chroma_plane(d.pool_v, sb, d.cur_c, d.cwidth, d.cheight, cx, cy, w4 * 2, h4 * 2, mx, my)

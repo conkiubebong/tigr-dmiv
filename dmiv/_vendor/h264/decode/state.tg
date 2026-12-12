@@ -1,0 +1,574 @@
+# tigr-h264 / h264_state.tg
+#
+# Data definitions shared by all decoder modules: error codes, parameter
+# sets, slice header, and the decoder object. No decoding logic lives here.
+#
+# Layout decisions forced by the current compiler (see README "Compiler
+# gaps"): a list of class instances cannot be used for anything but direct
+# field reads, so
+#   - parameter sets are kept in flat int tables (`sps_tab`, `pps_tab`) and
+#     copied into the single `sps` / `pps` objects on activation;
+#   - the decoded picture buffer is three flat sample pools indexed by
+#     `slot * plane_size + y * stride + x`, with per-slot metadata in
+#     parallel int lists.
+
+from dmiv._vendor.h264.bitstream.reader import BitReader
+
+# --- return codes of the public entry points -------------------------------
+H264_OK: int = 0
+H264_PICTURE: int = 1
+
+# --- error codes (decoder.err; entry points return the negated value) ------
+H264_ERR_NONE: int = 0
+H264_ERR_BITSTREAM: int = 1     # malformed or truncated data
+H264_ERR_UNSUPPORTED: int = 2   # feature outside the supported subset (see decoder.unsup)
+H264_ERR_MISSING_PS: int = 3    # slice refers to an SPS/PPS that was never received
+H264_ERR_MISSING_REF: int = 4   # a reference picture is missing (loss, mid-stream start, waiting for IDR)
+H264_ERR_INCOMPLETE: int = 5    # a picture ended with macroblocks missing
+
+# --- reasons for H264_ERR_UNSUPPORTED (decoder.unsup, Sps.unsup, Pps.unsup) -
+UNSUP_NONE: int = 0
+UNSUP_CABAC: int = 1            # entropy_coding_mode_flag = 1
+UNSUP_INTERLACE: int = 2        # frame_mbs_only_flag = 0 (field pictures / MBAFF)
+UNSUP_FMO: int = 3              # num_slice_groups_minus1 > 0
+UNSUP_ASO: int = 4              # slices not in raster order / repeated macroblocks
+UNSUP_B_SLICE: int = 5          # slice_type B
+UNSUP_SP_SI: int = 6            # slice_type SP or SI
+UNSUP_TRANSFORM_8X8: int = 7    # transform_8x8_mode_flag = 1
+UNSUP_SCALING_MATRIX: int = 8   # seq/pic scaling matrix present
+UNSUP_CHROMA_FORMAT: int = 9    # chroma_format_idc != 1
+UNSUP_BIT_DEPTH: int = 10       # bit depth != 8
+UNSUP_WEIGHTED_PRED: int = 11   # weighted_pred_flag = 1 in a P slice
+UNSUP_DATA_PARTITIONING: int = 12  # nal_unit_type 2, 3, 4
+UNSUP_LONG_TERM: int = 13       # long-term reference pictures (MMCO 2/3/4/6, long_term_reference_flag)
+UNSUP_FRAME_GAP: int = 14       # gap in frame_num (gaps_in_frame_num_value_allowed_flag)
+UNSUP_LOSSLESS: int = 15        # qpprime_y_zero_transform_bypass_flag = 1
+UNSUP_PIC_SIZE: int = 16        # picture larger than the decoder's limit
+
+# --- macroblock kinds stored per macroblock --------------------------------
+MB_NONE: int = 0
+MB_I4x4: int = 1
+MB_I16x16: int = 2
+MB_IPCM: int = 3
+MB_P: int = 4
+MB_PSKIP: int = 5
+
+# --- reference slot states --------------------------------------------------
+SLOT_FREE: int = 0
+SLOT_SHORT: int = 1
+
+SPS_STRIDE: int = 32
+PPS_STRIDE: int = 20
+MAX_SPS: int = 32
+MAX_PPS: int = 256
+# Size limits. They bound the memory a (possibly damaged) SPS can make the
+# decoder allocate; larger streams are refused with UNSUP_PIC_SIZE.
+MAX_MB_DIM: int = 256           # 4096 samples per side
+MAX_FRAME_MBS: int = 8704       # MaxFS of level 4.2 (1920x1088 is 8160)
+MAX_DPB_MBS: int = 34816        # MaxDpbMbs of level 4.2: max_num_ref_frames <= MAX_DPB_MBS / frame size in MBs
+
+class Sps:
+    """Sequence parameter set (7.3.2.1.1). `unsup` is UNSUP_NONE when the
+    decoder can decode streams using this SPS."""
+    valid: int
+    unsup: int
+    profile_idc: int
+    constraint_flags: int       # constraint_set0_flag is bit 7 ... set5 is bit 2
+    level_idc: int
+    sps_id: int
+    chroma_format_idc: int
+    bit_depth_luma: int
+    bit_depth_chroma: int
+    log2_max_frame_num: int
+    poc_type: int
+    log2_max_poc_lsb: int
+    delta_pic_order_always_zero: int
+    num_ref_frames_in_poc_cycle: int
+    max_num_ref_frames: int
+    gaps_allowed: int
+    mb_width: int
+    mb_height: int              # in map units; equals macroblock rows when frame_mbs_only
+    frame_mbs_only: int
+    mbaff: int
+    direct_8x8: int
+    crop_left: int              # in luma samples
+    crop_right: int
+    crop_top: int
+    crop_bottom: int
+    vui_present: int
+
+    def __init__(self):
+        self.valid = 0
+        self.unsup = 0
+        self.profile_idc = 0
+        self.constraint_flags = 0
+        self.level_idc = 0
+        self.sps_id = 0
+        self.chroma_format_idc = 1
+        self.bit_depth_luma = 8
+        self.bit_depth_chroma = 8
+        self.log2_max_frame_num = 4
+        self.poc_type = 0
+        self.log2_max_poc_lsb = 4
+        self.delta_pic_order_always_zero = 0
+        self.num_ref_frames_in_poc_cycle = 0
+        self.max_num_ref_frames = 0
+        self.gaps_allowed = 0
+        self.mb_width = 0
+        self.mb_height = 0
+        self.frame_mbs_only = 1
+        self.mbaff = 0
+        self.direct_8x8 = 0
+        self.crop_left = 0
+        self.crop_right = 0
+        self.crop_top = 0
+        self.crop_bottom = 0
+        self.vui_present = 0
+
+class Pps:
+    """Picture parameter set (7.3.2.2)."""
+    valid: int
+    unsup: int
+    pps_id: int
+    sps_id: int
+    entropy_coding_mode: int
+    bottom_field_pic_order: int
+    num_slice_groups: int
+    num_ref_idx_l0_default: int     # the active count, i.e. the _minus1 element plus 1
+    num_ref_idx_l1_default: int
+    weighted_pred: int
+    weighted_bipred_idc: int
+    pic_init_qp: int                # 26 + pic_init_qp_minus26
+    chroma_qp_offset: int
+    chroma_qp_offset2: int          # second_chroma_qp_index_offset (equals chroma_qp_offset when absent)
+    deblocking_control: int
+    constrained_intra_pred: int
+    redundant_pic_cnt_present: int
+    transform_8x8_mode: int
+
+    def __init__(self):
+        self.valid = 0
+        self.unsup = 0
+        self.pps_id = 0
+        self.sps_id = 0
+        self.entropy_coding_mode = 0
+        self.bottom_field_pic_order = 0
+        self.num_slice_groups = 1
+        self.num_ref_idx_l0_default = 1
+        self.num_ref_idx_l1_default = 1
+        self.weighted_pred = 0
+        self.weighted_bipred_idc = 0
+        self.pic_init_qp = 26
+        self.chroma_qp_offset = 0
+        self.chroma_qp_offset2 = 0
+        self.deblocking_control = 0
+        self.constrained_intra_pred = 0
+        self.redundant_pic_cnt_present = 0
+        self.transform_8x8_mode = 0
+
+class SliceHdr:
+    """Slice header (7.3.3), baseline subset."""
+    first_mb: int
+    slice_type: int             # 0 = P, 2 = I (after % 5)
+    pps_id: int
+    frame_num: int
+    idr_pic_id: int
+    poc_lsb: int
+    delta_poc_bottom: int
+    delta_poc0: int
+    delta_poc1: int
+    redundant_pic_cnt: int
+    num_ref_idx_active: int
+    qp_delta: int
+    disable_deblock: int        # disable_deblocking_filter_idc
+    alpha_off: int              # slice_alpha_c0_offset_div2
+    beta_off: int               # slice_beta_offset_div2
+    no_output_of_prior_pics: int
+    long_term_reference_flag: int
+    adaptive_marking: int
+    nmod: int                   # reference list modification operations
+    mod_idc: list[int]
+    mod_val: list[int]
+    nmmco: int                  # memory management control operations
+    mmco_op: list[int]
+    mmco_a: list[int]
+    mmco_b: list[int]
+
+    def __init__(self):
+        self.first_mb = 0
+        self.slice_type = 2
+        self.pps_id = 0
+        self.frame_num = 0
+        self.idr_pic_id = 0
+        self.poc_lsb = 0
+        self.delta_poc_bottom = 0
+        self.delta_poc0 = 0
+        self.delta_poc1 = 0
+        self.redundant_pic_cnt = 0
+        self.num_ref_idx_active = 1
+        self.qp_delta = 0
+        self.disable_deblock = 0
+        self.alpha_off = 0
+        self.beta_off = 0
+        self.no_output_of_prior_pics = 0
+        self.long_term_reference_flag = 0
+        self.adaptive_marking = 0
+        self.nmod = 0
+        self.mod_idc = []
+        self.mod_val = []
+        self.nmmco = 0
+        self.mmco_op = []
+        self.mmco_a = []
+        self.mmco_b = []
+
+class H264Decoder:
+    """All decoder state. Create with H264Decoder() and call h264_init()
+    (h264_decoder.tg) once before use."""
+    # --- status -----------------------------------------------------------
+    ready: int                  # h264_init() done
+    err: int                    # last error code (H264_ERR_*)
+    unsup: int                  # reason when err == H264_ERR_UNSUPPORTED
+    err_msg: str
+    wait_idr: int               # 1: discard everything up to the next IDR picture
+    # --- bit reader and VLC tables ----------------------------------------
+    br: BitReader
+    vlc: list[int]
+    vb_ct0: int
+    vb_ct1: int
+    vb_ct2: int
+    vb_ctc: int
+    vb_tz: list[int]
+    vb_tzc: list[int]
+    vb_run: list[int]
+    dq: list[int]               # dequantisation factor per (qP % 6) * 16 + raster position
+    # --- parameter sets ---------------------------------------------------
+    sps_tab: list[int]
+    pps_tab: list[int]
+    sps: Sps                    # active SPS
+    pps: Pps                    # active PPS
+    tmp_sps: Sps
+    tmp_pps: Pps
+    sh: SliceHdr
+    active_sps_id: int
+    active_pps_id: int
+    # --- geometry of the active sequence ----------------------------------
+    mbw: int
+    mbh: int
+    width: int                  # coded luma width = 16 * mbw
+    height: int
+    cwidth: int
+    cheight: int
+    ysize: int
+    csize: int
+    b4w: int                    # 4 * mbw: width of the 4x4-block grids
+    b2w: int                    # 2 * mbw: width of the chroma 4x4-block grids
+    nslots: int
+    crop_l: int
+    crop_r: int
+    crop_t: int
+    crop_b: int
+    # --- frame store ------------------------------------------------------
+    pool_y: list[int]
+    pool_u: list[int]
+    pool_v: list[int]
+    slot_state: list[int]
+    slot_frame_num: list[int]
+    slot_pic_num: list[int]
+    slot_poc: list[int]
+    # --- current picture --------------------------------------------------
+    pic_active: int
+    cur_slot: int
+    cur_y: int                  # offset of the current picture in pool_y
+    cur_c: int                  # offset in pool_u / pool_v
+    cur_idr: int
+    cur_ref_idc: int
+    cur_frame_num: int
+    cur_poc: int
+    cur_pps_id: int
+    cur_idr_pic_id: int
+    cur_poc_lsb: int
+    cur_delta_poc_bottom: int
+    cur_delta_poc0: int
+    cur_delta_poc1: int
+    cur_mmco5: int
+    mbs_done: int
+    slice_num: int
+    prev_ref_frame_num: int
+    prev_poc_msb: int
+    prev_poc_lsb: int
+    prev_frame_num: int
+    prev_frame_num_offset: int
+    # --- per macroblock / per block state of the current picture ----------
+    mb_kind: list[int]
+    mb_slice: list[int]
+    mb_qp: list[int]
+    sl_disable: list[int]
+    sl_alpha: list[int]
+    sl_beta: list[int]
+    nz_y: list[int]
+    ipm: list[int]
+    mvx: list[int]
+    mvy: list[int]
+    refidx: list[int]
+    refpic: list[int]
+    nz_cb: list[int]
+    nz_cr: list[int]
+    # --- reference list of the current slice ------------------------------
+    ref_list: list[int]
+    ref_count: int
+    # --- macroblock decoding state ----------------------------------------
+    qp: int
+    mb_x: int
+    mb_y: int
+    mb_addr: int
+    avail_a: int
+    avail_b: int
+    avail_c: int
+    avail_d: int
+    mvmask: int
+    pmx: int
+    pmy: int
+    # --- scratch ----------------------------------------------------------
+    coef: list[int]             # 24 blocks * 16 coefficients, raster order inside a block
+    blk: list[int]              # one block in scan order
+    lvl: list[int]
+    blk_nz: list[int]           # per block: 0 = no residual, 1 = DC only, 2 = general
+    i4mode: list[int]
+    edge: list[int]
+    patch: list[int]
+    ta: list[int]
+    tb: list[int]
+    tm: list[int]               # intermediate rows of the centre half-sample filter
+    dc: list[int]               # DC levels: 0..15 luma, 16..19 Cb, 20..23 Cr
+    sub_type: list[int]
+    part_ref: list[int]
+    bs_v: list[int]
+    bs_h: list[int]
+    # --- output -----------------------------------------------------------
+    out_slot: int
+    out_width: int
+    out_height: int
+    out_frame_num: int
+    out_poc: int
+    out_idr: int
+    out_type: int               # 2 = all slices I, 0 = at least one P slice
+    pictures: int               # pictures completed so far
+    dropped: int                # pictures abandoned because of errors or missing slices
+    cur_has_p: int
+    # --- statistics (for reports and tests) -------------------------------
+    st_i4: int
+    st_i16: int
+    st_ipcm: int
+    st_p16: int
+    st_p16x8: int
+    st_p8x16: int
+    st_p8x8: int
+    st_skip: int
+    st_sub: list[int]
+    st_slices: int
+    st_max_ref: int
+    st_reorder: int
+    st_mmco: int
+    st_frac_mv: int
+
+    def __init__(self):
+        self.ready = 0
+        self.err = 0
+        self.unsup = 0
+        self.err_msg = ""
+        self.wait_idr = 0
+        self.br = BitReader()
+        self.vlc = []
+        self.vb_ct0 = 0
+        self.vb_ct1 = 0
+        self.vb_ct2 = 0
+        self.vb_ctc = 0
+        self.vb_tz = []
+        self.vb_tzc = []
+        self.vb_run = []
+        self.dq = []
+        self.sps_tab = []
+        self.pps_tab = []
+        self.sps = Sps()
+        self.pps = Pps()
+        self.tmp_sps = Sps()
+        self.tmp_pps = Pps()
+        self.sh = SliceHdr()
+        self.active_sps_id = -1
+        self.active_pps_id = -1
+        self.mbw = 0
+        self.mbh = 0
+        self.width = 0
+        self.height = 0
+        self.cwidth = 0
+        self.cheight = 0
+        self.ysize = 0
+        self.csize = 0
+        self.b4w = 0
+        self.b2w = 0
+        self.nslots = 0
+        self.crop_l = 0
+        self.crop_r = 0
+        self.crop_t = 0
+        self.crop_b = 0
+        self.pool_y = []
+        self.pool_u = []
+        self.pool_v = []
+        self.slot_state = []
+        self.slot_frame_num = []
+        self.slot_pic_num = []
+        self.slot_poc = []
+        self.pic_active = 0
+        self.cur_slot = -1
+        self.cur_y = 0
+        self.cur_c = 0
+        self.cur_idr = 0
+        self.cur_ref_idc = 0
+        self.cur_frame_num = 0
+        self.cur_poc = 0
+        self.cur_pps_id = 0
+        self.cur_idr_pic_id = 0
+        self.cur_poc_lsb = 0
+        self.cur_delta_poc_bottom = 0
+        self.cur_delta_poc0 = 0
+        self.cur_delta_poc1 = 0
+        self.cur_mmco5 = 0
+        self.mbs_done = 0
+        self.slice_num = 0
+        self.prev_ref_frame_num = 0
+        self.prev_poc_msb = 0
+        self.prev_poc_lsb = 0
+        self.prev_frame_num = 0
+        self.prev_frame_num_offset = 0
+        self.mb_kind = []
+        self.mb_slice = []
+        self.mb_qp = []
+        self.sl_disable = []
+        self.sl_alpha = []
+        self.sl_beta = []
+        self.nz_y = []
+        self.ipm = []
+        self.mvx = []
+        self.mvy = []
+        self.refidx = []
+        self.refpic = []
+        self.nz_cb = []
+        self.nz_cr = []
+        self.ref_list = []
+        self.ref_count = 0
+        self.qp = 0
+        self.mb_x = 0
+        self.mb_y = 0
+        self.mb_addr = 0
+        self.avail_a = 0
+        self.avail_b = 0
+        self.avail_c = 0
+        self.avail_d = 0
+        self.mvmask = 0
+        self.pmx = 0
+        self.pmy = 0
+        self.coef = []
+        self.blk = []
+        self.lvl = []
+        self.blk_nz = []
+        self.i4mode = []
+        self.edge = []
+        self.patch = []
+        self.ta = []
+        self.tb = []
+        self.tm = []
+        self.dc = []
+        self.sub_type = []
+        self.part_ref = []
+        self.bs_v = []
+        self.bs_h = []
+        self.out_slot = -1
+        self.out_width = 0
+        self.out_height = 0
+        self.out_frame_num = 0
+        self.out_poc = 0
+        self.out_idr = 0
+        self.out_type = 2
+        self.pictures = 0
+        self.dropped = 0
+        self.cur_has_p = 0
+        self.st_i4 = 0
+        self.st_i16 = 0
+        self.st_ipcm = 0
+        self.st_p16 = 0
+        self.st_p16x8 = 0
+        self.st_p8x16 = 0
+        self.st_p8x8 = 0
+        self.st_skip = 0
+        self.st_sub = []
+        self.st_slices = 0
+        self.st_max_ref = 0
+        self.st_reorder = 0
+        self.st_mmco = 0
+        self.st_frac_mv = 0
+
+def fill_zeros(out: list[int], n: int):
+    """Append n zeros."""
+    i = 0
+    while i < n:
+        out.append(0)
+        i = i + 1
+
+def fill_value(out: list[int], n: int, v: int):
+    """Append n copies of v."""
+    i = 0
+    while i < n:
+        out.append(v)
+        i = i + 1
+
+def set_error(d: H264Decoder, code: int, msg: str) -> int:
+    """Record an error and return its negated code."""
+    d.err = code
+    d.err_msg = msg
+    if code != H264_ERR_UNSUPPORTED:
+        d.unsup = UNSUP_NONE
+    return 0 - code
+
+def set_unsupported(d: H264Decoder, reason: int, msg: str) -> int:
+    d.err = H264_ERR_UNSUPPORTED
+    d.unsup = reason
+    d.err_msg = "unsupported: " + msg
+    return 0 - H264_ERR_UNSUPPORTED
+
+def unsup_name(reason: int) -> str:
+    """Short text for an UNSUP_* reason."""
+    if reason == UNSUP_NONE:
+        return "none"
+    if reason == UNSUP_CABAC:
+        return "CABAC entropy coding (entropy_coding_mode_flag=1)"
+    if reason == UNSUP_INTERLACE:
+        return "interlace (frame_mbs_only_flag=0 or field_pic_flag=1)"
+    if reason == UNSUP_FMO:
+        return "flexible macroblock ordering (num_slice_groups_minus1>0)"
+    if reason == UNSUP_ASO:
+        return "arbitrary slice order or repeated macroblocks"
+    if reason == UNSUP_B_SLICE:
+        return "B slices"
+    if reason == UNSUP_SP_SI:
+        return "SP/SI slices"
+    if reason == UNSUP_TRANSFORM_8X8:
+        return "8x8 transform (transform_8x8_mode_flag=1)"
+    if reason == UNSUP_SCALING_MATRIX:
+        return "scaling matrices"
+    if reason == UNSUP_CHROMA_FORMAT:
+        return "chroma format other than 4:2:0"
+    if reason == UNSUP_BIT_DEPTH:
+        return "bit depth other than 8"
+    if reason == UNSUP_WEIGHTED_PRED:
+        return "weighted prediction (weighted_pred_flag=1)"
+    if reason == UNSUP_DATA_PARTITIONING:
+        return "slice data partitioning (nal_unit_type 2..4)"
+    if reason == UNSUP_LONG_TERM:
+        return "long-term reference pictures"
+    if reason == UNSUP_FRAME_GAP:
+        return "gap in frame_num"
+    if reason == UNSUP_LOSSLESS:
+        return "lossless transform bypass"
+    if reason == UNSUP_PIC_SIZE:
+        return "picture size or reference frame count above the decoder limit (MAX_FRAME_MBS, MAX_DPB_MBS)"
+    return "unknown"

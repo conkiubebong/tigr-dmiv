@@ -1,0 +1,219 @@
+# tigr-h264 / h264_bits.tg
+#
+# Bit reader over one NAL unit's RBSP (emulation prevention bytes removed),
+# Exp-Golomb codes ue/se/te/me (H.264 9.1), Annex-B byte stream splitting
+# (Annex B) and the NAL unit header (7.3.1).
+#
+# Errors never trap: reading past the end of the RBSP sets `err` to 1 and
+# returns 0; the caller checks `err` at convenient points.
+
+from dmiv._vendor.h264.entropy.tables import CLZ4, CBP_INTRA, CBP_INTER
+
+class BitReader:
+    """RBSP of one NAL unit. `data` is padded with zero bytes so that the
+    16-bit peek never indexes outside the list. `limit` is the number of
+    payload bits, i.e. the position of the rbsp_stop_one_bit."""
+    data: list[int]
+    pos: int
+    limit: int
+    err: int
+
+    def __init__(self):
+        self.data = []
+        self.pos = 0
+        self.limit = 0
+        self.err = 0
+
+def br_load_bytes(r: BitReader, src: list[int], start: int, end: int):
+    """Load src[start:end] as an RBSP: remove emulation_prevention_three_byte
+    (00 00 03 -> 00 00), find the stop bit, reset the position."""
+    r.data = []
+    zeros = 0
+    last_nz = -1
+    n = 0
+    i = start
+    while i < end:
+        b = src[i]
+        if zeros >= 2 and b == 3:
+            zeros = 0
+        else:
+            r.data.append(b)
+            if b == 0:
+                zeros = zeros + 1
+            else:
+                zeros = 0
+                last_nz = n
+            n = n + 1
+        i = i + 1
+    lim = 0
+    if last_nz >= 0:
+        b = r.data[last_nz]
+        tz = 0
+        while (b & 1) == 0:
+            b = b >> 1
+            tz = tz + 1
+        lim = last_nz * 8 + 7 - tz
+    k = 0
+    while k < 8:
+        r.data.append(0)
+        k = k + 1
+    r.pos = 0
+    r.limit = lim
+    r.err = 0
+
+def br_bits_left(r: BitReader) -> int:
+    return r.limit - r.pos
+
+def br_more_data(r: BitReader) -> bool:
+    """more_rbsp_data() of 7.2."""
+    return r.pos < r.limit
+
+def br_byte_aligned(r: BitReader) -> bool:
+    return (r.pos & 7) == 0
+
+def br_align(r: BitReader):
+    r.pos = (r.pos + 7) & (0 - 8)
+
+def br_peek16(r: BitReader) -> int:
+    """Next 16 bits without consuming them (zero padded past the end)."""
+    p = r.pos
+    i = p >> 3
+    v = (r.data[i] << 16) | (r.data[i + 1] << 8) | r.data[i + 2]
+    return (v >> (8 - (p & 7))) & 65535
+
+def br_skip(r: BitReader, n: int):
+    r.pos = r.pos + n
+    if r.pos > r.limit:
+        r.err = 1
+        r.pos = r.limit
+
+def br_bit(r: BitReader) -> int:
+    p = r.pos
+    if p >= r.limit:
+        r.err = 1
+        return 0
+    r.pos = p + 1
+    return (r.data[p >> 3] >> (7 - (p & 7))) & 1
+
+def br_u(r: BitReader, n: int) -> int:
+    """u(n), 0 <= n <= 32."""
+    p = r.pos
+    if p + n > r.limit:
+        r.err = 1
+        r.pos = r.limit
+        return 0
+    v = 0
+    left = n
+    while left > 0:
+        avail = 8 - (p & 7)
+        take = left
+        if take > avail:
+            take = avail
+        v = (v << take) | ((r.data[p >> 3] >> (avail - take)) & ((1 << take) - 1))
+        p = p + take
+        left = left - take
+    r.pos = p
+    return v
+
+def clz16(v: int) -> int:
+    """Leading zero bits of a 16-bit value (16 for 0)."""
+    if v >= 4096:
+        return CLZ4[v >> 12]
+    if v >= 256:
+        return 4 + CLZ4[v >> 8]
+    if v >= 16:
+        return 8 + CLZ4[v >> 4]
+    return 12 + CLZ4[v]
+
+def br_ue(r: BitReader) -> int:
+    """ue(v). Values up to 2^32 - 2; longer prefixes are an error."""
+    v = br_peek16(r)
+    if v >= 256:
+        z = clz16(v)
+        n = 2 * z + 1
+        r.pos = r.pos + n
+        if r.pos > r.limit:
+            r.err = 1
+            r.pos = r.limit
+            return 0
+        return (v >> (16 - n)) - 1
+    z = 0
+    while br_bit(r) == 0:
+        z = z + 1
+        if z > 32 or r.err != 0:
+            r.err = 1
+            return 0
+    if z == 0:
+        return 0
+    return (1 << z) - 1 + br_u(r, z)
+
+def br_se(r: BitReader) -> int:
+    """se(v): codeNum k -> (-1)^(k+1) * ceil(k / 2)."""
+    k = br_ue(r)
+    if (k & 1) == 1:
+        return (k + 1) >> 1
+    return 0 - (k >> 1)
+
+def br_te(r: BitReader, max_value: int) -> int:
+    """te(v) with the syntax element range 0..max_value."""
+    if max_value > 1:
+        return br_ue(r)
+    if max_value == 1:
+        return 1 - br_bit(r)
+    return 0
+
+def br_me(r: BitReader, intra: bool) -> int:
+    """me(v) for coded_block_pattern, ChromaArrayType 1 or 2. Returns -1 and
+    sets err for an out-of-range codeNum."""
+    k = br_ue(r)
+    if k > 47:
+        r.err = 1
+        return -1
+    if intra:
+        return CBP_INTRA[k]
+    return CBP_INTER[k]
+
+# ---------------------------------------------------------------------------
+# Annex B byte stream
+# ---------------------------------------------------------------------------
+
+def annexb_split(data: list[int], starts: list[int], ends: list[int]) -> int:
+    """Find the NAL units of an Annex-B byte stream. Appends, for each NAL
+    unit, the index of its header byte to `starts` and the index one past its
+    last byte to `ends` (trailing_zero_8bits removed). Returns the count."""
+    n = len(data)
+    count = 0
+    i = 0
+    cur = -1
+    while i + 2 < n:
+        if data[i] == 0 and data[i + 1] == 0 and data[i + 2] == 1:
+            if cur >= 0:
+                e = i
+                while e > cur and data[e - 1] == 0:
+                    e = e - 1
+                if e > cur:
+                    starts.append(cur)
+                    ends.append(e)
+                    count = count + 1
+            cur = i + 3
+            i = i + 3
+        else:
+            i = i + 1
+    if cur >= 0 and cur < n:
+        e = n
+        while e > cur and data[e - 1] == 0:
+            e = e - 1
+        if e > cur:
+            starts.append(cur)
+            ends.append(e)
+            count = count + 1
+    return count
+
+def nal_forbidden_bit(b: int) -> int:
+    return (b >> 7) & 1
+
+def nal_ref_idc(b: int) -> int:
+    return (b >> 5) & 3
+
+def nal_unit_type(b: int) -> int:
+    return b & 31

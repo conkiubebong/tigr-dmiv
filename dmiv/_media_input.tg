@@ -12,3 +12,8 @@ class _MediaInput:
         if value < 0 or value > 255:
             raise ValueError("media input contains a value outside the byte range")
         return value
+
+    def copy_chunk(self, data: list[int], at: int, count: int, dest: list[int]) -> None:
+        dest.resize(count)
+        for i in range(count):
+            dest[i] = self.octet(data, at + i)

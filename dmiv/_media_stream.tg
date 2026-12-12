@@ -20,10 +20,25 @@ class _PagedMediaInput(_MediaInput):
         self.page = page
         self.read_at = read_at
 
-    def octet(self, data: list[int], at: int) -> int:
+    def _ensure(self, at: int) -> None:
         if at < self.start or at >= self.end:
             count: int = min(self.size - at, self.page)
             self.read_at(self.source, self.buffer, at, count)
             self.start = at
             self.end = at + count
+
+    def octet(self, data: list[int], at: int) -> int:
+        self._ensure(at)
         return mem.read_u8(self.buffer + at - self.start)
+
+    def copy_chunk(self, data: list[int], at: int, count: int, dest: list[int]) -> None:
+        dest.resize(count)
+        written: int = 0
+        while written < count:
+            self._ensure(at)
+            take: int = min(count - written, self.end - at)
+            address: int = self.buffer + at - self.start
+            for i in range(take):
+                dest[written + i] = mem.read_u8(address + i)
+            written += take
+            at += take

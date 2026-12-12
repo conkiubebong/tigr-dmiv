@@ -1,0 +1,198 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._avc import _AvcConfig, _avc_configurations, _nal_size
+from ._media_input import _MediaInput
+from ._mp4 import mp4_track_packets
+from ._mp4_packets import Mp4Packet, Mp4PacketIndex
+from ._vendor.h264.decode.decoder import h264_decode_nal, h264_init
+from ._vendor.h264.decode.state import H264Decoder, H264_PICTURE
+
+
+_MAX_NAL_BYTES: int = 16777216
+_MAX_BUFFERED_Y4M_BYTES: int = 67108864
+
+
+def _validate_y4m_rate(numerator: int, denominator: int) -> None:
+    if numerator <= 0 or denominator <= 0 or numerator > 2147483647 or denominator > 2147483647:
+        raise ValueError("Y4M requires positive 32-bit frame-rate terms")
+
+
+class _Y4mSink:
+    storage: list[list[int]]
+    limit: int
+
+    def __init__(self, limit: int) -> None:
+        self.storage = []
+        output: list[int] = []
+        self.storage.append(output)
+        self.limit = limit
+
+    def append(self, octets: list[int], start: int, count: int) -> None:
+        output: list[int] = self.storage[0]
+        at: int = len(output)
+        if count > self.limit - at:
+            raise ValueError("buffered Y4M exceeds its output budget")
+        output.resize(at + count)
+        output.copy_from(octets, start, at, count)
+
+    def take(self) -> list[int]:
+        return self.storage.pop()
+
+    def line(self, value: str) -> None:
+        octets: list[int] = []
+        for i in range(len(value)):
+            octets.append(ord(value[i]))
+        self.append(octets, 0, len(octets))
+
+
+def _frame_plane(pool: list[int], start: int, stride: int, width: int, height: int, sink: _Y4mSink) -> None:
+    if width == stride:
+        sink.append(pool, start, width * height)
+        return
+    for y in range(height):
+        sink.append(pool, start + y * stride, width)
+
+
+class _H264Frames:
+    decoder: H264Decoder
+    nal: list[int]
+    numerator: int
+    denominator: int
+    width: int
+    height: int
+
+    def __init__(self, numerator: int, denominator: int) -> None:
+        _validate_y4m_rate(numerator, denominator)
+        self.decoder = H264Decoder()
+        h264_init(self.decoder)
+        self.nal = []
+        self.numerator = numerator
+        self.denominator = denominator
+        self.width = 0
+        self.height = 0
+
+    def _picture(self, sink: _Y4mSink) -> None:
+        d: H264Decoder = self.decoder
+        if self.width == 0:
+            self.width = d.out_width
+            self.height = d.out_height
+            sink.line("YUV4MPEG2 W" + str(self.width) + " H" + str(self.height) + " F" +
+                      str(self.numerator) + ":" + str(self.denominator) + " Ip A0:0 C420mpeg2\n")
+        elif d.out_width != self.width or d.out_height != self.height:
+            raise ValueError("Y4M frame dimensions changed")
+        sink.line("FRAME\n")
+        luma: int = d.out_slot * d.ysize + d.crop_t * d.width + d.crop_l
+        chroma: int = d.out_slot * d.csize + (d.crop_t >> 1) * d.cwidth + (d.crop_l >> 1)
+        cw: int = (self.width + 1) >> 1
+        ch: int = (self.height + 1) >> 1
+        _frame_plane(d.pool_y, luma, d.width, self.width, self.height, sink)
+        _frame_plane(d.pool_u, chroma, d.cwidth, cw, ch, sink)
+        _frame_plane(d.pool_v, chroma, d.cwidth, cw, ch, sink)
+
+    def unit(self, source: _MediaInput, data: list[int], start: int, count: int, sink: _Y4mSink) -> None:
+        if count <= 0 or count > _MAX_NAL_BYTES:
+            raise ValueError("H.264 NAL is empty or exceeds the decoding limit")
+        kind: int = source.octet(data, start) & 31
+        if kind == 19 or kind == 20 or kind == 21:
+            raise ValueError("H.264 slice extensions are unsupported")
+        rc: int = 0
+        if len(data) == source.size:
+            rc = h264_decode_nal(self.decoder, data, start, start + count)
+        else:
+            source.copy_chunk(data, start, count, self.nal)
+            rc = h264_decode_nal(self.decoder, self.nal, 0, count)
+        if rc < 0:
+            raise ValueError("H.264: " + self.decoder.err_msg)
+        if rc == H264_PICTURE:
+            self._picture(sink)
+
+    def finish(self) -> None:
+        if self.decoder.pic_active != 0:
+            raise ValueError("truncated H.264 picture")
+        if self.width == 0:
+            raise ValueError("H.264 input did not contain a complete picture")
+
+
+def _feed_annexb(source: _MediaInput, data: list[int], frames: _H264Frames, sink: _Y4mSink) -> None:
+    start: int = -1
+    zeros: int = 0
+    for at in range(source.size):
+        value: int = source.octet(data, at)
+        if value == 0:
+            zeros += 1
+        else:
+            if value == 1 and zeros >= 2:
+                if start >= 0:
+                    frames.unit(source, data, start, at - zeros - start, sink)
+                start = at + 1
+            elif start < 0:
+                raise ValueError("missing H.264 Annex B start code")
+            zeros = 0
+    if start < 0:
+        raise ValueError("missing H.264 Annex B start code")
+    frames.unit(source, data, start, source.size - zeros - start, sink)
+
+
+def _feed_mp4_sample(source: _MediaInput, data: list[int], packet: Mp4Packet, width: int,
+                     length: list[int], frames: _H264Frames, sink: _Y4mSink) -> None:
+    at: int = packet.offset
+    end: int = at + packet.size
+    while at < end:
+        if end - at < width:
+            raise ValueError("truncated AVC NAL length")
+        for i in range(width):
+            length[i] = source.octet(data, at + i)
+        at += width
+        size: int = _nal_size(length, 0, width, end - at)
+        if len(data) == source.size:
+            for i2 in range(at, at + size):
+                source.octet(data, i2)
+        frames.unit(source, data, at, size, sink)
+        at += size
+
+
+def _feed_mp4_avc(source: _MediaInput, data: list[int], index: Mp4PacketIndex, configs: list[_AvcConfig],
+                  frames: _H264Frames, sink: _Y4mSink) -> None:
+    length: list[int] = [0, 0, 0, 0]
+    active: int = 0
+    for packet in index.packets:
+        if packet.size > 0:
+            config: _AvcConfig = configs[packet.description - 1]
+            if packet.description != active:
+                count: int = len(config.parameter_sets)
+                if count > 0:
+                    params: _MediaInput = _MediaInput(count)
+                    _feed_annexb(params, config.parameter_sets, frames, sink)
+                active = packet.description
+            _feed_mp4_sample(source, data, packet, config.length_bytes, length, frames, sink)
+
+
+def h264_annexb_y4m(data: list[int], fps_num: int, fps_den: int = 1,
+                    max_output: int = _MAX_BUFFERED_Y4M_BYTES) -> list[int]:
+    """Decode supported Annex B H.264 pictures to an owned YUV4MPEG2 stream.
+
+    The caller supplies a constant output rate. Invalid, incomplete or
+    unsupported streams and exhausted output budgets raise ValueError.
+    """
+    source: _MediaInput = _MediaInput(len(data))
+    frames: _H264Frames = _H264Frames(fps_num, fps_den)
+    sink: _Y4mSink = _Y4mSink(max_output)
+    _feed_annexb(source, data, frames, sink)
+    frames.finish()
+    return sink.take()
+
+
+def mp4_avc_y4m(data: list[int], track: int, fps_num: int, fps_den: int = 1,
+                 max_output: int = _MAX_BUFFERED_Y4M_BYTES) -> list[int]:
+    """Decode a supported avc1 or avc3 track from MP4/MOV to owned YUV4MPEG2.
+
+    The frame rate is a caller-selected constant. Container clocks and edit
+    lists do not affect which decoded pictures are emitted.
+    """
+    index: Mp4PacketIndex = mp4_track_packets(data, track)
+    configs: list[_AvcConfig] = _avc_configurations(data, index, 0)
+    source: _MediaInput = _MediaInput(len(data))
+    frames: _H264Frames = _H264Frames(fps_num, fps_den)
+    sink: _Y4mSink = _Y4mSink(max_output)
+    _feed_mp4_avc(source, data, index, configs, frames, sink)
+    frames.finish()
+    return sink.take()

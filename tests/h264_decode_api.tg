@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Pass annex.h264 and cropped.mp4 from h264_decode_ffmpeg.py generate.
+import fs
+import sys
+from dmiv import h264_annexb_y4m, mp4_avc_y4m
+
+
+def check_annexb(data: list[int]) -> None:
+    header: str = "YUV4MPEG2 W128 H96 F15:1 Ip A0:0 C420mpeg2\n"
+    expected: int = len(header) + 15 * (6 + 128 * 96 * 3 // 2)
+    decoded: list[int] = h264_annexb_y4m(data, 15, max_output=expected)
+    assert len(decoded) == expected
+    try:
+        truncated: list[int] = h264_annexb_y4m(data, 15, max_output=expected - 1)
+    except ValueError as error:
+        assert str(error) == "buffered Y4M exceeds its output budget"
+        return
+    raise ValueError("Annex B API accepted an oversized result")
+
+
+def check_mp4(data: list[int]) -> None:
+    header: str = "YUV4MPEG2 W94 H62 F30000:1001 Ip A0:0 C420mpeg2\n"
+    expected: int = len(header) + 14 * (6 + 94 * 62 * 3 // 2)
+    decoded: list[int] = mp4_avc_y4m(data, 1, 30000, 1001, expected)
+    assert len(decoded) == expected
+    try:
+        truncated: list[int] = mp4_avc_y4m(data, 1, 30000, 1001, expected - 1)
+    except ValueError as error:
+        assert str(error) == "buffered Y4M exceeds its output budget"
+        return
+    raise ValueError("MP4 API accepted an oversized result")
+
+
+def check_api(args: list[str]) -> None:
+    count: int = len(args)
+    annexb: list[int] = fs.read_bytes(args[count - 2])
+    avc: list[int] = fs.read_bytes(args[count - 1])
+    check_annexb(annexb)
+    check_mp4(avc)
+    print("H.264 buffered public API exact and exceeded budgets passed")
+
+
+check_api(sys.argv)

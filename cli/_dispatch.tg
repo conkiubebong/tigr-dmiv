@@ -31,6 +31,8 @@ _IMAGE_GRAY: int = 17
 _IMAGE_FIND: int = 18
 _SCREENCAP_DECODE: int = 19
 _IMAGE_MATCH: int = 20
+_H264_DECODE: int = 21
+_AVC_DECODE: int = 22
 
 def first_argument(args: list[str]) -> int:
     # Source runs and native Windows builds include an executable slot.
@@ -62,6 +64,8 @@ def command(args: list[str], first: int) -> int:
         print("       dmiv image-over BACKGROUND FOREGROUND X Y OUTPUT")
         print("       dmiv packets FILE TRACK")
         print("       dmiv avc-extract FILE TRACK OUTPUT")
+        print("       dmiv h264-decode INPUT OUTPUT FPS_NUM FPS_DEN")
+        print("       dmiv avc-decode INPUT TRACK OUTPUT FPS_NUM FPS_DEN")
         print("       dmiv remux-mkv INPUT OUTPUT [--media-clock]")
         print("Inspect JPEG, PNG, GIF, TIFF, BMP, WAVE, MP4, MOV, Matroska or WebM and write JSON.")
         print("Move an unfragmented MP4 movie box before its media data.")
@@ -80,6 +84,7 @@ def command(args: list[str], first: int) -> int:
         print("Blend a positioned foreground over a background and export RGBA PAM.")
         print("List compressed samples in an MP4, MOV, Matroska or WebM track as newline-delimited JSON.")
         print("Extract an MP4 or MOV AVC track as an Annex B elementary stream.")
+        print("Decode supported H.264 Annex B or MP4/MOV AVC to YUV4MPEG2 at an explicit constant rate.")
         print("Copy AVC, HEVC, VP9, AV1, ProRes, AAC-LC, Opus and FLAC from MP4 or MOV into Matroska.")
         return _HELP
     if len(args) == first + 2 and args[first] == "probe":
@@ -118,6 +123,10 @@ def command(args: list[str], first: int) -> int:
         return _PACKETS
     if len(args) == first + 4 and args[first] == "avc-extract":
         return _AVC_EXTRACT
+    if len(args) == first + 5 and args[first] == "h264-decode":
+        return _H264_DECODE
+    if len(args) == first + 6 and args[first] == "avc-decode":
+        return _AVC_DECODE
     if len(args) == first + 3 and args[first] == "remux-mkv":
         return _REMUX_MKV
     if len(args) == first + 4 and args[first] == "remux-mkv" and args[first + 3] == "--media-clock":
@@ -460,6 +469,35 @@ def print_matroska_packets(index: MatroskaPacketIndex) -> None:
               + ',"discard_padding_ns":' + str(packet.discard_padding_ns) + "}")
 
 
+class H264DecodeRequest:
+    track: int
+    target: str
+    numerator: int
+    denominator: int
+
+    def __init__(self, track: int, target: str, numerator: int, denominator: int) -> None:
+        self.track = track
+        self.target = target
+        self.numerator = numerator
+        self.denominator = denominator
+
+
+def h264_decode_request(args: list[str], first: int, action: int) -> H264DecodeRequest:
+    track: int = -1
+    target_at: int = first + 2
+    if action == _AVC_DECODE:
+        track = track_number(args[first + 2])
+        target_at += 1
+    numerator: int = _parse_index(args[target_at + 1], "frame rate numerator")
+    denominator: int = _parse_index(args[target_at + 2], "frame rate denominator")
+    return H264DecodeRequest(track, args[target_at], numerator, denominator)
+
+
+def _decode_h264(args: list[str], first: int, action: int, decode: Callable[[str, int, str, int, int], None]) -> None:
+    request: H264DecodeRequest = h264_decode_request(args, first, action)
+    decode(args[first + 1], request.track, request.target, request.numerator, request.denominator)
+
+
 def run_cli(args: list[str], relocate: Callable[[str, str], None],
             export_image: Callable[[str, str], None], packets: Callable[[str, int], None],
             export_avc: Callable[[str, int, str], None], export_jpeg: Callable[[str, str, str, str], None],
@@ -470,7 +508,7 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             export_transform: Callable[[list[str], int, int], None],
             inspect_file: Callable[[str], None],
             remux: Callable[[str, str, bool], None], write_bmp: Callable[[str, str], None],
-            store_raster: Callable[[ImageRaster, str], None]) -> int:
+            store_raster: Callable[[ImageRaster, str], None], decode_h264: Callable[[str, int, str, int, int], None]) -> int:
     first: int = first_argument(args)
     action: int = command(args, first)
     if action == _HELP:
@@ -505,6 +543,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             packets(args[first + 1], track)
         elif action == _AVC_EXTRACT:
             export_avc(args[first + 1], track_number(args[first + 2]), args[first + 3])
+        elif action == _H264_DECODE or action == _AVC_DECODE:
+            _decode_h264(args, first, action, decode_h264)
         elif action == _REMUX_MKV:
             remux(args[first + 1], args[first + 2], len(args) == first + 4)
         else:

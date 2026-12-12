@@ -1,0 +1,350 @@
+# tigr-h264 / h264_deblock.tg
+#
+# In-loop deblocking filter (H.264 8.7) for frame pictures without 8x8
+# transform: boundary strength derivation, luma and chroma edge filtering,
+# slice-level disable_deblocking_filter_idc and the alpha/beta offsets.
+#
+# The filter runs over the whole picture after all its slices are decoded,
+# macroblock by macroblock in raster order; for each macroblock the vertical
+# edges are filtered left to right, then the horizontal edges top to bottom
+# (8.7), luma and chroma independently.
+
+from dmiv._vendor.h264.decode.state import H264Decoder, MB_I4x4, MB_I16x16, MB_IPCM, MB_P
+from dmiv._vendor.h264.entropy.tables import DB_ALPHA, DB_BETA, DB_TC0_1, DB_TC0_2, DB_TC0_3, CHROMA_QP
+
+def db_tc0(index_a: int, bs: int) -> int:
+    if bs == 1:
+        return DB_TC0_1[index_a]
+    if bs == 2:
+        return DB_TC0_2[index_a]
+    return DB_TC0_3[index_a]
+
+def db_luma(plane: list[int], q0i: int, step: int, lstep: int, bs: int, alpha: int, beta: int, tc0: int):
+    """Filter four luma lines across one edge segment. q0i is the index of
+    q0 on the first line, `step` the distance between samples across the
+    edge, `lstep` the distance between lines."""
+    n = 0
+    while n < 4:
+        i = q0i + n * lstep
+        p0 = plane[i - step]
+        q0 = plane[i]
+        dpq = p0 - q0
+        if dpq < 0:
+            dpq = 0 - dpq
+        if dpq < alpha:
+            p1 = plane[i - 2 * step]
+            q1 = plane[i + step]
+            d1 = p1 - p0
+            if d1 < 0:
+                d1 = 0 - d1
+            d2 = q1 - q0
+            if d2 < 0:
+                d2 = 0 - d2
+            if d1 < beta and d2 < beta:
+                p2 = plane[i - 3 * step]
+                q2 = plane[i + 2 * step]
+                ap = p2 - p0
+                if ap < 0:
+                    ap = 0 - ap
+                aq = q2 - q0
+                if aq < 0:
+                    aq = 0 - aq
+                if bs < 4:
+                    tc = tc0
+                    if ap < beta:
+                        tc = tc + 1
+                    if aq < beta:
+                        tc = tc + 1
+                    delta = (((q0 - p0) << 2) + (p1 - q1) + 4) >> 3
+                    if delta < 0 - tc:
+                        delta = 0 - tc
+                    elif delta > tc:
+                        delta = tc
+                    v = p0 + delta
+                    if v < 0:
+                        v = 0
+                    elif v > 255:
+                        v = 255
+                    plane[i - step] = v
+                    v = q0 - delta
+                    if v < 0:
+                        v = 0
+                    elif v > 255:
+                        v = 255
+                    plane[i] = v
+                    if ap < beta:
+                        dl = (p2 + ((p0 + q0 + 1) >> 1) - (p1 << 1)) >> 1
+                        if dl < 0 - tc0:
+                            dl = 0 - tc0
+                        elif dl > tc0:
+                            dl = tc0
+                        plane[i - 2 * step] = p1 + dl
+                    if aq < beta:
+                        dl = (q2 + ((p0 + q0 + 1) >> 1) - (q1 << 1)) >> 1
+                        if dl < 0 - tc0:
+                            dl = 0 - tc0
+                        elif dl > tc0:
+                            dl = tc0
+                        plane[i + step] = q1 + dl
+                else:
+                    small = dpq < ((alpha >> 2) + 2)
+                    if ap < beta and small:
+                        p3 = plane[i - 4 * step]
+                        plane[i - step] = (p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3
+                        plane[i - 2 * step] = (p2 + p1 + p0 + q0 + 2) >> 2
+                        plane[i - 3 * step] = (2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3
+                    else:
+                        plane[i - step] = (2 * p1 + p0 + q1 + 2) >> 2
+                    if aq < beta and small:
+                        q3 = plane[i + 3 * step]
+                        plane[i] = (p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3
+                        plane[i + step] = (p0 + q0 + q1 + q2 + 2) >> 2
+                        plane[i + 2 * step] = (2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3
+                    else:
+                        plane[i] = (2 * q1 + q0 + p1 + 2) >> 2
+        n = n + 1
+
+def db_chroma(plane: list[int], q0i: int, step: int, lstep: int, bs: int, alpha: int, beta: int, tc0: int):
+    """Filter two chroma lines across one edge segment."""
+    n = 0
+    while n < 2:
+        i = q0i + n * lstep
+        p0 = plane[i - step]
+        q0 = plane[i]
+        dpq = p0 - q0
+        if dpq < 0:
+            dpq = 0 - dpq
+        if dpq < alpha:
+            p1 = plane[i - 2 * step]
+            q1 = plane[i + step]
+            d1 = p1 - p0
+            if d1 < 0:
+                d1 = 0 - d1
+            d2 = q1 - q0
+            if d2 < 0:
+                d2 = 0 - d2
+            if d1 < beta and d2 < beta:
+                if bs < 4:
+                    tc = tc0 + 1
+                    delta = (((q0 - p0) << 2) + (p1 - q1) + 4) >> 3
+                    if delta < 0 - tc:
+                        delta = 0 - tc
+                    elif delta > tc:
+                        delta = tc
+                    v = p0 + delta
+                    if v < 0:
+                        v = 0
+                    elif v > 255:
+                        v = 255
+                    plane[i - step] = v
+                    v = q0 - delta
+                    if v < 0:
+                        v = 0
+                    elif v > 255:
+                        v = 255
+                    plane[i] = v
+                else:
+                    plane[i - step] = (2 * p1 + p0 + q1 + 2) >> 2
+                    plane[i] = (2 * q1 + q0 + p1 + 2) >> 2
+        n = n + 1
+
+def clip51(v: int) -> int:
+    if v < 0:
+        return 0
+    if v > 51:
+        return 51
+    return v
+
+def bs_inner(d: H264Decoder, g: int, p: int) -> int:
+    """Boundary strength between the inter-coded 4x4 blocks at grid indices
+    p and g (neither in an intra macroblock)."""
+    if d.nz_y[g] != 0 or d.nz_y[p] != 0:
+        return 2
+    if d.refpic[g] != d.refpic[p]:
+        return 1
+    dx = d.mvx[g] - d.mvx[p]
+    if dx < 0:
+        dx = 0 - dx
+    if dx >= 4:
+        return 1
+    dy = d.mvy[g] - d.mvy[p]
+    if dy < 0:
+        dy = 0 - dy
+    if dy >= 4:
+        return 1
+    return 0
+
+def deblock_mb(d: H264Decoder, mb: int):
+    sl = d.mb_slice[mb]
+    disable = d.sl_disable[sl]
+    if disable == 1:
+        return
+    mbx = mb % d.mbw
+    mby = mb // d.mbw
+    filter_left = mbx > 0
+    filter_top = mby > 0
+    if disable == 2:
+        if filter_left and d.mb_slice[mb - 1] != sl:
+            filter_left = False
+        if filter_top and d.mb_slice[mb - d.mbw] != sl:
+            filter_top = False
+    kind = d.mb_kind[mb]
+    intra = kind == MB_I4x4 or kind == MB_I16x16 or kind == MB_IPCM
+    qp = d.mb_qp[mb]
+    off_a = d.sl_alpha[sl] * 2
+    off_b = d.sl_beta[sl] * 2
+    gbase = (mby * 4) * d.b4w + mbx * 4
+    # --- boundary strengths ---
+    left_intra = False
+    top_intra = False
+    if filter_left:
+        left_intra = d.mb_kind[mb - 1] < MB_P
+    if filter_top:
+        top_intra = d.mb_kind[mb - d.mbw] < MB_P
+    e = 0
+    while e < 4:
+        s = 0
+        while s < 4:
+            # vertical edge e (x = 4e), rows 4s..4s+3
+            bs = 0
+            if e == 0:
+                if filter_left:
+                    if intra or left_intra:
+                        bs = 4
+                    else:
+                        g = gbase + s * d.b4w
+                        bs = bs_inner(d, g, g - 1)
+            elif intra:
+                bs = 3
+            else:
+                g = gbase + s * d.b4w + e
+                bs = bs_inner(d, g, g - 1)
+            d.bs_v[e * 4 + s] = bs
+            # horizontal edge e (y = 4e), columns 4s..4s+3
+            bs = 0
+            if e == 0:
+                if filter_top:
+                    if intra or top_intra:
+                        bs = 4
+                    else:
+                        g = gbase + s
+                        bs = bs_inner(d, g, g - d.b4w)
+            elif intra:
+                bs = 3
+            else:
+                g = gbase + e * d.b4w + s
+                bs = bs_inner(d, g, g - d.b4w)
+            d.bs_h[e * 4 + s] = bs
+            s = s + 1
+        e = e + 1
+    # --- luma ---
+    w = d.width
+    ybase = d.cur_y + (mby * 16) * w + mbx * 16
+    e = 0
+    while e < 4:
+        qpav = qp
+        if e == 0 and filter_left:
+            qpav = (qp + d.mb_qp[mb - 1] + 1) >> 1
+        ia = clip51(qpav + off_a)
+        alpha = DB_ALPHA[ia]
+        beta = DB_BETA[clip51(qpav + off_b)]
+        if alpha != 0 and beta != 0:
+            s = 0
+            while s < 4:
+                bs = d.bs_v[e * 4 + s]
+                if bs != 0:
+                    tc0 = 0
+                    if bs < 4:
+                        tc0 = db_tc0(ia, bs)
+                    db_luma(d.pool_y, ybase + (4 * s) * w + 4 * e, 1, w, bs, alpha, beta, tc0)
+                s = s + 1
+        e = e + 1
+    e = 0
+    while e < 4:
+        qpav = qp
+        if e == 0 and filter_top:
+            qpav = (qp + d.mb_qp[mb - d.mbw] + 1) >> 1
+        ia = clip51(qpav + off_a)
+        alpha = DB_ALPHA[ia]
+        beta = DB_BETA[clip51(qpav + off_b)]
+        if alpha != 0 and beta != 0:
+            s = 0
+            while s < 4:
+                bs = d.bs_h[e * 4 + s]
+                if bs != 0:
+                    tc0 = 0
+                    if bs < 4:
+                        tc0 = db_tc0(ia, bs)
+                    db_luma(d.pool_y, ybase + (4 * e) * w + 4 * s, w, 1, bs, alpha, beta, tc0)
+                s = s + 1
+        e = e + 1
+    # --- chroma: edges 0 and 2 of the luma grid ---
+    cw = d.cwidth
+    cbase = d.cur_c + (mby * 8) * cw + mbx * 8
+    comp = 0
+    while comp < 2:
+        coff = d.pps.chroma_qp_offset
+        if comp == 1:
+            coff = d.pps.chroma_qp_offset2
+        qpc = CHROMA_QP[clip51(qp + coff)]
+        e = 0
+        while e < 4:
+            # vertical
+            qpav = qpc
+            if e == 0 and filter_left:
+                qpav = (qpc + CHROMA_QP[clip51(d.mb_qp[mb - 1] + coff)] + 1) >> 1
+            ia = clip51(qpav + off_a)
+            alpha = DB_ALPHA[ia]
+            beta = DB_BETA[clip51(qpav + off_b)]
+            if alpha != 0 and beta != 0:
+                s = 0
+                while s < 4:
+                    bs = d.bs_v[e * 4 + s]
+                    if bs != 0:
+                        tc0 = 0
+                        if bs < 4:
+                            tc0 = db_tc0(ia, bs)
+                        if comp == 0:
+                            db_chroma(d.pool_u, cbase + (2 * s) * cw + 2 * e, 1, cw, bs, alpha, beta, tc0)
+                        else:
+                            db_chroma(d.pool_v, cbase + (2 * s) * cw + 2 * e, 1, cw, bs, alpha, beta, tc0)
+                    s = s + 1
+            e = e + 2
+        e = 0
+        while e < 4:
+            # horizontal
+            qpav = qpc
+            if e == 0 and filter_top:
+                qpav = (qpc + CHROMA_QP[clip51(d.mb_qp[mb - d.mbw] + coff)] + 1) >> 1
+            ia = clip51(qpav + off_a)
+            alpha = DB_ALPHA[ia]
+            beta = DB_BETA[clip51(qpav + off_b)]
+            if alpha != 0 and beta != 0:
+                s = 0
+                while s < 4:
+                    bs = d.bs_h[e * 4 + s]
+                    if bs != 0:
+                        tc0 = 0
+                        if bs < 4:
+                            tc0 = db_tc0(ia, bs)
+                        if comp == 0:
+                            db_chroma(d.pool_u, cbase + (2 * e) * cw + 2 * s, cw, 1, bs, alpha, beta, tc0)
+                        else:
+                            db_chroma(d.pool_v, cbase + (2 * e) * cw + 2 * s, cw, 1, bs, alpha, beta, tc0)
+                    s = s + 1
+            e = e + 2
+        comp = comp + 1
+
+def deblock_picture(d: H264Decoder):
+    """Deblock the current picture in place."""
+    total = d.mbw * d.mbh
+    any_on = False
+    for v in d.sl_disable:
+        if v != 1:
+            any_on = True
+    if not any_on:
+        return
+    mb = 0
+    while mb < total:
+        deblock_mb(d, mb)
+        mb = mb + 1

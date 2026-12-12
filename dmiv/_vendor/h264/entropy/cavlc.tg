@@ -1,0 +1,253 @@
+# tigr-h264 / h264_cavlc.tg
+#
+# CAVLC residual block parsing (H.264 9.2): coeff_token, trailing ones,
+# level_prefix / level_suffix, total_zeros, run_before.
+#
+# VLC decoding uses one small generic table per code table, built once by
+# cavlc_init() from the (length, code) lists of h264_tables.tg:
+#   header: for each number z of leading zero bits (0..16) two ints,
+#           [index of the sub-table, number sb of suffix bits];
+#   sub-table: 2^sb entries indexed by the sb bits that follow the first
+#           one bit; entry = (code length << 8) | symbol, 0 = no such code.
+# A code consisting only of zero bits (length L) matches every z >= L.
+
+from dmiv._vendor.h264.bitstream.reader import BitReader, br_peek16, br_bit, br_u, clz16
+from dmiv._vendor.h264.decode.state import H264Decoder, fill_zeros
+from dmiv._vendor.h264.entropy.tables import CT0_LEN, CT0_CODE, CT1_LEN, CT1_CODE, CT2_LEN, CT2_CODE, CTC_LEN, CTC_CODE, TZ_OFF, TZ_LEN, TZ_CODE, TZC_OFF, TZC_LEN, TZC_CODE, RUN_OFF, RUN_LEN, RUN_CODE
+
+def bit_length(v: int) -> int:
+    n = 0
+    t = v
+    while t > 0:
+        t = t >> 1
+        n = n + 1
+    return n
+
+def vlc_build(vlc: list[int], lens: list[int], codes: list[int], off: int, n: int) -> int:
+    """Append a decoding table for the n codes lens[off..], codes[off..]
+    (symbol = index relative to off; length 0 = unused). Returns its base."""
+    base = len(vlc)
+    fill_zeros(vlc, 34)
+    z = 0
+    while z <= 16:
+        sb = -1
+        zero_sym = -1
+        zero_len = 0
+        i = 0
+        while i < n:
+            ln = lens[off + i]
+            c = codes[off + i]
+            if ln > 0:
+                if c == 0:
+                    if ln <= z:
+                        zero_sym = i
+                        zero_len = ln
+                elif ln - bit_length(c) == z:
+                    s = ln - z - 1
+                    if s > sb:
+                        sb = s
+            i = i + 1
+        start = len(vlc)
+        vlc[base + 2 * z] = start
+        if zero_sym >= 0:
+            vlc[base + 2 * z + 1] = 0
+            vlc.append((zero_len << 8) | zero_sym)
+        elif sb < 0:
+            vlc[base + 2 * z + 1] = 0
+            vlc.append(0)
+        else:
+            vlc[base + 2 * z + 1] = sb
+            fill_zeros(vlc, 1 << sb)
+            i = 0
+            while i < n:
+                ln = lens[off + i]
+                c = codes[off + i]
+                if ln > 0 and c != 0 and ln - bit_length(c) == z:
+                    s = ln - z - 1
+                    suffix = c & ((1 << s) - 1)
+                    shift = sb - s
+                    k = 0
+                    while k < (1 << shift):
+                        vlc[start + (suffix << shift) + k] = (ln << 8) | i
+                        k = k + 1
+                i = i + 1
+        z = z + 1
+    return base
+
+def vlc_get(r: BitReader, vlc: list[int], base: int) -> int:
+    """Decode one symbol. Returns -1 and sets r.err for an invalid code or
+    a read past the end."""
+    v = br_peek16(r)
+    z = clz16(v)
+    h = base + 2 * z
+    sb = vlc[h + 1]
+    idx = 0
+    if sb > 0:
+        idx = (v >> (15 - z - sb)) & ((1 << sb) - 1)
+    e = vlc[vlc[h] + idx]
+    if e == 0:
+        r.err = 1
+        return -1
+    r.pos = r.pos + (e >> 8)
+    if r.pos > r.limit:
+        r.pos = r.limit
+        r.err = 1
+        return -1
+    return e & 255
+
+def cavlc_init(d: H264Decoder):
+    """Build all VLC tables into d.vlc."""
+    d.vlc = []
+    d.vb_tz = []
+    d.vb_tzc = []
+    d.vb_run = []
+    d.vb_ct0 = vlc_build(d.vlc, CT0_LEN, CT0_CODE, 0, 68)
+    d.vb_ct1 = vlc_build(d.vlc, CT1_LEN, CT1_CODE, 0, 68)
+    d.vb_ct2 = vlc_build(d.vlc, CT2_LEN, CT2_CODE, 0, 68)
+    d.vb_ctc = vlc_build(d.vlc, CTC_LEN, CTC_CODE, 0, 20)
+    d.vb_tz.append(0)
+    tc = 1
+    while tc <= 15:
+        b = vlc_build(d.vlc, TZ_LEN, TZ_CODE, TZ_OFF[tc], 17 - tc)
+        d.vb_tz.append(b)
+        tc = tc + 1
+    d.vb_tzc.append(0)
+    tc = 1
+    while tc <= 3:
+        b = vlc_build(d.vlc, TZC_LEN, TZC_CODE, TZC_OFF[tc], 5 - tc)
+        d.vb_tzc.append(b)
+        tc = tc + 1
+    d.vb_run.append(0)
+    zl = 1
+    while zl <= 7:
+        b = vlc_build(d.vlc, RUN_LEN, RUN_CODE, RUN_OFF[zl], RUN_OFF[zl + 1] - RUN_OFF[zl])
+        d.vb_run.append(b)
+        zl = zl + 1
+
+def cavlc_residual(d: H264Decoder, nc: int, max_coeff: int) -> int:
+    """residual_block_cavlc(): parse one block of up to max_coeff (4, 15 or
+    16) coefficients. nc is the nC of 9.2.1 (-1 for chroma DC). Returns
+    TotalCoeff, with the levels in d.blk[0..max_coeff) in scan order when it
+    is > 0, or -1 (d.br.err set) for invalid data."""
+    tc = 0
+    t1 = 0
+    if nc >= 8:
+        v = br_u(d.br, 6)
+        if v != 3:
+            tc = (v >> 2) + 1
+            t1 = v & 3
+    else:
+        tok = 0
+        if nc < 0:
+            tok = vlc_get(d.br, d.vlc, d.vb_ctc)
+            if tok < 0:
+                return -1
+            t1 = tok // 5
+            tc = tok % 5
+        else:
+            if nc < 2:
+                tok = vlc_get(d.br, d.vlc, d.vb_ct0)
+            elif nc < 4:
+                tok = vlc_get(d.br, d.vlc, d.vb_ct1)
+            else:
+                tok = vlc_get(d.br, d.vlc, d.vb_ct2)
+            if tok < 0:
+                return -1
+            t1 = tok // 17
+            tc = tok % 17
+    if d.br.err != 0:
+        return -1
+    if tc == 0:
+        return 0
+    if tc > max_coeff or t1 > tc:
+        d.br.err = 1
+        return -1
+    i = 0
+    while i < max_coeff:
+        d.blk[i] = 0
+        i = i + 1
+    suffix_length = 0
+    if tc > 10 and t1 < 3:
+        suffix_length = 1
+    i = 0
+    while i < tc:
+        lv = 0
+        if i < t1:
+            lv = 1 - 2 * br_bit(d.br)
+        else:
+            prefix = 0
+            pk = br_peek16(d.br)
+            if pk != 0:
+                prefix = clz16(pk)
+                d.br.pos = d.br.pos + prefix + 1
+            else:
+                while br_bit(d.br) == 0:
+                    prefix = prefix + 1
+                    if prefix > 28 or d.br.err != 0:
+                        d.br.err = 1
+                        return -1
+            level_code = prefix
+            if level_code > 15:
+                level_code = 15
+            level_code = level_code << suffix_length
+            if suffix_length > 0 or prefix >= 14:
+                size = suffix_length
+                if prefix == 14 and suffix_length == 0:
+                    size = 4
+                if prefix >= 15:
+                    size = prefix - 3
+                if size > 0:
+                    level_code = level_code + br_u(d.br, size)
+            if prefix >= 15 and suffix_length == 0:
+                level_code = level_code + 15
+            if prefix >= 16:
+                level_code = level_code + (1 << (prefix - 3)) - 4096
+            if i == t1 and t1 < 3:
+                level_code = level_code + 2
+            if (level_code & 1) == 0:
+                lv = (level_code + 2) >> 1
+            else:
+                lv = (0 - level_code - 1) >> 1
+            if suffix_length == 0:
+                suffix_length = 1
+            mag = lv
+            if mag < 0:
+                mag = 0 - mag
+            if mag > (3 << (suffix_length - 1)) and suffix_length < 6:
+                suffix_length = suffix_length + 1
+        d.lvl[i] = lv
+        i = i + 1
+    if d.br.pos > d.br.limit:
+        d.br.err = 1
+    if d.br.err != 0:
+        return -1
+    total_zeros = 0
+    if tc < max_coeff:
+        if max_coeff == 4:
+            total_zeros = vlc_get(d.br, d.vlc, d.vb_tzc[tc])
+        else:
+            total_zeros = vlc_get(d.br, d.vlc, d.vb_tz[tc])
+        if total_zeros < 0:
+            return -1
+    pos = tc - 1 + total_zeros
+    if pos >= max_coeff:
+        d.br.err = 1
+        return -1
+    zeros_left = total_zeros
+    i = 0
+    while i < tc:
+        d.blk[pos] = d.lvl[i]
+        if i < tc - 1:
+            run = 0
+            if zeros_left > 0:
+                zl = zeros_left
+                if zl > 7:
+                    zl = 7
+                run = vlc_get(d.br, d.vlc, d.vb_run[zl])
+                if run < 0 or run > zeros_left:
+                    d.br.err = 1
+                    return -1
+                zeros_left = zeros_left - run
+            pos = pos - 1 - run
+        i = i + 1
+    return tc

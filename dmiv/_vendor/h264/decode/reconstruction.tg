@@ -1,0 +1,571 @@
+# tigr-h264 / h264_recon.tg
+#
+# Residual reconstruction (H.264 8.5: inverse scan is done by the caller,
+# here: Intra16x16 DC and chroma DC transforms with their scaling, the 4x4
+# inverse integer transform) and intra sample prediction (8.3.1.2 Intra4x4,
+# 8.3.3 Intra16x16, 8.3.4 chroma).
+#
+# Predictions are written straight into the picture plane; the residual is
+# added in place afterwards. All functions take the plane list, the offset
+# of the block's top-left sample and the stride.
+
+from dmiv._vendor.h264.entropy.tables import NORM_ADJUST
+
+# Intra4x4 prediction modes (Table 8-2)
+I4_V: int = 0
+I4_H: int = 1
+I4_DC: int = 2
+I4_DDL: int = 3
+I4_DDR: int = 4
+I4_VR: int = 5
+I4_HD: int = 6
+I4_VL: int = 7
+I4_HU: int = 8
+
+def clip255(v: int) -> int:
+    if v < 0:
+        return 0
+    if v > 255:
+        return 255
+    return v
+
+def idct4x4_add(coef: list[int], co: int, plane: list[int], po: int, stride: int):
+    """8.5.12.2 + 8.5.14: inverse transform of the 16 scaled coefficients
+    coef[co..co+16) (raster order), rounding, add to the 4x4 block at
+    plane[po], clip. The coefficients are set to zero afterwards."""
+    i = 0
+    while i < 4:
+        o = co + 4 * i
+        a0 = coef[o]
+        a1 = coef[o + 1]
+        a2 = coef[o + 2]
+        a3 = coef[o + 3]
+        e0 = a0 + a2
+        e1 = a0 - a2
+        e2 = (a1 >> 1) - a3
+        e3 = a1 + (a3 >> 1)
+        coef[o] = e0 + e3
+        coef[o + 1] = e1 + e2
+        coef[o + 2] = e1 - e2
+        coef[o + 3] = e0 - e3
+        i = i + 1
+    j = 0
+    while j < 4:
+        o = co + j
+        a0 = coef[o]
+        a1 = coef[o + 4]
+        a2 = coef[o + 8]
+        a3 = coef[o + 12]
+        coef[o] = 0
+        coef[o + 4] = 0
+        coef[o + 8] = 0
+        coef[o + 12] = 0
+        e0 = a0 + a2
+        e1 = a0 - a2
+        e2 = (a1 >> 1) - a3
+        e3 = a1 + (a3 >> 1)
+        p = po + j
+        v = plane[p] + ((e0 + e3 + 32) >> 6)
+        if v < 0:
+            v = 0
+        elif v > 255:
+            v = 255
+        plane[p] = v
+        p = p + stride
+        v = plane[p] + ((e1 + e2 + 32) >> 6)
+        if v < 0:
+            v = 0
+        elif v > 255:
+            v = 255
+        plane[p] = v
+        p = p + stride
+        v = plane[p] + ((e1 - e2 + 32) >> 6)
+        if v < 0:
+            v = 0
+        elif v > 255:
+            v = 255
+        plane[p] = v
+        p = p + stride
+        v = plane[p] + ((e0 - e3 + 32) >> 6)
+        if v < 0:
+            v = 0
+        elif v > 255:
+            v = 255
+        plane[p] = v
+        j = j + 1
+
+def idct_dc_add(dc: int, plane: list[int], po: int, stride: int):
+    """Same as idct4x4_add for a block whose only non-zero coefficient is
+    the DC: every residual sample is (dc + 32) >> 6."""
+    r = (dc + 32) >> 6
+    if r == 0:
+        return
+    y = 0
+    while y < 4:
+        p = po + y * stride
+        x = 0
+        while x < 4:
+            v = plane[p + x] + r
+            if v < 0:
+                v = 0
+            elif v > 255:
+                v = 255
+            plane[p + x] = v
+            x = x + 1
+        y = y + 1
+
+def luma_dc_transform(c: list[int], qp: int):
+    """8.5.10: Intra16x16 DC. c[0..16) holds the parsed DC levels in raster
+    order (after inverse zig-zag); on return it holds dcY, the scaled DC of
+    the 16 luma blocks in raster order of block position."""
+    i = 0
+    while i < 4:
+        o = 4 * i
+        a0 = c[o]
+        a1 = c[o + 1]
+        a2 = c[o + 2]
+        a3 = c[o + 3]
+        s0 = a0 + a1
+        s1 = a2 + a3
+        d0 = a0 - a1
+        d1 = a2 - a3
+        # rows of the matrix [1 1 1 1; 1 1 -1 -1; 1 -1 -1 1; 1 -1 1 -1]
+        c[o] = s0 + s1
+        c[o + 1] = s0 - s1
+        c[o + 2] = d0 - d1
+        c[o + 3] = d0 + d1
+        i = i + 1
+    ls = 16 * NORM_ADJUST[(qp % 6) * 3]
+    q6 = qp // 6
+    j = 0
+    while j < 4:
+        a0 = c[j]
+        a1 = c[j + 4]
+        a2 = c[j + 8]
+        a3 = c[j + 12]
+        s0 = a0 + a1
+        s1 = a2 + a3
+        d0 = a0 - a1
+        d1 = a2 - a3
+        f0 = s0 + s1
+        f1 = s0 - s1
+        f2 = d0 - d1
+        f3 = d0 + d1
+        if q6 >= 6:
+            sh = q6 - 6
+            c[j] = (f0 * ls) << sh
+            c[j + 4] = (f1 * ls) << sh
+            c[j + 8] = (f2 * ls) << sh
+            c[j + 12] = (f3 * ls) << sh
+        else:
+            sh = 6 - q6
+            rnd = 1 << (5 - q6)
+            c[j] = (f0 * ls + rnd) >> sh
+            c[j + 4] = (f1 * ls + rnd) >> sh
+            c[j + 8] = (f2 * ls + rnd) >> sh
+            c[j + 12] = (f3 * ls + rnd) >> sh
+        j = j + 1
+
+def chroma_dc_transform(c: list[int], co: int, qpc: int):
+    """8.5.11.1/8.5.11.2 for 4:2:0: c[co..co+4) holds the four parsed chroma
+    DC levels (raster order of the 2x2 block positions); on return dcC."""
+    a = c[co]
+    b = c[co + 1]
+    e = c[co + 2]
+    f = c[co + 3]
+    ls = 16 * NORM_ADJUST[(qpc % 6) * 3]
+    q6 = qpc // 6
+    c[co] = (((a + b + e + f) * ls) << q6) >> 5
+    c[co + 1] = (((a - b + e - f) * ls) << q6) >> 5
+    c[co + 2] = (((a + b - e - f) * ls) << q6) >> 5
+    c[co + 3] = (((a - b - e + f) * ls) << q6) >> 5
+
+# ---------------------------------------------------------------------------
+# Intra 4x4
+# ---------------------------------------------------------------------------
+
+def pred4x4(plane: list[int], po: int, stride: int, mode: int, has_left: int, has_top: int, has_tl: int, has_tr: int, e: list[int]) -> int:
+    """Intra_4x4 prediction of the block at plane[po] (8.3.1.2). `e` is a
+    13-entry scratch list for the neighbouring samples:
+        e[3 - y] = p[-1, y] (y = 0..3), e[4] = p[-1, -1], e[5 + x] = p[x, -1]
+        (x = 0..7).
+    Returns 0, or -1 when the mode needs samples that are not available."""
+    if has_top != 0:
+        t = po - stride
+        e[5] = plane[t]
+        e[6] = plane[t + 1]
+        e[7] = plane[t + 2]
+        e[8] = plane[t + 3]
+        if has_tr != 0:
+            e[9] = plane[t + 4]
+            e[10] = plane[t + 5]
+            e[11] = plane[t + 6]
+            e[12] = plane[t + 7]
+        else:
+            e[9] = e[8]
+            e[10] = e[8]
+            e[11] = e[8]
+            e[12] = e[8]
+    if has_left != 0:
+        e[3] = plane[po - 1]
+        e[2] = plane[po + stride - 1]
+        e[1] = plane[po + 2 * stride - 1]
+        e[0] = plane[po + 3 * stride - 1]
+    if has_tl != 0:
+        e[4] = plane[po - stride - 1]
+    if mode == 2:
+        dc = 128
+        if has_top != 0 and has_left != 0:
+            dc = (e[0] + e[1] + e[2] + e[3] + e[5] + e[6] + e[7] + e[8] + 4) >> 3
+        elif has_left != 0:
+            dc = (e[0] + e[1] + e[2] + e[3] + 2) >> 2
+        elif has_top != 0:
+            dc = (e[5] + e[6] + e[7] + e[8] + 2) >> 2
+        y = 0
+        while y < 4:
+            p = po + y * stride
+            plane[p] = dc
+            plane[p + 1] = dc
+            plane[p + 2] = dc
+            plane[p + 3] = dc
+            y = y + 1
+        return 0
+    if mode == 0:
+        if has_top == 0:
+            return -1
+        y = 0
+        while y < 4:
+            p = po + y * stride
+            plane[p] = e[5]
+            plane[p + 1] = e[6]
+            plane[p + 2] = e[7]
+            plane[p + 3] = e[8]
+            y = y + 1
+        return 0
+    if mode == 1:
+        if has_left == 0:
+            return -1
+        y = 0
+        while y < 4:
+            p = po + y * stride
+            v = e[3 - y]
+            plane[p] = v
+            plane[p + 1] = v
+            plane[p + 2] = v
+            plane[p + 3] = v
+            y = y + 1
+        return 0
+    if mode == 3:
+        if has_top == 0:
+            return -1
+        y = 0
+        while y < 4:
+            p = po + y * stride
+            x = 0
+            while x < 4:
+                k = x + y
+                if k == 6:
+                    plane[p + x] = (e[11] + 3 * e[12] + 2) >> 2
+                else:
+                    plane[p + x] = (e[5 + k] + 2 * e[6 + k] + e[7 + k] + 2) >> 2
+                x = x + 1
+            y = y + 1
+        return 0
+    if mode == 7:
+        if has_top == 0:
+            return -1
+        y = 0
+        while y < 4:
+            p = po + y * stride
+            x = 0
+            while x < 4:
+                k = x + (y >> 1)
+                if (y & 1) == 0:
+                    plane[p + x] = (e[5 + k] + e[6 + k] + 1) >> 1
+                else:
+                    plane[p + x] = (e[5 + k] + 2 * e[6 + k] + e[7 + k] + 2) >> 2
+                x = x + 1
+            y = y + 1
+        return 0
+    if mode == 8:
+        if has_left == 0:
+            return -1
+        y = 0
+        while y < 4:
+            p = po + y * stride
+            x = 0
+            while x < 4:
+                z = x + 2 * y
+                u = y + (x >> 1)
+                if z > 5:
+                    plane[p + x] = e[0]
+                elif z == 5:
+                    plane[p + x] = (e[1] + 3 * e[0] + 2) >> 2
+                elif (z & 1) == 0:
+                    plane[p + x] = (e[3 - u] + e[2 - u] + 1) >> 1
+                else:
+                    plane[p + x] = (e[3 - u] + 2 * e[2 - u] + e[1 - u] + 2) >> 2
+                x = x + 1
+            y = y + 1
+        return 0
+    # modes 4, 5, 6 need left, top and the corner
+    if has_top == 0 or has_left == 0 or has_tl == 0:
+        return -1
+    if mode == 4:
+        y = 0
+        while y < 4:
+            p = po + y * stride
+            x = 0
+            while x < 4:
+                c = 4 + x - y
+                plane[p + x] = (e[c - 1] + 2 * e[c] + e[c + 1] + 2) >> 2
+                x = x + 1
+            y = y + 1
+        return 0
+    if mode == 5:
+        y = 0
+        while y < 4:
+            p = po + y * stride
+            x = 0
+            while x < 4:
+                z = 2 * x - y
+                t = x - (y >> 1)
+                if z >= 0:
+                    if (z & 1) == 0:
+                        plane[p + x] = (e[4 + t] + e[5 + t] + 1) >> 1
+                    else:
+                        plane[p + x] = (e[3 + t] + 2 * e[4 + t] + e[5 + t] + 2) >> 2
+                elif z == -1:
+                    plane[p + x] = (e[3] + 2 * e[4] + e[5] + 2) >> 2
+                else:
+                    plane[p + x] = (e[4 - y] + 2 * e[5 - y] + e[6 - y] + 2) >> 2
+                x = x + 1
+            y = y + 1
+        return 0
+    if mode == 6:
+        y = 0
+        while y < 4:
+            p = po + y * stride
+            x = 0
+            while x < 4:
+                z = 2 * y - x
+                u = y - (x >> 1)
+                if z >= 0:
+                    if (z & 1) == 0:
+                        plane[p + x] = (e[4 - u] + e[3 - u] + 1) >> 1
+                    else:
+                        plane[p + x] = (e[5 - u] + 2 * e[4 - u] + e[3 - u] + 2) >> 2
+                elif z == -1:
+                    plane[p + x] = (e[3] + 2 * e[4] + e[5] + 2) >> 2
+                else:
+                    plane[p + x] = (e[4 + x] + 2 * e[3 + x] + e[2 + x] + 2) >> 2
+                x = x + 1
+            y = y + 1
+        return 0
+    return -1
+
+# ---------------------------------------------------------------------------
+# Intra 16x16 (modes: 0 vertical, 1 horizontal, 2 DC, 3 plane)
+# ---------------------------------------------------------------------------
+
+def pred16x16(plane: list[int], po: int, stride: int, mode: int, has_left: int, has_top: int, has_tl: int) -> int:
+    """Intra_16x16 prediction (8.3.3). Returns 0, or -1 when the mode needs
+    unavailable samples or is out of range."""
+    if mode == 0:
+        if has_top == 0:
+            return -1
+        t = po - stride
+        y = 0
+        while y < 16:
+            p = po + y * stride
+            x = 0
+            while x < 16:
+                plane[p + x] = plane[t + x]
+                x = x + 1
+            y = y + 1
+        return 0
+    if mode == 1:
+        if has_left == 0:
+            return -1
+        y = 0
+        while y < 16:
+            p = po + y * stride
+            v = plane[p - 1]
+            x = 0
+            while x < 16:
+                plane[p + x] = v
+                x = x + 1
+            y = y + 1
+        return 0
+    if mode == 2:
+        st = 0
+        sl = 0
+        i = 0
+        if has_top != 0:
+            t = po - stride
+            while i < 16:
+                st = st + plane[t + i]
+                i = i + 1
+        i = 0
+        if has_left != 0:
+            while i < 16:
+                sl = sl + plane[po + i * stride - 1]
+                i = i + 1
+        dc = 128
+        if has_top != 0 and has_left != 0:
+            dc = (st + sl + 16) >> 5
+        elif has_left != 0:
+            dc = (sl + 8) >> 4
+        elif has_top != 0:
+            dc = (st + 8) >> 4
+        y = 0
+        while y < 16:
+            p = po + y * stride
+            x = 0
+            while x < 16:
+                plane[p + x] = dc
+                x = x + 1
+            y = y + 1
+        return 0
+    if mode == 3:
+        if has_top == 0 or has_left == 0 or has_tl == 0:
+            return -1
+        t = po - stride
+        hh = 0
+        vv = 0
+        i = 0
+        while i < 8:
+            # p[8 + i, -1] - p[6 - i, -1]; for i = 7 the second is p[-1, -1]
+            hh = hh + (i + 1) * (plane[t + 8 + i] - plane[t + 6 - i])
+            vv = vv + (i + 1) * (plane[po + (8 + i) * stride - 1] - plane[po + (6 - i) * stride - 1])
+            i = i + 1
+        a = 16 * (plane[po + 15 * stride - 1] + plane[t + 15])
+        b = (5 * hh + 32) >> 6
+        c = (5 * vv + 32) >> 6
+        y = 0
+        while y < 16:
+            p = po + y * stride
+            base = a + c * (y - 7) + 16 - 7 * b
+            x = 0
+            while x < 16:
+                v = (base + b * x) >> 5
+                if v < 0:
+                    v = 0
+                elif v > 255:
+                    v = 255
+                plane[p + x] = v
+                x = x + 1
+            y = y + 1
+        return 0
+    return -1
+
+# ---------------------------------------------------------------------------
+# Intra chroma 8x8 for 4:2:0 (modes: 0 DC, 1 horizontal, 2 vertical, 3 plane)
+# ---------------------------------------------------------------------------
+
+def chroma_dc_block(plane: list[int], po: int, stride: int, bx: int, by: int, has_left: int, has_top: int):
+    """DC prediction of the 4x4 chroma block (bx, by) of the 8x8 block at po
+    (8.3.4.1 to 8.3.4.3)."""
+    st = 0
+    sl = 0
+    if has_top != 0:
+        t = po - stride + 4 * bx
+        st = plane[t] + plane[t + 1] + plane[t + 2] + plane[t + 3]
+    if has_left != 0:
+        q = po + 4 * by * stride - 1
+        sl = plane[q] + plane[q + stride] + plane[q + 2 * stride] + plane[q + 3 * stride]
+    dc = 128
+    if bx == by:
+        if has_top != 0 and has_left != 0:
+            dc = (st + sl + 4) >> 3
+        elif has_top != 0:
+            dc = (st + 2) >> 2
+        elif has_left != 0:
+            dc = (sl + 2) >> 2
+    elif bx == 1:
+        # top-right block: top samples first
+        if has_top != 0:
+            dc = (st + 2) >> 2
+        elif has_left != 0:
+            dc = (sl + 2) >> 2
+    else:
+        # bottom-left block: left samples first
+        if has_left != 0:
+            dc = (sl + 2) >> 2
+        elif has_top != 0:
+            dc = (st + 2) >> 2
+    y = 0
+    while y < 4:
+        p = po + (4 * by + y) * stride + 4 * bx
+        plane[p] = dc
+        plane[p + 1] = dc
+        plane[p + 2] = dc
+        plane[p + 3] = dc
+        y = y + 1
+
+def pred_chroma8x8(plane: list[int], po: int, stride: int, mode: int, has_left: int, has_top: int, has_tl: int) -> int:
+    """Intra chroma prediction of one 8x8 block (8.3.4). Returns 0 or -1."""
+    if mode == 0:
+        # All four DC values depend only on the neighbouring samples outside
+        # the macroblock, so the order of the four blocks does not matter.
+        chroma_dc_block(plane, po, stride, 0, 0, has_left, has_top)
+        chroma_dc_block(plane, po, stride, 1, 0, has_left, has_top)
+        chroma_dc_block(plane, po, stride, 0, 1, has_left, has_top)
+        chroma_dc_block(plane, po, stride, 1, 1, has_left, has_top)
+        return 0
+    if mode == 1:
+        if has_left == 0:
+            return -1
+        y = 0
+        while y < 8:
+            p = po + y * stride
+            v = plane[p - 1]
+            x = 0
+            while x < 8:
+                plane[p + x] = v
+                x = x + 1
+            y = y + 1
+        return 0
+    if mode == 2:
+        if has_top == 0:
+            return -1
+        t = po - stride
+        y = 0
+        while y < 8:
+            p = po + y * stride
+            x = 0
+            while x < 8:
+                plane[p + x] = plane[t + x]
+                x = x + 1
+            y = y + 1
+        return 0
+    if mode == 3:
+        if has_top == 0 or has_left == 0 or has_tl == 0:
+            return -1
+        t = po - stride
+        hh = 0
+        vv = 0
+        i = 0
+        while i < 4:
+            hh = hh + (i + 1) * (plane[t + 4 + i] - plane[t + 2 - i])
+            vv = vv + (i + 1) * (plane[po + (4 + i) * stride - 1] - plane[po + (2 - i) * stride - 1])
+            i = i + 1
+        a = 16 * (plane[po + 7 * stride - 1] + plane[t + 7])
+        b = (34 * hh + 32) >> 6
+        c = (34 * vv + 32) >> 6
+        y = 0
+        while y < 8:
+            p = po + y * stride
+            base = a + c * (y - 3) + 16 - 3 * b
+            x = 0
+            while x < 8:
+                v = (base + b * x) >> 5
+                if v < 0:
+                    v = 0
+                elif v > 255:
+                    v = 255
+                plane[p + x] = v
+                x = x + 1
+            y = y + 1
+        return 0
+    return -1

@@ -2,12 +2,13 @@
 import fs
 import sys
 from dmiv import matroska_track_packets, mp4_avc_annexb, mp4_faststart, mp4_to_matroska, mp4_track_packets
+from dmiv._h264_frames import h264_annexb_y4m, mp4_avc_y4m
 from dmiv._ebml import _has_ebml_signature
 from dmiv._image import _RasterOutput, _pnm_bytes, _pnm_header
 from dmiv._transforms import ImageRaster
 from dmiv._probe import _read_local_file
 from _dispatch import _AVC_EXTRACT, _FASTSTART, _GIF_ENCODE, _GIF_FRAME, _HELP, _IMAGE_DECODE, _IMAGE_ENCODE, _IMAGE_FIND, _IMAGE_MATCH, _INVALID, _PACKETS, _PNG_ENCODE, _TIFF_PAGE, command, decode_file, decode_gif_file, decode_tiff_file, encode_file, encode_gif_files, encode_png_file, first_argument, gif_frame_number, print_gif_frame, print_matroska_packets, print_packets, print_tiff_page, probe, tiff_page_number, track_number, transform_file
-from _dispatch import _BMP_ENCODE, _REMUX_MKV, encode_bmp_file, image_find_file, uses_image_transform
+from _dispatch import _AVC_DECODE, _H264_DECODE, _BMP_ENCODE, H264DecodeRequest, h264_decode_request, _REMUX_MKV, encode_bmp_file, image_find_file, uses_image_transform
 
 def faststart_file(path: str, target: str) -> None:
     if fs.exists(target):
@@ -48,6 +49,29 @@ def avc_extract_file(path: str, track: int, target: str) -> None:
     if fs.exists(target):
         raise ValueError("output path already exists")
     fs.write_bytes(target, output)
+
+
+def _write_decoded_y4m(target: str, data: list[int]) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    fs.write_bytes(target, data)
+
+
+def h264_decode_file(path: str, track: int, target: str, numerator: int, denominator: int) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    if track >= 0:
+        output: list[int] = mp4_avc_y4m(data, track, numerator, denominator)
+        _write_decoded_y4m(target, output)
+    else:
+        decoded: list[int] = h264_annexb_y4m(data, numerator, denominator)
+        _write_decoded_y4m(target, decoded)
+
+
+def _decode_h264(args: list[str], first: int, action: int) -> None:
+    request: H264DecodeRequest = h264_decode_request(args, first, action)
+    h264_decode_file(args[first + 1], request.track, request.target, request.numerator, request.denominator)
 
 
 def remux_mkv_file(path: str, target: str, media_clock: bool) -> None:
@@ -145,6 +169,8 @@ def main(args: list[str]) -> int:
                 print_packets(mp4_track_packets(data, track))
         elif action == _AVC_EXTRACT:
             avc_extract_file(args[first + 1], track_number(args[first + 2]), args[first + 3])
+        elif action == _H264_DECODE or action == _AVC_DECODE:
+            _decode_h264(args, first, action)
         elif action == _REMUX_MKV:
             remux_mkv_file(args[first + 1], args[first + 2], len(args) == first + 4)
         else:
