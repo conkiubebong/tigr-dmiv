@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 from math import sqrt
 from ._affine_peak import _PeakAnchors, _affine_peak
-from ._affine_screen import _ScreenSeed, _ScreenTemplate, _screen_seed, _scan_screened
+from ._affine_screen import _ScreenSeed, _ScreenTemplate, _equal_value_pairs, _noisy_seed, _screen_seed, _scan_screened
 from ._shape import _plane_row_bytes
 from ._match_nms import CorrelationMatch, _apply_nms, _constant_matches, _negative_score
 
@@ -9,6 +9,7 @@ from ._match_nms import CorrelationMatch, _apply_nms, _constant_matches, _negati
 _SCREEN_MIN_COUNT: int = 64
 _SCREEN_MAX_COUNT: int = 1048576
 _SCREEN_RESIDUAL_BUDGET: float = 0.0625
+_NOISY_RESIDUAL_BUDGET: float = 2.0
 
 
 class _CorrTemplate:
@@ -189,14 +190,23 @@ def _best_candidates(image: bytearray, width: int, height: int, stride: int, nee
     anchors: _PeakAnchors = _PeakAnchors(needle, t.width, t.height, t.stride, stride)
     if t.count >= _SCREEN_MIN_COUNT and t.count <= _SCREEN_MAX_COUNT:
         screen: _ScreenTemplate = _ScreenTemplate(needle, t.width, t.height, t.stride)
+        no_pairs: list[int] = []
         seed_floor: float = _screen_floor(t.count)
         if threshold >= seed_floor:
-            return _scan_screened(image, width, height, stride, needle, screen, anchors, threshold, False)
+            return _scan_screened(image, width, height, stride, needle, screen, anchors, threshold, False, no_pairs)
         seed: _ScreenSeed = _screen_seed(image, width, height, stride, needle, screen, anchors, seed_floor)
         if seed.perfect:
             return _perfect(seed.offset, stride)
         if seed.score >= threshold:
-            return _scan_screened(image, width, height, stride, needle, screen, anchors, seed.score, False)
+            return _scan_screened(image, width, height, stride, needle, screen, anchors, seed.score, False, no_pairs)
+        pairs: list[int] = _equal_value_pairs(needle, screen, stride)
+        noisy_floor: float = sqrt(1.0 - _NOISY_RESIDUAL_BUDGET / float(t.count))
+        if len(pairs) >= 8:
+            if threshold >= noisy_floor:
+                return _scan_screened(image, width, height, stride, needle, screen, anchors, threshold, False, pairs)
+            noisy_score: float = _noisy_seed(image, width, height, stride, needle, screen, anchors, pairs, noisy_floor)
+            if noisy_score >= threshold:
+                return _scan_screened(image, width, height, stride, needle, screen, anchors, noisy_score, False, pairs)
     else:
         peak: int = _affine_peak(image, width, height, stride, needle, t.width, t.height, t.stride, anchors)
         if peak >= 0:
@@ -209,7 +219,8 @@ def _all_candidates(image: bytearray, width: int, height: int, stride: int, need
     if t.count >= _SCREEN_MIN_COUNT and t.count <= _SCREEN_MAX_COUNT and threshold >= _screen_floor(t.count):
         screen: _ScreenTemplate = _ScreenTemplate(needle, t.width, t.height, t.stride)
         anchors: _PeakAnchors = _PeakAnchors(needle, t.width, t.height, t.stride, stride)
-        return _scan_screened(image, width, height, stride, needle, screen, anchors, threshold, True)
+        no_pairs: list[int] = []
+        return _scan_screened(image, width, height, stride, needle, screen, anchors, threshold, True, no_pairs)
     return _correlate(image, width, height, stride, needle, t, threshold, True)
 
 

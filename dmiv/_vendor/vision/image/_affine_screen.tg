@@ -60,6 +60,36 @@ class _ScreenSeed:
         self.perfect = perfect
 
 
+def _equal_value_pairs(needle: bytearray, template: _ScreenTemplate, stride: int) -> list[int]:
+    pending: list[int] = []
+    pending.resize(256)
+    pairs: list[int] = []
+    for y in range(template.height):
+        for x in range(template.width):
+            value: int = int(needle[y * template.stride + x])
+            offset: int = y * stride + x
+            first: int = pending[value]
+            if first == 0:
+                pending[value] = offset + 1
+            else:
+                pairs.append(first - 1)
+                pairs.append(offset)
+                pending[value] = 0
+                if len(pairs) == 40:
+                    return pairs
+    return pairs
+
+
+def _pairs_fit(image: bytearray, at: int, pairs: list[int], limit: int) -> bool:
+    remaining: int = limit
+    for i in range(0, len(pairs), 2):
+        difference: int = int(image[at + pairs[i]]) - int(image[at + pairs[i + 1]])
+        remaining -= difference * difference
+        if remaining < 0:
+            return False
+    return True
+
+
 def _screen_seed(image: bytearray, width: int, height: int, stride: int, needle: bytearray,
                  template: _ScreenTemplate, anchors: _PeakAnchors, floor: float) -> _ScreenSeed:
     # Continue looking for perfect affine matches after the tentative scoring
@@ -89,6 +119,52 @@ def _screen_seed(image: bytearray, width: int, height: int, stride: int, needle:
     return _ScreenSeed(-1, -1.0)
 
 
+def _noisy_seed(image: bytearray, width: int, height: int, stride: int, needle: bytearray,
+                template: _ScreenTemplate, anchors: _PeakAnchors, pairs: list[int], floor: float) -> float:
+    if len(pairs) < 8:
+        return -1.0
+    budget: int = min(512, max(1, width * height // template.count))
+    pair_tolerance: int = 14
+    tolerance: int = pair_tolerance * anchors.span
+    # The incumbent search can use a cheap tolerance. The later scan uses
+    # the mathematically valid tolerance derived from the incumbent's score.
+    a0: int = pairs[0]
+    b0: int = pairs[1]
+    a1: int = pairs[2]
+    b1: int = pairs[3]
+    a2: int = pairs[4]
+    b2: int = pairs[5]
+    a3: int = pairs[6]
+    b3: int = pairs[7]
+    for y in range(height - template.height + 1):
+        row: int = y * stride
+        low: int = row + anchors.low
+        high: int = row + anchors.high
+        probe1: int = row + anchors.check
+        probe2: int = row + anchors.check2
+        for x in range(width - template.width + 1):
+            base: int = int(image[low + x])
+            scale: int = int(image[high + x]) - base
+            if scale <= 0:
+                continue
+            if abs((int(image[probe1 + x]) - base) * anchors.span - anchors.delta * scale) > tolerance:
+                continue
+            if abs((int(image[probe2 + x]) - base) * anchors.span - anchors.delta2 * scale) > tolerance:
+                continue
+            at: int = row + x
+            if (abs(int(image[at + a0]) - int(image[at + b0])) <= pair_tolerance and
+                abs(int(image[at + a1]) - int(image[at + b1])) <= pair_tolerance and
+                abs(int(image[at + a2]) - int(image[at + b2])) <= pair_tolerance and
+                abs(int(image[at + a3]) - int(image[at + b3])) <= pair_tolerance):
+                score: float = template.score(image, at, stride, needle)
+                if score >= floor:
+                    return score
+                budget -= 1
+                if budget == 0:
+                    return -1.0
+    return -1.0
+
+
 def _weight_square(span: int, delta: int) -> int:
     return span * span + delta * delta + (span - delta) * (span - delta)
 
@@ -96,11 +172,13 @@ def _weight_square(span: int, delta: int) -> int:
 class _ScreenLimits:
     first: list[int]
     second: list[int]
+    pair_energy: list[int]
     ordered: bool
 
-    def __init__(self, template: _ScreenTemplate, anchors: _PeakAnchors, floor: float) -> None:
+    def __init__(self, template: _ScreenTemplate, anchors: _PeakAnchors, floor: float, use_pairs: bool) -> None:
         self.first = []
         self.second = []
+        self.pair_energy = []
         # Each triple annihilates both the template and a constant image.
         # Cauchy-Schwarz then bounds |residual| by |w| sqrt((1-rho²) Vx).
         rho: float = floor - 0.0000000001
@@ -121,12 +199,18 @@ class _ScreenLimits:
                 root = min(root, float(scale) / slope)
             self.first.append(int(weight1 * root) + 1)
             self.second.append(int(weight2 * root) + 1)
+            # Disjoint equal-value pairs give orthonormal directions after
+            # dividing each signed difference by sqrt(2). They are all
+            # perpendicular to the template and to a constant signal.
+            if use_pairs:
+                self.pair_energy.append(int(2.0 * orthogonal * orthogonal * root * root) + 1)
 
 
 def _scan_screened(image: bytearray, width: int, height: int, stride: int, needle: bytearray,
                    template: _ScreenTemplate, anchors: _PeakAnchors, floor: float,
-                   find_all: bool) -> list[CorrelationMatch]:
-    limits: _ScreenLimits = _ScreenLimits(template, anchors, floor)
+                   find_all: bool, pairs: list[int]) -> list[CorrelationMatch]:
+    use_pairs: bool = len(pairs) > 0
+    limits: _ScreenLimits = _ScreenLimits(template, anchors, floor, use_pairs)
     best_x: int = -1
     best_y: int = -1
     best: float = -1.0
@@ -146,6 +230,8 @@ def _scan_screened(image: bytearray, width: int, height: int, stride: int, needl
             if abs((int(image[probe1 + x]) - base) * anchors.span - anchors.delta * scale) <= limits.first[bucket]:
                 if abs((int(image[probe2 + x]) - base) * anchors.span - anchors.delta2 * scale) <= limits.second[bucket]:
                     at: int = row + x
+                    if use_pairs and not _pairs_fit(image, at, pairs, limits.pair_energy[bucket]):
+                        continue
                     score: float = template.score(image, at, stride, needle)
                     if score >= floor:
                         if find_all:

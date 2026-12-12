@@ -66,10 +66,35 @@ def verify(dmiv, directory):
 
 
 
+def verify_noisy_match(dmiv, directory):
+    screen, template = directory / "noisy.png", directory / "needle.png"
+    width, height, tw, th = 74, 62, 19, 21
+    random = Random(13169)
+    scene = bytearray(random.randrange(256) for _ in range(width * height))
+    pattern = bytes(random.randrange(256) for _ in range(tw * th))
+    noise = [random.randint(-5, 5) for _ in pattern]
+    for x, y, extra in ((3, 2, 2), (47, 35, 0), (6, 35, 0)):
+        for row in range(th):
+            start = (y + row) * width + x
+            here = row * tw
+            scene[start:start + tw] = bytes(
+                max(0, min(255, pattern[i] + noise[i] + random.randint(-extra, extra)))
+                for i in range(here, here + tw)
+            )
+    screen.write_bytes(png(width, height, rgba(scene)))
+    template.write_bytes(png(tw, th, rgba(pattern)))
+    command = ("image-match", screen, template, "--best")
+    hits = json.loads(execute(dmiv, *command))
+    assert len(hits) == 1 and (hits[0]["x"], hits[0]["y"]) == (6, 35), hits
+    assert 0.998 <= hits[0]["confidence"] < 1
+    assert json.loads(execute(dmiv, *command, "--threshold", "1")) == []
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dmiv", type=Path)
     args = parser.parse_args()
     with TemporaryDirectory(prefix="So khớp ảnh ") as directory:
         verify(args.dmiv.resolve(), Path(directory))
-    print("PASS multiple templates, best/all, NMS, ROI, named results and drawn overlay")
+        verify_noisy_match(args.dmiv.resolve(), Path(directory))
+    print("PASS multiple templates, best/all, NMS, ROI, noise, named results and drawn overlay")
