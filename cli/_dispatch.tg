@@ -9,6 +9,7 @@ from dmiv._composite import composite_image_over
 from dmiv._screencap import decode_android_screencap
 from dmiv._search import ImageMatch, ImageSearchOptions, find_image_template, grayscale_image
 from dmiv._transforms import ImageRaster, crop_image, resize_image_area
+from dmiv._y4m_edit import Y4mEdit
 
 _HELP: int = 0
 _PROBE: int = 1
@@ -33,6 +34,7 @@ _SCREENCAP_DECODE: int = 19
 _IMAGE_MATCH: int = 20
 _H264_DECODE: int = 21
 _AVC_DECODE: int = 22
+_Y4M_EDIT: int = 23
 
 def first_argument(args: list[str]) -> int:
     # Source runs and native Windows builds include an executable slot.
@@ -66,6 +68,7 @@ def command(args: list[str], first: int) -> int:
         print("       dmiv avc-extract FILE TRACK OUTPUT")
         print("       dmiv h264-decode INPUT OUTPUT FPS_NUM FPS_DEN")
         print("       dmiv avc-decode INPUT TRACK OUTPUT FPS_NUM FPS_DEN")
+        print("       dmiv y4m-edit INPUT OUTPUT [--crop X Y WIDTH HEIGHT] [--trim START COUNT] [--flip-v]")
         print("       dmiv remux-mkv INPUT OUTPUT [--media-clock]")
         print("Inspect JPEG, PNG, GIF, TIFF, BMP, WAVE, MP4, MOV, Matroska or WebM and write JSON.")
         print("Move an unfragmented MP4 movie box before its media data.")
@@ -85,6 +88,7 @@ def command(args: list[str], first: int) -> int:
         print("List compressed samples in an MP4, MOV, Matroska or WebM track as newline-delimited JSON.")
         print("Extract an MP4 or MOV AVC track as an Annex B elementary stream.")
         print("Decode supported H.264 Annex B or MP4/MOV AVC to YUV4MPEG2 at an explicit constant rate.")
+        print("Crop, trim or vertically flip local YUV4MPEG2 video.")
         print("Copy AVC, HEVC, VP9, AV1, ProRes, AAC-LC, Opus and FLAC from MP4 or MOV into Matroska.")
         return _HELP
     if len(args) == first + 2 and args[first] == "probe":
@@ -127,6 +131,8 @@ def command(args: list[str], first: int) -> int:
         return _H264_DECODE
     if len(args) == first + 6 and args[first] == "avc-decode":
         return _AVC_DECODE
+    if len(args) >= first + 3 and args[first] == "y4m-edit":
+        return _Y4M_EDIT
     if len(args) == first + 3 and args[first] == "remux-mkv":
         return _REMUX_MKV
     if len(args) == first + 4 and args[first] == "remux-mkv" and args[first + 3] == "--media-clock":
@@ -498,6 +504,33 @@ def _decode_h264(args: list[str], first: int, action: int, decode: Callable[[str
     decode(args[first + 1], request.track, request.target, request.numerator, request.denominator)
 
 
+def y4m_edit_options(args: list[str], first: int) -> Y4mEdit:
+    edit: Y4mEdit = Y4mEdit()
+    at: int = first + 3
+    while at < len(args):
+        name: str = args[at]
+        if name == "--crop" and edit.width == 0 and len(args) - at >= 5:
+            edit.x = _parse_index(args[at + 1], "crop x")
+            edit.y = _parse_index(args[at + 2], "crop y")
+            edit.width = _parse_index(args[at + 3], "crop width")
+            edit.height = _parse_index(args[at + 4], "crop height")
+            if edit.width == 0 or edit.height == 0:
+                raise ValueError("Y4M crop dimensions must be positive")
+            at += 5
+        elif name == "--trim" and edit.frame_count == 0 and len(args) - at >= 3:
+            edit.first_frame = _parse_index(args[at + 1], "first video frame")
+            edit.frame_count = _parse_index(args[at + 2], "video frame count")
+            if edit.frame_count == 0:
+                raise ValueError("Y4M trim needs a positive frame count")
+            at += 3
+        elif name == "--flip-v" and not edit.flip_vertical:
+            edit.flip_vertical = True
+            at += 1
+        else:
+            raise ValueError("invalid or repeated Y4M edit option: " + name)
+    return edit
+
+
 def run_cli(args: list[str], relocate: Callable[[str, str], None],
             export_image: Callable[[str, str], None], packets: Callable[[str, int], None],
             export_avc: Callable[[str, int, str], None], export_jpeg: Callable[[str, str, str, str], None],
@@ -508,7 +541,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             export_transform: Callable[[list[str], int, int], None],
             inspect_file: Callable[[str], None],
             remux: Callable[[str, str, bool], None], write_bmp: Callable[[str, str], None],
-            store_raster: Callable[[ImageRaster, str], None], decode_h264: Callable[[str, int, str, int, int], None]) -> int:
+            store_raster: Callable[[ImageRaster, str], None], decode_h264: Callable[[str, int, str, int, int], None],
+            edit_y4m: Callable[[str, str, Y4mEdit], None]) -> int:
     first: int = first_argument(args)
     action: int = command(args, first)
     if action == _HELP:
@@ -545,6 +579,9 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             export_avc(args[first + 1], track_number(args[first + 2]), args[first + 3])
         elif action == _H264_DECODE or action == _AVC_DECODE:
             _decode_h264(args, first, action, decode_h264)
+        elif action == _Y4M_EDIT:
+            edit: Y4mEdit = y4m_edit_options(args, first)
+            edit_y4m(args[first + 1], args[first + 2], edit)
         elif action == _REMUX_MKV:
             remux(args[first + 1], args[first + 2], len(args) == first + 4)
         else:

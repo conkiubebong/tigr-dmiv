@@ -141,6 +141,7 @@ jobs:
                 python "$tests/remux_mkv_smoke.py" "$executable" --exclusive --sparse
               else
                 python "$tests/remux_mkv_smoke.py" "$executable" --exclusive
+                python "$tests/y4m_edit_smoke.py" "$executable" --exclusive
               fi
               python "$tests/faststart_smoke.py" "$executable" --streaming
               python "$tests/jpeg_smoke.py" "$executable" --exclusive
@@ -155,6 +156,7 @@ jobs:
               python "$tests/image_match_smoke.py" "$executable"
               ;;
             *)
+              python "$tests/y4m_edit_smoke.py" "$executable"
               python "$tests/remux_mkv_smoke.py" "$executable"
               python "$tests/faststart_smoke.py" "$executable"
               python "$tests/jpeg_smoke.py" "$executable"
@@ -181,6 +183,7 @@ jobs:
           fi
           python tests/mp4_packets_ffmpeg.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg"
           python tests/h264_decode_ffmpeg.py run "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg" --exclusive
+          python tests/y4m_edit_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --exclusive --sparse
           python tests/mp4_fragments_ffprobe.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg" "$(command -v ffprobe)"
           python tests/matroska_ffprobe.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg" "$(command -v ffprobe)"
           python tests/remux_mkv_ffprobe.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg" "$(command -v ffprobe)"

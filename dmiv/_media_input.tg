@@ -17,3 +17,6 @@ class _MediaInput:
         dest.resize(count)
         for i in range(count):
             dest[i] = self.octet(data, at + i)
+
+    def copy_to(self, destination: int, at: int, count: int) -> None:
+        raise ValueError("raw media copy requires seekable input")

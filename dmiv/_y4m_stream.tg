@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from ._media_input import _MediaInput
+from ._media_stream import _PagedMediaInput
+from ._stream import _COPY_BYTES
+from ._y4m_edit import Y4mEdit, _Y4M_HEADER_BYTES, _edit_y4m
+from ._y4m_output import _Y4mSink
+
+
+_Y4M_EDIT_BUFFER_BYTES: int = 2 * _COPY_BYTES + _Y4M_HEADER_BYTES
+
+
+class _FileY4mSink(_Y4mSink):
+    target: int
+    buffer: int
+    pending: int
+    write: Callable[[int, int, int], None]
+
+    def __init__(self, target: int, buffer: int, write: Callable[[int, int, int], None]) -> None:
+        super().__init__(0)
+        self.target = target
+        self.buffer = buffer
+        self.pending = 0
+        self.write = write
+
+    def flush(self) -> None:
+        if self.pending != 0:
+            self.write(self.target, self.buffer, self.pending)
+            self.pending = 0
+
+    def append(self, octets: list[int], start: int, count: int) -> None:
+        at: int = start
+        end: int = start + count
+        while at < end:
+            take: int = min(end - at, _COPY_BYTES - self.pending)
+            dest: int = self.buffer + self.pending
+            for i in range(take):
+                mem.write_u8(dest + i, octets[at + i])
+            self.pending += take
+            at += take
+            if self.pending == _COPY_BYTES:
+                self.flush()
+
+    def span(self, source: _MediaInput, data: list[int], at: int, count: int) -> None:
+        while count > 0:
+            take: int = min(count, _COPY_BYTES - self.pending)
+            dest: int = self.buffer + self.pending
+            source.copy_to(dest, at, take)
+            self.pending += take
+            count -= take
+            at += take
+            if self.pending == _COPY_BYTES:
+                self.flush()
+
+
+def _write_y4m_edit(source: int, target: int, size: int, buffer: int, edit: Y4mEdit,
+                    read_at: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
+    sink: _FileY4mSink = _FileY4mSink(target, buffer + _COPY_BYTES, write)
+    # Trim can advance through frame markers without reading the intervening planes.
+    headers: _PagedMediaInput = _PagedMediaInput(source, size, buffer + 2 * _COPY_BYTES, read_at, _Y4M_HEADER_BYTES)
+    payload: _PagedMediaInput = _PagedMediaInput(source, size, buffer, read_at, _COPY_BYTES)
+    empty: list[int] = []
+    _edit_y4m(headers, payload, empty, edit, sink)
+    sink.flush()

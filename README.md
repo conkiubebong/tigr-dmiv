@@ -24,6 +24,7 @@ daomai build --release --strict --path . cli/linux.tg -o out/dmiv
 ./out/dmiv remux-mkv movie.mp4 movie.mkv
 ./out/dmiv avc-extract movie.mp4 0 video.h264
 ./out/dmiv avc-decode movie.mp4 0 video.y4m 30000 1001
+./out/dmiv y4m-edit video.y4m clip.y4m --trim 24 48 --crop 32 16 640 360 --flip-v
 ./out/dmiv h264-decode video.h264 video-30fps.y4m 30 1
 daomai run --path . tests/probe.tg
 python3 tests/cli_smoke.py out/dmiv
@@ -124,6 +125,14 @@ Fragmented input may contain an initialization movie and multiple `moof` boxes, 
 `dmiv h264-decode INPUT OUTPUT FPS_NUM FPS_DEN` reads Annex B. `dmiv avc-decode INPUT TRACK OUTPUT FPS_NUM FPS_DEN` reads an `avc1` or `avc3` track from conventional or fragmented MP4/MOV directly. Both write progressive YUV4MPEG2 with cropped 8-bit I420 planes. The caller specifies a constant output rate. The Y4M header uses MPEG-2 chroma siting and leaves the sample aspect ratio unspecified. Container edits, presentation clocks and color metadata are outside this output path. [H.264 specification](https://www.itu.int/rec/T-REC-H.264)
 
 The vendored Tigr decoder accepts the progressive 4:2:0 CAVLC subset with I and P slices. It rejects unsupported tools such as CABAC, B slices and interlacing. Y4M requires consistent cropped dimensions. The desktop decode path uses 1 MiB input and output buffers with exclusive publication. The portable CLI uses buffered output with a 64 MiB limit. The public `h264_annexb_y4m` and `mp4_avc_y4m` APIs accept a caller-selected byte budget for their owned result. [Source snapshot](dmiv/_vendor/h264/README.md)
+
+### Lossless YUV4MPEG2 edits
+
+`dmiv y4m-edit INPUT OUTPUT [--crop X Y WIDTH HEIGHT] [--trim START COUNT] [--flip-v]` combines a crop, a frame range and a vertical flip in one pass. Frame indices are zero-based and a requested range must contain all `COUNT` frames. Trimming finishes at the end of the requested range. Crop origins align to the chroma grid and odd extents use ceiling division for chroma planes. Vertical flip requires explicit progressive framing, a crop height aligned to the chroma grid and symmetric vertical chroma siting.
+
+The editor handles 8-bit 4:2:0, 4:1:1, 4:2:2, 4:4:4, 4:4:4 with alpha and monochrome planes. The 4:2:0, 4:2:2, 4:4:4 and monochrome modes also accept the 9-, 10-, 12-, 14- and 16-bit Y4M tags. The editor preserves stored samples, frame-rate and aspect tags, chroma tags and stream and frame `X` metadata. It preserves `420paldv` when cropping or trimming. Local inputs with interlaced tags or malformed headers raise `ValueError`. [YUV4MPEG2 format](https://manpages.debian.org/unstable/mjpegtools/yuv4mpeg.5.en.html)
+
+Windows and Linux x64 use 1 MiB input and output spans and a 4 KiB header page. They skip image planes outside the requested range and publish the completed output exclusively. The portable CLI and public `y4m_edit(data, Y4mEdit(...), max_output=67108864)` buffer the output. All-zero crop coordinates and dimensions in the API keep the full frame. An API frame count of zero keeps every frame from `first_frame` through end of input.
 
 The x64 Windows and Linux builds index movie and fragment metadata and reuse one 1 MiB I/O buffer for extraction. They publish the output without replacing existing files. These builds cap `moov` and each `moof` at 64 MiB. The portable build on macOS and Android loads the whole input and output in memory. Use separate destinations for concurrent portable writers.
 

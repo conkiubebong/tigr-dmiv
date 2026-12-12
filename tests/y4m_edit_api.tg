@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from dmiv import Y4mEdit, y4m_edit
+
+
+def _append_string(data: list[int], text: str) -> None:
+    for i in range(len(text)):
+        data.append(ord(text[i]))
+
+
+def _input() -> list[int]:
+    data: list[int] = []
+    _append_string(data, "YUV4MPEG2 W4 H4 F25:1 Ip C420jpeg Xstream=yes\n")
+    for frame in range(2):
+        _append_string(data, "FRAME Xindex=" + str(frame) + "\n")
+        for i in range(24):
+            data.append(frame * 24 + i)
+    return data
+
+
+def check_api() -> None:
+    expected: list[int] = []
+    _append_string(expected, "YUV4MPEG2 W2 H4 F25:1 Ip C420jpeg Xstream=yes\nFRAME Xindex=1\n")
+    samples: list[int] = [38, 39, 34, 35, 30, 31, 26, 27, 43, 41, 47, 45]
+    expected.extend(samples)
+    edit: Y4mEdit = Y4mEdit(2, 0, 2, 4, 1, 1, True)
+    source: list[int] = _input()
+    output: list[int] = y4m_edit(source, edit, len(expected))
+    assert len(output) == len(expected)
+    for i in range(len(output)):
+        assert output[i] == expected[i]
+    try:
+        short: list[int] = y4m_edit(source, edit, len(expected) - 1)
+    except ValueError as error:
+        assert str(error) == "buffered Y4M exceeds its output budget"
+        print("PASS Y4M public API, exact output and enforced byte budget")
+        return
+    raise ValueError("Y4M editor accepted an oversized result")
+
+
+check_api()

@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._media_input import _MediaInput
+
+_MAX_BUFFERED_Y4M_BYTES: int = 67108864
+
+
+class _Y4mSink:
+    storage: list[list[int]]
+    limit: int
+
+    def __init__(self, limit: int) -> None:
+        self.storage = []
+        output: list[int] = []
+        self.storage.append(output)
+        self.limit = limit
+
+    def append(self, octets: list[int], start: int, count: int) -> None:
+        output: list[int] = self.storage[0]
+        at: int = len(output)
+        if count > self.limit - at:
+            raise ValueError("buffered Y4M exceeds its output budget")
+        output.resize(at + count)
+        output.copy_from(octets, start, at, count)
+
+    def take(self) -> list[int]:
+        return self.storage.pop()
+
+    def span(self, source: _MediaInput, data: list[int], start: int, count: int) -> None:
+        for i in range(start, start + count):
+            octet: int = data[i]
+            if octet < 0 or octet > 255:
+                raise ValueError("Y4M input contains a value outside the byte range")
+        self.append(data, start, count)
+
+    def line(self, value: str) -> None:
+        octets: list[int] = []
+        for i in range(len(value)):
+            octets.append(ord(value[i]))
+        self.append(octets, 0, len(octets))

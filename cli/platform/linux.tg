@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import mem
 from dmiv._h264_stream import _write_h264_y4m
+from dmiv._y4m_edit import Y4mEdit
+from dmiv._y4m_stream import _Y4M_EDIT_BUFFER_BYTES, _write_y4m_edit
 from dmiv._image import _RasterOutput
 from dmiv._matroska import MatroskaInfo
 from dmiv._matroska_blocks import MatroskaPacketIndex
@@ -256,6 +258,26 @@ def h264_decode_file(path: str, track: int, target: str, numerator: int, denomin
                 _write_h264_y4m(source, output.fd, size, buffer, track, numerator, denominator, _read_exact, _write_exact)
                 if _input_size(source) != size:
                     raise ValueError("source size changed during H.264 decoding")
+                output.publish()
+            finally:
+                output.discard()
+        finally:
+            mem.free(buffer)
+    finally:
+        _close(i32(source))
+
+
+def y4m_edit_file(path: str, target: str, edit: Y4mEdit) -> None:
+    source: int = _open_input(path)
+    try:
+        size: int = _input_size(source)
+        buffer: int = mem.alloc(_Y4M_EDIT_BUFFER_BYTES)
+        try:
+            output: _Output = _Output(target)
+            try:
+                _write_y4m_edit(source, output.fd, size, buffer, edit, _read_exact, _write_exact)
+                if _input_size(source) != size:
+                    raise ValueError("source size changed during Y4M editing")
                 output.publish()
             finally:
                 output.discard()

@@ -1,0 +1,299 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._media_input import _MediaInput
+from ._y4m_output import _MAX_BUFFERED_Y4M_BYTES, _Y4mSink
+
+
+_Y4M_HEADER_BYTES: int = 4096
+
+
+class Y4mEdit:
+    """A crop rectangle, zero-based frame range and optional vertical flip."""
+    x: int
+    y: int
+    width: int
+    height: int
+    first_frame: int
+    frame_count: int
+    flip_vertical: bool
+
+    def __init__(self, x: int = 0, y: int = 0, width: int = 0, height: int = 0,
+                 first_frame: int = 0, frame_count: int = 0, flip_vertical: bool = False) -> None:
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+        self.first_frame = first_frame
+        self.frame_count = frame_count
+        self.flip_vertical = flip_vertical
+
+
+def _line(source: _MediaInput, data: list[int], start: int) -> str:
+    value: str = ""
+    end: int = start + min(source.size - start, _Y4M_HEADER_BYTES)
+    for i in range(start, end):
+        byte: int = source.octet(data, i)
+        if byte == 10:
+            return value
+        if byte < 32 or byte > 126:
+            raise ValueError("invalid byte in Y4M header")
+        value += chr(byte)
+    raise ValueError("incomplete Y4M header or header exceeds 4096 bytes")
+
+
+def _integer(value: str) -> int:
+    if len(value) == 0:
+        raise ValueError("missing Y4M header integer")
+    number: int = 0
+    for i in range(len(value)):
+        digit: int = ord(value[i]) - 48
+        if digit < 0 or digit > 9 or number > (2147483647 - digit) // 10:
+            raise ValueError("invalid Y4M header integer")
+        number = number * 10 + digit
+    return number
+
+
+def _ratio(value: str) -> None:
+    terms: list[str] = value.split(":")
+    if len(terms) != 2:
+        raise ValueError("invalid Y4M header ratio")
+    numerator: int = _integer(terms[0])
+    denominator: int = _integer(terms[1])
+    if numerator > 0 and denominator == 0:
+        raise ValueError("invalid Y4M header ratio")
+
+
+def _extended_depth(depth: str) -> bool:
+    return depth == "9" or depth == "10" or depth == "12" or depth == "14" or depth == "16"
+
+
+class _Y4mLayout:
+    tokens: list[str]
+    width: int
+    height: int
+    color: str
+    interlace: str
+    bytes_per_sample: int
+    chroma_x: int
+    chroma_y: int
+    planes: int
+
+    def __init__(self, line: str) -> None:
+        self.tokens = line.split(" ")
+        self.width = 0
+        self.height = 0
+        self.color = ""
+        self.interlace = ""
+        self.bytes_per_sample = 1
+        self.chroma_x = 1
+        self.chroma_y = 1
+        self.planes = 3
+        if len(self.tokens) == 0 or self.tokens[0] != "YUV4MPEG2":
+            raise ValueError("invalid YUV4MPEG2 stream signature")
+        rate: bool = False
+        aspect: bool = False
+        for i in range(1, len(self.tokens)):
+            token: str = self.tokens[i]
+            if len(token) < 2:
+                raise ValueError("invalid Y4M stream tag")
+            tag: str = token[0]
+            value: str = token[1:len(token)]
+            if tag == "W" or tag == "H":
+                self._dimension(tag, value)
+            elif tag == "C":
+                if self.color != "":
+                    raise ValueError("duplicate Y4M chroma tag")
+                self.color = value
+            elif tag == "I":
+                if self.interlace != "":
+                    raise ValueError("duplicate Y4M interlace tag")
+                if value != "p" and value != "?":
+                    raise ValueError("interlaced Y4M editing is unsupported")
+                self.interlace = value
+            elif tag == "F":
+                if rate:
+                    raise ValueError("duplicate Y4M frame rate")
+                _ratio(value)
+                rate = True
+            elif tag == "A":
+                if aspect:
+                    raise ValueError("duplicate Y4M pixel aspect ratio")
+                _ratio(value)
+                aspect = True
+        if self.width == 0 or self.height == 0:
+            raise ValueError("Y4M requires width and height")
+        self._format()
+
+    def _dimension(self, tag: str, value: str) -> None:
+        dimension: int = _integer(value)
+        if dimension == 0:
+            raise ValueError("invalid Y4M dimension")
+        if tag == "W" and self.width == 0:
+            self.width = dimension
+        elif tag == "H" and self.height == 0:
+            self.height = dimension
+        else:
+            raise ValueError("duplicate Y4M dimension")
+
+    def _format(self) -> None:
+        color: str = self.color
+        if color == "" or color == "420jpeg" or color == "420mpeg2" or color == "420paldv":
+            color = "420"
+        elif color == "444alpha":
+            self.planes = 4
+            color = "444"
+        elif color.startswith("mono") and len(color) > 4 and _extended_depth(color[4:len(color)]):
+            self.bytes_per_sample = 2
+            color = "mono"
+        elif len(color) >= 5 and color[3] == "p" and _extended_depth(color[4:len(color)]):
+            self.bytes_per_sample = 2
+            color = color[0:3]
+        if color == "420":
+            self.chroma_x = 2
+            self.chroma_y = 2
+        elif color == "422":
+            self.chroma_x = 2
+        elif color == "411" and self.bytes_per_sample == 1:
+            self.chroma_x = 4
+        elif color == "mono":
+            self.planes = 1
+        elif color != "444":
+            raise ValueError("unsupported Y4M chroma format")
+
+    def header(self, width: int, height: int) -> str:
+        result: str = "YUV4MPEG2"
+        for i in range(1, len(self.tokens)):
+            token: str = self.tokens[i]
+            if token[0] == "W" and width != self.width:
+                token = "W" + str(width)
+            elif token[0] == "H" and height != self.height:
+                token = "H" + str(height)
+            result += " " + token
+        return result + "\n"
+
+
+class _Y4mPlane:
+    offset: int
+    stride: int
+    row_bytes: int
+    rows: int
+
+    def __init__(self, offset: int, stride: int, row_bytes: int, rows: int) -> None:
+        self.offset = offset
+        self.stride = stride
+        self.row_bytes = row_bytes
+        self.rows = rows
+
+
+def _ceil_div(value: int, divisor: int) -> int:
+    return (value + divisor - 1) // divisor
+
+
+class _Y4mPlan:
+    width: int
+    height: int
+    frame_bytes: int
+    planes: list[_Y4mPlane]
+
+    def __init__(self, layout: _Y4mLayout, edit: Y4mEdit, available: int) -> None:
+        self.width = edit.width
+        self.height = edit.height
+        self.frame_bytes = 0
+        self.planes = []
+        if edit.x == 0 and edit.y == 0 and edit.width == 0 and edit.height == 0:
+            self.width = layout.width
+            self.height = layout.height
+        if (edit.x < 0 or edit.y < 0 or self.width <= 0 or self.height <= 0 or
+                self.width > layout.width - edit.x or self.height > layout.height - edit.y):
+            raise ValueError("Y4M crop rectangle is outside the frame")
+        if edit.x % layout.chroma_x != 0 or edit.y % layout.chroma_y != 0:
+            raise ValueError("Y4M crop origin must align with the chroma grid")
+        if edit.flip_vertical and (layout.interlace != "p" or layout.color == "420paldv" or
+                                   self.height % layout.chroma_y != 0):
+            raise ValueError("Y4M vertical flip requires progressive frames with symmetric chroma rows")
+        for plane in range(layout.planes):
+            sx: int = 1
+            sy: int = 1
+            if plane == 1 or plane == 2:
+                sx = layout.chroma_x
+                sy = layout.chroma_y
+            self._add_plane(layout, edit, available, sx, sy)
+
+    def _add_plane(self, layout: _Y4mLayout, edit: Y4mEdit, available: int, sx: int, sy: int) -> None:
+        stride: int = _ceil_div(layout.width, sx) * layout.bytes_per_sample
+        rows: int = _ceil_div(layout.height, sy)
+        if stride > (available - self.frame_bytes) // rows:
+            raise ValueError("truncated Y4M frame payload")
+        start: int = self.frame_bytes + (edit.y // sy) * stride + (edit.x // sx) * layout.bytes_per_sample
+        row_bytes: int = _ceil_div(self.width, sx) * layout.bytes_per_sample
+        selected: _Y4mPlane = _Y4mPlane(start, stride, row_bytes, _ceil_div(self.height, sy))
+        self.planes.append(selected)
+        self.frame_bytes += stride * rows
+
+
+def _frame_header(source: _MediaInput, data: list[int], at: int) -> str:
+    marker: str = _line(source, data, at)
+    if marker == "FRAME":
+        return marker
+    if not marker.startswith("FRAME "):
+        raise ValueError("missing Y4M frame marker")
+    tags: list[str] = marker.split(" ")
+    for i in range(1, len(tags)):
+        tag: str = tags[i]
+        if len(tag) < 2 or tag[0] != "X":
+            raise ValueError("unsupported Y4M frame tag")
+    return marker
+
+
+def _copy_plane(source: _MediaInput, data: list[int], start: int, plane: _Y4mPlane, flip: bool, sink: _Y4mSink) -> None:
+    offset: int = start + plane.offset
+    if not flip and plane.row_bytes == plane.stride:
+        sink.span(source, data, offset, plane.rows * plane.row_bytes)
+        return
+    step: int = plane.stride
+    if flip:
+        offset += (plane.rows - 1) * plane.stride
+        step = -step
+    for y in range(plane.rows):
+        sink.span(source, data, offset + y * step, plane.row_bytes)
+
+
+def _edit_y4m(source: _MediaInput, payload: _MediaInput, data: list[int], edit: Y4mEdit, sink: _Y4mSink) -> None:
+    if edit.first_frame < 0 or edit.frame_count < 0:
+        raise ValueError("invalid Y4M frame range")
+    header: str = _line(source, data, 0)
+    at: int = len(header) + 1
+    layout: _Y4mLayout = _Y4mLayout(header)
+    plan: _Y4mPlan = _Y4mPlan(layout, edit, source.size - at)
+    sink.line(layout.header(plan.width, plan.height))
+    skipped: int = 0
+    written: int = 0
+    while at < source.size:
+        marker: str = _frame_header(source, data, at)
+        at += len(marker) + 1
+        if plan.frame_bytes > source.size - at:
+            raise ValueError("truncated Y4M frame payload")
+        if skipped < edit.first_frame:
+            skipped += 1
+        else:
+            sink.line(marker + "\n")
+            for plane in plan.planes:
+                _copy_plane(payload, data, at, plane, edit.flip_vertical, sink)
+            written += 1
+            if edit.frame_count > 0 and written == edit.frame_count:
+                return
+        at += plan.frame_bytes
+    if written == 0 or edit.frame_count > 0:
+        raise ValueError("Y4M input ended before the requested frame range")
+
+
+def y4m_edit(data: list[int], edit: Y4mEdit, max_output: int = _MAX_BUFFERED_Y4M_BYTES) -> list[int]:
+    """Return an owned Y4M stream after a lossless crop, trim or vertical flip.
+
+    Set both crop dimensions and its origin to zero to keep the full frame.
+    Zero frame_count keeps every frame from first_frame through end of input.
+    Malformed input, unsupported layouts and exhausted budgets raise ValueError.
+    """
+    source: _MediaInput = _MediaInput(len(data))
+    sink: _Y4mSink = _Y4mSink(max_output)
+    _edit_y4m(source, source, data, edit, sink)
+    return sink.take()

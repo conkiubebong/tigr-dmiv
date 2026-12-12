@@ -1,43 +1,12 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-import mem
 from ._avc import _AvcConfig, _avc_configurations
 from ._bmff import _Layout
-from ._h264_frames import _H264Frames, _Y4mSink, _feed_annexb, _feed_mp4_avc
+from ._h264_frames import _H264Frames, _feed_annexb, _feed_mp4_avc
 from ._media_stream import _PagedMediaInput
 from ._mp4_packets import Mp4PacketIndex
 from ._stream import _COPY_BYTES, _read_demux_movie, _read_index_from_layout, _scan_layout
-
-
-class _FileY4mSink(_Y4mSink):
-    target: int
-    buffer: int
-    pending: int
-    write: Callable[[int, int, int], None]
-
-    def __init__(self, target: int, buffer: int, write: Callable[[int, int, int], None]) -> None:
-        super().__init__(0)
-        self.target = target
-        self.buffer = buffer
-        self.pending = 0
-        self.write = write
-
-    def flush(self) -> None:
-        if self.pending != 0:
-            self.write(self.target, self.buffer, self.pending)
-            self.pending = 0
-
-    def append(self, octets: list[int], start: int, count: int) -> None:
-        at: int = start
-        end: int = start + count
-        while at < end:
-            take: int = min(end - at, _COPY_BYTES - self.pending)
-            dest: int = self.buffer + self.pending
-            for i in range(take):
-                mem.write_u8(dest + i, octets[at + i])
-            self.pending += take
-            at += take
-            if self.pending == _COPY_BYTES:
-                self.flush()
+from ._y4m_output import _Y4mSink
+from ._y4m_stream import _FileY4mSink
 
 
 def _decode_mp4_file(source: int, size: int, buffer: int, track: int,
