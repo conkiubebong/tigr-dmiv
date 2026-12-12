@@ -107,9 +107,9 @@ class _FrameTime:
         self.padding = 0
 
 
-def _map_frame_time(packet: Mp4Packet, scale: int, edit: _TrackEdit, audio: bool, time: _FrameTime) -> None:
+def _map_frame_time(packet: Mp4Packet, scale: int, duration: int, edit: _TrackEdit, audio: bool, time: _FrameTime) -> None:
     time.pts = _media_ns(packet.pts, scale)
-    time.duration = _media_ns(packet.duration, scale)
+    time.duration = duration
     time.padding = 0
     if edit.length_ns < 0:
         time.visible_end = _clock_sum(time.pts, time.duration)

@@ -155,22 +155,41 @@ def _edited_dts(track: _MuxTrack, index: Mp4PacketIndex) -> int:
     return _clock_sum(_clock_sum(dts, -track.edit.start_ns), track.edit.lead_ns)
 
 
+def _packet_duration_ns(index: Mp4PacketIndex, position: int) -> int:
+    packet: Mp4Packet = index.packets[position]
+    ticks: int = packet.duration
+    if ticks == 0 and position + 1 < len(index.packets):
+        ticks = max(0, index.packets[position + 1].dts - packet.dts)
+    return _media_ns(ticks, index.timescale)
+
+
+def _mux_frame_time(index: Mp4PacketIndex, track: _MuxTrack, position: int, time: _FrameTime) -> None:
+    duration: int = _packet_duration_ns(index, position)
+    if duration == 0:
+        duration = track.default_ns
+    _map_frame_time(index.packets[position], index.timescale, duration, track.edit, track.format.sample_rate != 0, time)
+
+
 def _inspect_mux_track(track: _MuxTrack, index: Mp4PacketIndex, position: int, time: _FrameTime, timeline: _Timeline) -> None:
     if len(index.packets) == 0:
         raise ValueError("Matroska remux requires nonempty tracks")
-    track.default_ns = _media_ns(index.packets[0].duration, index.timescale)
-    if track.default_ns <= 0:
-        raise ValueError("Matroska remux requires positive packet durations")
+    for i in range(len(index.packets)):
+        track.default_ns = _packet_duration_ns(index, i)
+        if track.default_ns > 0:
+            break
+    if track.default_ns == 0:
+        raise ValueError("Matroska remux cannot infer a positive packet duration")
     track.next_dts = _edited_dts(track, index)
     audio: bool = track.format.sample_rate != 0
     if timeline.primary_audio and not audio:
         timeline.primary = position
         timeline.primary_audio = False
     has_sync: bool = False
-    for packet in index.packets:
-        if packet.size <= 0 or packet.duration <= 0:
+    for i in range(len(index.packets)):
+        packet: Mp4Packet = index.packets[i]
+        if packet.size <= 0:
             raise ValueError("Matroska remux requires nonempty, timed packets")
-        _map_frame_time(packet, index.timescale, track.edit, audio, time)
+        _mux_frame_time(index, track, i, time)
         timeline.shift = max(timeline.shift, -time.pts)
         timeline.end = max(timeline.end, time.visible_end)
         has_sync = has_sync or packet.sync
@@ -252,7 +271,7 @@ def _start_cluster(plan: _MkvPlan, pts: int, decode: int) -> None:
 
 def _mux_sample(plan: _MkvPlan, track: _MuxTrack, index: Mp4PacketIndex, number: int, timeline: _Timeline, time: _FrameTime) -> None:
     packet: Mp4Packet = index.packets[track.cursor]
-    _map_frame_time(packet, index.timescale, track.edit, track.format.sample_rate != 0, time)
+    _mux_frame_time(index, track, track.cursor, time)
     pts: int = _mkv_ticks(_clock_sum(time.pts, timeline.shift))
     decode: int = _mkv_ticks(max(0, _clock_sum(track.next_dts, timeline.shift)))
     delta: int = pts - plan.cluster_time

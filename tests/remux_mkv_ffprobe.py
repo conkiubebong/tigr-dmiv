@@ -60,7 +60,7 @@ def signed_video_shift(reference):
     return shift
 
 
-def check_packets(reference, candidate, video_pts_shift=Fraction(0)):
+def check_packets(reference, candidate, video_pts_shift=Fraction(0), tolerance=Fraction(51, 1_000_000)):
     assert len(reference["streams"]) == len(candidate["streams"])
     total = 0
     priming = 0
@@ -90,7 +90,7 @@ def check_packets(reference, candidate, video_pts_shift=Fraction(0)):
                 assert right_pts >= left_pts and right_pts - left_pts <= Fraction(skip_src, int(before["sample_rate"]))
                 priming += skip_src
             else:
-                assert abs(left_pts - right_pts) <= Fraction(51, 1_000_000), (old, new, left_pts, right_pts)
+                assert abs(left_pts - right_pts) <= tolerance, (old, new, left_pts, right_pts)
         total += len(src)
     return total, priming
 
@@ -135,7 +135,8 @@ def verify(dmiv, ffmpeg, ffprobe):
 def verify_fragments(dmiv, ffmpeg, ffprobe):
     with TemporaryDirectory(prefix="mkv-fragment-copy-") as directory:
         root = Path(directory)
-        for name, flags, signed in CASES:
+        small_fragments = ("many-fragments.mp4", "+empty_moov+default_base_moof+frag_every_frame", False)
+        for name, flags, signed in (*CASES, small_fragments):
             source = root / name
             destination = source.with_suffix(".mkv")
             fragment_fixture(ffmpeg, source, flags)
@@ -144,11 +145,20 @@ def verify_fragments(dmiv, ffmpeg, ffprobe):
             shift = signed_video_shift(reference) if signed else 0
             count, priming = check_packets(reference, observe(ffprobe, destination), shift)
             assert priming == 0
-            pictures = decode(ffmpeg, source, True, "video")
-            pcm = decode(ffmpeg, source, True, "audio")
+            decoded_source, ignore_edits = source, True
+            if name == small_fragments[0]:
+                # FFmpeg's MOV decode path can omit frames with zero
+                # container duration, while its stream copy keeps them.
+                copied = root / "reference.mkv"
+                execute(ffmpeg, "-v", "error", "-nostdin", "-copyts", "-i", source,
+                        "-map", "0", "-c", "copy", "-avoid_negative_ts", "disabled", copied)
+                check_packets(reference, observe(ffprobe, copied), tolerance=Fraction(1, 2000))
+                decoded_source, ignore_edits = copied, False
+            pictures = decode(ffmpeg, decoded_source, ignore_edits, "video")
+            pcm = decode(ffmpeg, decoded_source, ignore_edits, "audio")
             assert len(pictures) == 18 * 96 * 64 * 3 // 2 and pictures == decode(ffmpeg, destination, False, "video")
             assert pcm and pcm == decode(ffmpeg, destination, False, "audio")
-            source_seek = decode(ffmpeg, source, True, "video", "-ss", "0.713")
+            source_seek = decode(ffmpeg, decoded_source, ignore_edits, "video", "-ss", "0.713")
             output_seek = f"{float(Fraction('0.713') - shift):.6f}"
             assert source_seek and source_seek == decode(ffmpeg, destination, False, "video", "-ss", output_seek)
             print(f"{name}: {count} packet hashes and clocks, 18 exact I420 frames, {len(pcm)} exact PCM bytes")

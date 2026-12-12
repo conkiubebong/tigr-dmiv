@@ -212,6 +212,21 @@ def check_sparse_fragment(dmiv, source, destination):
     destination.unlink()
 
 
+def check_missing_durations(dmiv, source, destination):
+    samples = [lengths([nal], 4) for nal in (b"\x65first", b"\x41middle", b"\x41last")]
+    encoded = fragment_initialization()
+    for i, (clock, sample) in enumerate(zip([0, 120, 360], samples)):
+        header = tfhd(moof=True, duration=0, size=len(sample), sample_flags=0 if i == 0 else NON_SYNC)
+        header += tfdt(clock)
+        part = moof(header + trun(1, offset=len(moof(header + trun(1, offset=0))) + 8), sequence=i + 1)
+        encoded += part + box(b"mdat", sample)
+    source.write_bytes(encoded)
+    expect_success(dmiv, source, destination)
+    verify_spans(dmiv, destination, samples, [0, 100_000_000, 300_000_000],
+                 [100_000_000, 200_000_000, 100_000_000])
+    destination.unlink()
+
+
 def exceeds_combined_budget():
     def part(offset):
         return moof(tfhd(moof=True, size=1) + trun(1, offset=offset),
@@ -252,6 +267,7 @@ def check(dmiv, sparse, exclusive):
             destination.unlink()
 
         check_fragmented(dmiv, source, destination)
+        check_missing_durations(dmiv, source, destination)
         invalid = [
             (fixture(samples[:1], descriptions=[sample_entry(kind=b"hev1")]), b"avc1 or avc3"),
             (fixture(samples[:1], descriptions=[sample_entry(), sample_entry()]), b"one sample description"),
