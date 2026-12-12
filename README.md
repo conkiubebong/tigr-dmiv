@@ -4,7 +4,7 @@ DaoMai Image & Video is an independently developed multimedia toolkit written in
 
 ## Build and use
 
-The native build workflow uses DaoMai 0.2.6 built from Tigr commit `a900568`. This revision releases records and their buffers held by annotated lists when the list is destroyed. From the checkout, run:
+The native build workflow uses DaoMai 0.2.6 built from Tigr commit `0f72220`. This revision releases records and buffers held by annotated lists and reclaims discarded built-in exceptions with literal messages. From the checkout, run:
 
 ```sh
 daomai run --path . cli/main.tg -- probe sample.mp4
