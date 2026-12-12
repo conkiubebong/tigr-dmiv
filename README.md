@@ -19,6 +19,10 @@ python3 tests/faststart_ffmpeg.py out/dmiv /path/to/ffmpeg
 
 For Windows x64, create `out/` and build `cli/windows.tg` with `-o out/dmiv.exe`. Run the smoke tests with that executable. The CLI writes JSON to stdout and errors to stderr. It returns 0 for success, 1 for rejected media or a missing path, and 2 for an invalid command. A lower-level read failure may exit with the DaoMai runtime status.
 
+For Android ARM64 and ARMv7, build the portable entry point `cli/main.tg` with `--target android-arm64` or `--target android-armv7`. Use a DaoMai build from Tigr commit `5b61942` or newer for the ARM buffer operations. Both Android ABIs pass the probe and MP4 fast-start smoke tests on a physical device. The portable entry point also cross-builds for both macOS targets.
+
+The [Native CLI workflow](.github/workflows/native-cli.yml) builds all six binaries from a pinned Tigr revision and runs the CLI and fast-start smoke tests on Windows x64, Linux x64, and both macOS hosts. The workflow artifacts include SHA-256 checksums and licenses.
+
 ## Public API
 
 Use `from dmiv import MediaInfo, MediaTrack, probe_bytes, probe_file`. Build with the checkout on the import path or place the `dmiv/` directory in the consumer's `modules/` directory.

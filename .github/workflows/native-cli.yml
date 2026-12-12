@@ -1,0 +1,134 @@
+name: Native CLI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TIGR_REVISION: 5b6194261c93bc6659d6b6a6d43162632921d3e4
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: conkiubebong/Tigr
+          ref: ${{ env.TIGR_REVISION }}
+          path: tigr
+          persist-credentials: false
+      - name: Bootstrap DaoMai
+        shell: pwsh
+        run: |
+          $seed = Join-Path $env:RUNNER_TEMP 'seed.zip'
+          $homeDir = Join-Path $env:RUNNER_TEMP 'seed'
+          $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.6'
+          Invoke-WebRequest "$release/tigr-v0.2.6-windows-x64-embeddable.zip" -OutFile $seed
+          if ((Get-FileHash $seed).Hash -ne '3E32AD4D0FCFCA656C54D8E59F46B002123B08996F47D5FCB31509AE3ECC5439') {
+            throw 'DaoMai seed checksum mismatch'
+          }
+          Expand-Archive $seed $homeDir
+          Push-Location tigr
+          try {
+            $paths = @('compiler', 'compiler/native', 'compiler/pipeline', 'compiler/interp', 'compiler/rt', 'compiler/wasm',
+                       'vendor/tigr-pe', 'vendor/tigr-bytesutil', 'vendor/tigr-sha256') |
+              ForEach-Object { '--path'; $_ }
+            & "$homeDir/daomai.exe" build cli/daomai.tg @paths -o "$env:RUNNER_TEMP/daomai.exe"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+      - name: Build and hash all CLI binaries
+        shell: pwsh
+        run: |
+          foreach ($target in @('windows-x64', 'linux-x64', 'macos-x64', 'macos-arm64', 'android-arm64', 'android-armv7')) {
+            $entry = switch ($target) {
+              'windows-x64' { 'cli/windows.tg' }
+              'linux-x64' { 'cli/linux.tg' }
+              default { 'cli/main.tg' }
+            }
+            $name = if ($target -eq 'windows-x64') { 'dmiv.exe' } else { 'dmiv' }
+            $null = New-Item -ItemType Directory -Path "dist/$target" -Force
+            & "$env:RUNNER_TEMP/daomai.exe" build $entry --release --strict --path . --path tigr/compiler --target $target -o "dist/$target/$name"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Copy-Item LICENSE-APACHE,LICENSE-MIT dist
+          $root = (Resolve-Path dist).Path
+          Get-ChildItem dist -Recurse -File | Sort-Object FullName | ForEach-Object {
+            $relative = [IO.Path]::GetRelativePath($root, $_.FullName).Replace('\', '/')
+            "$((Get-FileHash $_.FullName).Hash.ToLowerInvariant())  $relative"
+          } | Set-Content dist/SHA256SUMS -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dmiv-native
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
+  smoke:
+    needs: build
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            target: windows-x64
+          - runner: ubuntu-24.04
+            target: linux-x64
+          - runner: macos-15-intel
+            target: macos-x64
+          - runner: macos-15
+            target: macos-arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: dmiv-native
+          path: dist
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify and exercise the native executable
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from hashlib import sha256
+          from pathlib import Path
+
+          root = Path("dist")
+          for line in (root / "SHA256SUMS").read_text("ascii").splitlines():
+              digest, name = line.split("  ", 1)
+              assert sha256((root / name).read_bytes()).hexdigest() == digest, name
+          PY
+          executable="$PWD/dist/$TARGET/dmiv"
+          options=()
+          case "$TARGET" in
+            windows-x64) executable="$executable.exe"; options=(--streaming) ;;
+            linux-x64) options=(--streaming) ;;
+
+          esac
+          chmod +x "$executable"
+          if [[ "$TARGET" == macos-* ]]; then
+            test "$(lipo -archs "$executable")" = "$(uname -m)"
+            codesign --verify --strict "$executable"
+          fi
+          tests="$PWD/tests"
+          cd "$RUNNER_TEMP"
+          python "$tests/cli_smoke.py" "$executable"
+          python "$tests/faststart_smoke.py" "$executable" "${options[@]}"

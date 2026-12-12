@@ -4,9 +4,9 @@ This table records implemented behavior and the evidence required to expand each
 
 | Capability | Current implementation | Verification |
 | --- | --- | --- |
-| Probe RIFF/WAVE | Audio track and sample rate. Duration for basic PCM and IEEE float | Public API fixtures and native CLI on Windows x64 and Linux x64 |
-| Probe MP4/MOV metadata | ISO BMFF media handler, track time scale and duration | Public API fixtures and native CLI on Windows x64 and Linux x64 |
-| Relocate an MP4 movie box | Unfragmented self-contained MP4, `stco` and `co64`, including multiple `mdat` boxes | Native layout tests on Windows x64 and Linux x64. FFmpeg packet time-base, timestamp and SHA-256 comparison on Linux x64 |
+| Probe RIFF/WAVE | Audio track and sample rate. Duration for basic PCM and IEEE float | Public API fixtures and native CLI on Windows x64, Linux x64, and physical Android ARM64 and ARMv7 |
+| Probe MP4/MOV metadata | ISO BMFF media handler, track time scale and duration | Public API fixtures and native CLI on Windows x64, Linux x64, and physical Android ARM64 and ARMv7 |
+| Relocate an MP4 movie box | Unfragmented self-contained MP4, `stco` and `co64`, including multiple `mdat` boxes | Native layout tests on Windows x64, Linux x64, and physical Android ARM64 and ARMv7. FFmpeg packet time-base, timestamp and SHA-256 comparison on Linux x64 |
 | Stream MP4 fast-start output | Seekable input, 1 MiB copy buffer plus metadata, exclusive destination publication | Windows x64 and Linux x64 block-boundary and concurrent publication tests. FFmpeg packet comparison and end-to-end benchmark on Linux x64 |
 | General demux and mux | Pending | Per-container packet payload, time-base, sample order and duration comparison |
 | Codec encode and decode | Pending | Per-profile conformance and equivalently configured quality and speed checks |
