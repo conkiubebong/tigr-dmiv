@@ -6,6 +6,18 @@ _TS_PUSI: int = 0x4000
 _TS_PID_MASK: int = 0x00ff1f00
 
 
+def _ts_crc(section: list[int], count: int) -> int:
+    crc: int = 0xffffffff
+    for i in range(count):
+        crc ^= section[i] << 24
+        for bit in range(8):
+            top: int = crc >> 31
+            crc = (crc << 1) & 0xffffffff
+            if top != 0:
+                crc ^= 0x04c11db7
+    return crc
+
+
 def _ts_sync_offset(stride: int) -> int:
     return 4 if stride == 192 else 0
 

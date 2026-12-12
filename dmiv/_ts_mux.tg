@@ -1,0 +1,222 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._bmff import _Layout
+from ._media_input import _MediaInput
+from ._mp4 import _MAX_MP4_PACKETS, _memory_demux_layout
+from ._mp4_fragments import _FragmentState, _index_fragment
+from ._mp4_packets import Mp4Packet, Mp4PacketIndex, _MAX_CLOCK
+from ._mp4_ts_format import _TS_PCR_LEAD, _TsMuxTrack, _mux_track_clock, _read_ts_mux_tracks, _ts_decode_time, _ts_rescale
+from ._mkv_timeline import _clock_sum
+from ._ts_mux_packet import _TS_PMT, _TsWire, _mux_pat, _mux_pmt
+from ._ts_packets import _TS_PACKET
+from ._y4m_output import _Y4mSink
+
+
+_AAC_PES_TARGET: int = 2930
+_AAC_PES_CLOCK_SPAN: int = 8100
+
+
+def _ts_nal_length(source: _MediaInput, data: list[int], at: int, end: int, width: int) -> int:
+    if end - at < width:
+        raise ValueError("MPEG-TS remux encountered a truncated NAL length")
+    size: int = 0
+    for i in range(width):
+        size = (size << 8) | source.octet(data, at + i)
+    if size == 0 or size > end - at - width:
+        raise ValueError("MPEG-TS remux NAL length exceeds its sample")
+    return size
+
+
+def _annexb_payload_size(source: _MediaInput, data: list[int], at: int, end: int, width: int) -> int:
+    size: int = end - at
+    if width != 4:
+        while at < end:
+            at += width + _ts_nal_length(source, data, at, end, width)
+            size += 4 - width
+    return size
+
+
+class _TsMuxBuffers:
+    packet: list[int]
+    pes_header: list[int]
+    adts: list[int]
+    start_code: list[int]
+    avc_aud: list[int]
+    hevc_aud: list[int]
+    counters: list[int]
+
+    def __init__(self) -> None:
+        self.packet = []
+        self.packet.resize(_TS_PACKET)
+        self.pes_header = []
+        self.pes_header.resize(19)
+        self.adts = []
+        self.adts.resize(7)
+        self.start_code = [0, 0, 0, 1]
+        self.avc_aud = [0, 0, 0, 1, 0x09, 0xf0]
+        self.hevc_aud = [0, 0, 0, 1, 0x46, 0x01, 0x50]
+        self.counters = []
+        self.counters.resize(_TS_PMT + 1)
+
+
+def _mux_video_sample(source: _MediaInput, data: list[int], wire: _TsWire, scratch: _TsMuxBuffers,
+                      sink: _Y4mSink, track: _TsMuxTrack, sample: Mp4Packet, pts: int, dts: int,
+                      parameter_sets: list[int]) -> None:
+    at: int = sample.offset
+    end: int = at + sample.size
+    width: int = track.length_bytes
+    first: int = _ts_nal_length(source, data, at, end, width)
+    type_byte: int = source.octet(data, at + width)
+    hevc: bool = track.stream_type == 36
+    has_aud: bool = (type_byte >> 1) == 35 if hevc else (type_byte & 31) == 9
+    size: int = _annexb_payload_size(source, data, at, end, width)
+    if not has_aud:
+        size += 7 if hevc else 6
+    sets: int = len(parameter_sets) if track.cursor == 0 or (sample.sync and track.repeat_sets) else 0
+    wire.begin(scratch.packet, scratch.pes_header, scratch.counters, sink, track.pid,
+               track.stream_id, size + sets, pts, dts, sample.sync)
+    if has_aud:
+        wire.octets(scratch.packet, scratch.counters, sink, scratch.start_code, 0, 4)
+        wire.span(scratch.packet, scratch.counters, sink, source, data, at + width, first)
+        at += width + first
+    elif hevc:
+        wire.octets(scratch.packet, scratch.counters, sink, scratch.hevc_aud, 0, 7)
+    else:
+        wire.octets(scratch.packet, scratch.counters, sink, scratch.avc_aud, 0, 6)
+    if sets > 0:
+        wire.octets(scratch.packet, scratch.counters, sink, parameter_sets, 0, sets)
+    while at < end and not sink.over_budget:
+        count: int = _ts_nal_length(source, data, at, end, width)
+        at += width
+        if hevc and count < 2:
+            raise ValueError("MPEG-TS remux encountered a truncated HEVC NAL header")
+        wire.octets(scratch.packet, scratch.counters, sink, scratch.start_code, 0, 4)
+        wire.span(scratch.packet, scratch.counters, sink, source, data, at, count)
+        at += count
+    if not sink.over_budget:
+        wire.complete()
+
+
+def _write_adts(scratch: _TsMuxBuffers, track: _TsMuxTrack, size: int) -> None:
+    channel: int = track.channel_config
+    scratch.adts[0] = 255
+    scratch.adts[1] = 0xf1
+    scratch.adts[2] = 0x40 | (track.rate_index << 2) | (channel >> 2)
+    scratch.adts[3] = ((channel & 3) << 6) | (size >> 11)
+    scratch.adts[4] = (size >> 3) & 255
+    scratch.adts[5] = ((size & 7) << 5) | 31
+    scratch.adts[6] = 252
+
+
+def _mux_audio_pes(source: _MediaInput, data: list[int], wire: _TsWire, scratch: _TsMuxBuffers,
+                   sink: _Y4mSink, track: _TsMuxTrack, index: Mp4PacketIndex, pts: int) -> int:
+    start: int = track.cursor
+    first: Mp4Packet = index.packets[start]
+    size: int = first.size + 7
+    end: int = start + 1
+    frame_duration: int = _ts_rescale(1024, track.sample_rate)
+    # ADTS conveys sample count, so a PES can omit the individual timestamps
+    # while the source follows the same sample clock. Begin a new PES at gaps.
+    while end < len(index.packets):
+        following: Mp4Packet = index.packets[end]
+        new_size: int = size + following.size + 7
+        if new_size > _AAC_PES_TARGET:
+            break
+        expected: int = _ts_rescale((end - start) * 1024, track.sample_rate)
+        elapsed: int = _ts_rescale(following.pts - first.pts, index.timescale)
+        if expected + frame_duration > _AAC_PES_CLOCK_SPAN or abs(elapsed - expected) > 1:
+            break
+        size = new_size
+        end += 1
+    wire.begin(scratch.packet, scratch.pes_header, scratch.counters, sink, track.pid,
+               track.stream_id, size, pts, pts, False)
+    for i in range(start, end):
+        sample: Mp4Packet = index.packets[i]
+        _write_adts(scratch, track, sample.size + 7)
+        wire.octets(scratch.packet, scratch.counters, sink, scratch.adts, 0, 7)
+        wire.span(scratch.packet, scratch.counters, sink, source, data, sample.offset, sample.size)
+    if not sink.over_budget:
+        wire.complete()
+    return end
+
+
+def _mux_ts(video_source: _MediaInput, audio_source: _MediaInput, data: list[int], tracks: list[_TsMuxTrack],
+            indexes: list[Mp4PacketIndex], sink: _Y4mSink, sets: list[int]) -> None:
+    pids: list[int] = []
+    types: list[int] = []
+    pcr_pid: int = tracks[0].pid
+    first: int = _MAX_CLOCK
+    for i in range(len(tracks)):
+        track: _TsMuxTrack = tracks[i]
+        _mux_track_clock(track, indexes[i])
+        first = min(first, track.next_dts)
+        pids.append(track.pid)
+        types.append(track.stream_type)
+        if track.stream_type != 15:
+            pcr_pid = track.pid
+    pat: list[int] = _mux_pat()
+    pmt: list[int] = _mux_pmt(pids, types, pcr_pid)
+    scratch: _TsMuxBuffers = _TsMuxBuffers()
+    wire: _TsWire = _TsWire()
+    while not sink.over_budget:
+        chosen: int = -1
+        earliest: int = _MAX_CLOCK
+        for i in range(len(tracks)):
+            if tracks[i].cursor < len(indexes[i].packets) and (chosen < 0 or tracks[i].next_dts < earliest):
+                chosen = i
+                earliest = tracks[i].next_dts
+        if chosen < 0:
+            break
+        track_out: _TsMuxTrack = tracks[chosen]
+        index: Mp4PacketIndex = indexes[chosen]
+        sample: Mp4Packet = index.packets[track_out.cursor]
+        clock: int = _clock_sum(earliest, -first)
+        dts: int = _clock_sum(clock, _TS_PCR_LEAD)
+        raw_pts: int = _clock_sum(_ts_rescale(sample.pts, index.timescale), track_out.edit_offset)
+        pts: int = _clock_sum(_clock_sum(raw_pts, -first), _TS_PCR_LEAD)
+        video: bool = track_out.stream_type != 15
+        wire.tables_and_pcr(scratch.packet, scratch.counters, pat, pmt, pcr_pid,
+                            track_out.pid, clock, video and sample.sync, sink)
+        if sink.over_budget:
+            break
+        if video:
+            _mux_video_sample(video_source, data, wire, scratch, sink, track_out, sample, pts, dts, sets)
+            track_out.cursor += 1
+        else:
+            track_out.cursor = _mux_audio_pes(audio_source, data, wire, scratch, sink, track_out, index, pts)
+        if track_out.cursor < len(index.packets):
+            track_out.next_dts = _ts_decode_time(track_out, index, index.packets[track_out.cursor])
+
+
+def _buffer_mp4_ts(data: list[int], max_output: int) -> list[int]:
+    layout: _Layout = _memory_demux_layout(data)
+    fragments: _FragmentState = _FragmentState(_MAX_MP4_PACKETS)
+    sets: list[int] = []
+    tracks: list[_TsMuxTrack] = _read_ts_mux_tracks(data, layout.movie.start, layout.movie.end, layout, fragments, sets)
+    for i in range(len(layout.fragment_starts)):
+        at: int = layout.fragment_starts[i]
+        _index_fragment(data, at, layout.fragment_ends[i], at, layout, fragments)
+    source: _MediaInput = _MediaInput(len(data))
+    sink: _Y4mSink = _Y4mSink(max_output, "MPEG-TS remux exceeds its output budget", True)
+    _mux_ts(source, source, data, tracks, fragments.indexes, sink, sets)
+    if sink.over_budget:
+        empty: list[int] = []
+        return empty
+    return sink.take()
+
+
+def mp4_to_mpegts(data: list[int], max_output: int = 67108864) -> list[int]:
+    """Remux local MP4/MOV video and audio to single-program 188-byte MPEG-TS.
+
+    AVC and HEVC samples become Annex B. AAC-LC access units receive ADTS
+    headers. Supports conventional and in-file fragmented MP4 and MOV.
+    Preserves the relative presentation timestamps of simple normal-speed
+    edits and copies complete coded access units. Rejects unsupported tracks,
+    corrupt sample framing and exceeded output budgets with ValueError.
+    """
+    if max_output < 4 * _TS_PACKET:
+        raise ValueError("MPEG-TS output budget is too small for a program")
+    # Release the packet indexes and partial output before raising for a cap.
+    output: list[int] = _buffer_mp4_ts(data, max_output)
+    if len(output) == 0:
+        raise ValueError("MPEG-TS remux exceeds its output budget")
+    return output

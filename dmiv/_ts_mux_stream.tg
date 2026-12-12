@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._bmff import _Layout
+from ._media_stream import _PagedMediaInput
+from ._mp4 import _MAX_MP4_PACKETS
+from ._mp4_fragments import _FragmentState
+from ._mp4_ts_format import _TsMuxTrack, _read_ts_mux_tracks
+from ._stream import _COPY_BYTES, _read_demux_movie, _read_fragments, _scan_layout
+from ._ts_mux import _mux_ts
+from ._y4m_stream import _FileY4mSink
+
+
+_TS_AUDIO_PAGE: int = 131072
+_TS_MUX_BUFFER: int = 2 * _COPY_BYTES + _TS_AUDIO_PAGE
+
+
+def _write_mp4_ts(file: int, output: int, size: int, buffer: int,
+                  read: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
+    layout: _Layout = _scan_layout(file, size, buffer, read, False)
+    movie: list[int] = _read_demux_movie(file, buffer, layout, read)
+    fragments: _FragmentState = _FragmentState(_MAX_MP4_PACKETS)
+    sets: list[int] = []
+    tracks: list[_TsMuxTrack] = _read_ts_mux_tracks(movie, 0, len(movie), layout, fragments, sets)
+    _read_fragments(file, buffer, layout, fragments, read)
+    # Audio and video samples often live at opposite ends of a fragment.
+    # Decode-order interleaving must not evict either active input page.
+    video: _PagedMediaInput = _PagedMediaInput(file, size, buffer, read, _COPY_BYTES)
+    audio: _PagedMediaInput = _PagedMediaInput(file, size, buffer + _COPY_BYTES, read, _TS_AUDIO_PAGE)
+    sink: _FileY4mSink = _FileY4mSink(output, buffer + _COPY_BYTES + _TS_AUDIO_PAGE, write)
+    empty: list[int] = []
+    _mux_ts(video, audio, empty, tracks, fragments.indexes, sink, sets)
+    sink.flush()

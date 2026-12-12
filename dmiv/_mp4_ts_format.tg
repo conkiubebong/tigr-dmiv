@@ -1,0 +1,194 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._avc import _AvcConfig, _append_nal, _configuration
+from ._bmff import _Box, _Layout, _box, _read_box, _required_child, _visual_children, _visual_entry
+from ._mkv_timeline import _TrackEdit, _clock_sum, _track_edit
+from ._mkv_video import _MAX_VIDEO_CONFIG, _validate_hevc
+from ._mp4 import _collect_track_index
+from ._mp4_aac import _AacDescription, _read_aac_description
+from ._mp4_fragments import _FragmentState, _read_fragment_defaults
+from ._mp4_packets import Mp4Packet, Mp4PacketIndex, Mp4SampleDescription, _MAX_CLOCK
+
+
+_TS_VIDEO_CLOCK: int = 90000
+_TS_PCR_LEAD: int = 63000
+_MAX_TS_TRACKS: int = 32
+
+
+class _TsMuxTrack:
+    pid: int
+    stream_id: int
+    stream_type: int
+    length_bytes: int
+    repeat_sets: bool
+    rate_index: int
+    sample_rate: int
+    channel_config: int
+    edit_offset: int
+    decode_lead: int
+    cursor: int
+    next_dts: int
+
+    def __init__(self, pid: int) -> None:
+        self.pid = pid
+        self.stream_id = 0xe0
+        self.stream_type = 0
+        self.length_bytes = 0
+        self.repeat_sets = False
+        self.rate_index = 0
+        self.sample_rate = 0
+        self.channel_config = 0
+        self.edit_offset = 0
+        self.decode_lead = 0
+        self.cursor = 0
+        self.next_dts = 0
+
+
+def _ts_rescale(value: int, scale: int) -> int:
+    negative: bool = value < 0
+    if value == -_MAX_CLOCK - 1:
+        raise ValueError("MPEG-TS input clock is outside the supported range")
+    magnitude: int = -value if negative else value
+    whole: int = magnitude // scale
+    fraction: int = (((magnitude % scale) * _TS_VIDEO_CLOCK) + scale // 2) // scale
+    if whole > (_MAX_CLOCK - fraction) // _TS_VIDEO_CLOCK:
+        raise ValueError("MPEG-TS clock is outside the supported range")
+    result: int = whole * _TS_VIDEO_CLOCK + fraction
+    return -result if negative else result
+
+
+def _hevc_parameter_sets(data: list[int], record: _Box, track: _TsMuxTrack, sets: list[int]) -> None:
+    at: int = record.body
+    if record.end - at > _MAX_VIDEO_CONFIG:
+        raise ValueError("MPEG-TS HEVC configuration exceeds its budget")
+    _validate_hevc(data, record, track.repeat_sets)
+    track.length_bytes = 1 + (data[at + 21] & 3)
+    arrays: int = data[at + 22]
+    at += 23
+    for i in range(arrays):
+        kind: int = data[at] & 63
+        count: int = (data[at + 1] << 8) | data[at + 2]
+        at += 3
+        for j in range(count):
+            size: int = (data[at] << 8) | data[at + 1]
+            at += 2
+            if kind >= 32 and kind <= 34:
+                _append_nal(data, at, size, sets)
+            at += size
+
+
+def _video_ts_format(data: list[int], description: Mp4SampleDescription, origin: int,
+                     track: _TsMuxTrack, sets: list[int]) -> None:
+    kind: int = description.format
+    if kind == 0x61766331 or kind == 0x61766333: # avc1 or avc3
+        entry: _Box = _visual_entry(data, description.offset - origin, description.size)
+        children: _Box = _visual_children(entry)
+        avcc: _Box = _required_child(data, children, 0x61766343)
+        if avcc.end - avcc.body > _MAX_VIDEO_CONFIG:
+            raise ValueError("MPEG-TS AVC configuration exceeds its budget")
+        config: _AvcConfig = _configuration(data, description, origin)
+        track.length_bytes = config.length_bytes
+        count: int = len(config.parameter_sets)
+        sets.resize(count)
+        sets.copy_from(config.parameter_sets, 0, 0, count)
+        track.stream_type = 27
+        track.repeat_sets = kind == 0x61766331
+    elif kind == 0x68766331 or kind == 0x68657631: # hvc1 or hev1
+        hevc_entry: _Box = _visual_entry(data, description.offset - origin, description.size)
+        hevc_children: _Box = _visual_children(hevc_entry)
+        hvcc: _Box = _required_child(data, hevc_children, 0x68766343)
+        track.stream_type = 36
+        track.repeat_sets = kind == 0x68766331
+        _hevc_parameter_sets(data, hvcc, track, sets)
+    else:
+        raise ValueError("MPEG-TS remux supports AVC or HEVC video")
+
+
+def _audio_ts_format(data: list[int], description: Mp4SampleDescription, origin: int,
+                     track: _TsMuxTrack, audio_number: int) -> None:
+    aac: _AacDescription = _read_aac_description(data, description, origin)
+    rate_index: int = ((data[aac.start] & 7) << 1) | (data[aac.start + 1] >> 7)
+    if rate_index >= 13 or aac.frame_samples != 1024 or data[aac.start + 1] & 3 != 0:
+        raise ValueError("MPEG-TS ADTS requires AAC-LC with a standard sampling rate and 1024-sample frames")
+    track.stream_type = 15
+    track.stream_id = 0xc0 + audio_number
+    track.rate_index = rate_index
+    track.sample_rate = aac.sample_rate
+    track.channel_config = 7 if aac.channels == 8 else aac.channels
+
+
+def _configure_ts_track(data: list[int], movie: _Box, child: _Box, index: Mp4PacketIndex,
+                        origin: int, audio_number: int, fragmented: bool, sets: list[int]) -> _TsMuxTrack:
+    if len(index.descriptions) != 1:
+        raise ValueError("MPEG-TS remux requires one sample description per track")
+    track: _TsMuxTrack = _TsMuxTrack(256 + index.track_index)
+    desc: Mp4SampleDescription = index.descriptions[0]
+    if index.kind == "video":
+        _video_ts_format(data, desc, origin, track, sets)
+    elif index.kind == "audio":
+        _audio_ts_format(data, desc, origin, track, audio_number)
+    else:
+        raise ValueError("MPEG-TS remux requires supported audio and video tracks")
+    edit: _TrackEdit = _track_edit(data, movie, child, index.timescale, False, fragmented)
+    track.edit_offset = _ts_rescale(edit.lead_ns - edit.start_ns, 1000000000)
+    return track
+
+
+def _append_ts_track(data: list[int], movie: _Box, child: _Box, index: Mp4PacketIndex, origin: int,
+                     tracks: list[_TsMuxTrack], audio: int, video: bool, fragmented: bool,
+                     sets: list[int]) -> bool:
+    if video and index.kind == "video":
+        raise ValueError("MPEG-TS remux supports one video track per program")
+    track: _TsMuxTrack = _configure_ts_track(data, movie, child, index, origin, audio, fragmented, sets)
+    tracks.append(track)
+    return index.kind == "audio"
+
+
+def _read_ts_mux_tracks(data: list[int], movie_at: int, movie_end: int, layout: _Layout,
+                        fragments: _FragmentState, sets: list[int]) -> list[_TsMuxTrack]:
+    movie: _Box = _box(data, movie_at, movie_end)
+    origin: int = layout.movie.start - movie_at
+    fragmented: bool = _read_fragment_defaults(data, movie, layout, fragments)
+    tracks: list[_TsMuxTrack] = []
+    audio: int = 0
+    video: bool = False
+    child: _Box = _Box(0, 0, 0, 0)
+    at: int = movie.body
+    while at < movie.end:
+        _read_box(data, at, movie.end, child)
+        if child.kind == 0x7472616b: # trak
+            number: int = len(tracks)
+            if number >= _MAX_TS_TRACKS:
+                raise ValueError("MPEG-TS remux track limit exceeded")
+            _collect_track_index(data, child, layout, origin, number, fragments, fragmented)
+            if _append_ts_track(data, movie, child, fragments.indexes[number], origin, tracks, audio, video, fragmented, sets):
+                audio += 1
+            else:
+                video = True
+        at = child.end
+    if len(tracks) == 0:
+        raise ValueError("MPEG-TS remux requires at least one track")
+    return tracks
+
+
+def _mux_track_clock(track: _TsMuxTrack, index: Mp4PacketIndex) -> None:
+    if len(index.packets) == 0:
+        raise ValueError("MPEG-TS remux requires nonempty tracks")
+    before: int = -1
+    for i in range(len(index.packets)):
+        packet: Mp4Packet = index.packets[i]
+        if packet.size < 1 or packet.description != 1 or packet.dts < before:
+            raise ValueError("MPEG-TS remux requires nonempty packets in decode order")
+        before = packet.dts
+        if track.stream_type == 15:
+            if packet.size > 8184 or packet.pts != packet.dts:
+                raise ValueError("MPEG-TS AAC requires a valid ADTS frame size and one clock")
+        else:
+            dts: int = _ts_rescale(packet.dts, index.timescale)
+            pts: int = _ts_rescale(packet.pts, index.timescale)
+            track.decode_lead = max(track.decode_lead, _clock_sum(dts, -pts))
+    track.next_dts = _ts_decode_time(track, index, index.packets[0])
+
+
+def _ts_decode_time(track: _TsMuxTrack, index: Mp4PacketIndex, packet: Mp4Packet) -> int:
+    clock: int = _clock_sum(_ts_rescale(packet.dts, index.timescale), track.edit_offset)
+    return _clock_sum(clock, -track.decode_lead)

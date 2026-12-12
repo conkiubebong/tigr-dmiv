@@ -42,6 +42,7 @@ _H264_ENCODE: int = 25
 _TS_TRACKS: int = 26
 _TS_EXTRACT: int = 27
 _TS_PES: int = 28
+_REMUX_TS: int = 29
 
 def first_argument(args: list[str]) -> int:
     # Source runs and native Windows builds include an executable slot.
@@ -76,6 +77,7 @@ def command(args: list[str], first: int) -> int:
         print("       dmiv ts-tracks INPUT.ts [PROGRAM]")
         print("       dmiv ts-pes INPUT.ts PID")
         print("       dmiv ts-extract INPUT.ts PID OUTPUT")
+        print("       dmiv remux-ts INPUT.mp4 OUTPUT.ts")
         print("       dmiv h264-decode INPUT OUTPUT FPS_NUM FPS_DEN")
         print("       dmiv h264-encode INPUT.y4m OUTPUT.h264 [--keyint FRAMES]")
         print("       dmiv avc-decode INPUT TRACK OUTPUT FPS_NUM FPS_DEN")
@@ -146,6 +148,8 @@ def command(args: list[str], first: int) -> int:
         return _TS_PES
     if len(args) == first + 4 and args[first] == "ts-extract":
         return _TS_EXTRACT
+    if len(args) == first + 3 and args[first] == "remux-ts":
+        return _REMUX_TS
     if len(args) == first + 5 and args[first] == "h264-decode":
         return _H264_DECODE
     if len(args) == first + 6 and args[first] == "avc-decode":
@@ -603,7 +607,7 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             store_raster: Callable[[ImageRaster, str], None], decode_h264: Callable[[str, int, str, int, int], None],
             edit_y4m: Callable[[str, str, Y4mEdit], None], decode_flac: Callable[[str, str], None],
             encode_h264: Callable[[str, str, int], None], inspect_ts: Callable[[str, int, bool], None],
-            export_ts: Callable[[str, int, str], None]) -> int:
+            export_ts: Callable[[str, int, str], None], remux_ts: Callable[[str, str], None]) -> int:
     first: int = first_argument(args)
     action: int = command(args, first)
     if action == _HELP:
@@ -644,6 +648,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             inspect_ts(args[first + 1], ts_pid_number(args[first + 2]), True)
         elif action == _TS_EXTRACT:
             export_ts(args[first + 1], ts_pid_number(args[first + 2]), args[first + 3])
+        elif action == _REMUX_TS:
+            remux_ts(args[first + 1], args[first + 2])
         elif action == _H264_DECODE or action == _AVC_DECODE:
             _decode_h264(args, first, action, decode_h264)
         elif action == _Y4M_EDIT:

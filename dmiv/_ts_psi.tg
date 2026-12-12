@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 from ._media_input import _MediaInput
-from ._ts_packets import _TS_PACKET, _TS_PID_MASK, _TS_PUSI, _TsContinuity, _ts_discontinuity, _ts_header, _ts_payload_at, _ts_pid_bits, _ts_stride, _ts_sync_offset, _valid_ts_pid
+from ._ts_packets import _TS_PACKET, _TS_PID_MASK, _TS_PUSI, _TsContinuity, _ts_crc, _ts_discontinuity, _ts_header, _ts_payload_at, _ts_pid_bits, _ts_stride, _ts_sync_offset, _valid_ts_pid
 
 
 class MpegTsTrack:
@@ -53,19 +53,6 @@ class MpegTsProgram:
         return MpegTsTrack(self.program, self._entries[index * 2], self._entries[index * 2 + 1])
 
 
-def _check_crc(section: list[int], count: int) -> None:
-    crc: int = 0xffffffff
-    for i in range(count):
-        crc ^= section[i] << 24
-        for bit in range(8):
-            top: int = crc >> 31
-            crc = (crc << 1) & 0xffffffff
-            if top != 0:
-                crc ^= 0x04c11db7
-    if crc != 0:
-        raise ValueError("MPEG-TS program table CRC mismatch")
-
-
 class _TsSection:
     buffer: list[int]
     used: int
@@ -97,7 +84,8 @@ class _TsSection:
         # determines where the next program section begins.
         if self.buffer[0] != self.table:
             return -1
-        _check_crc(self.buffer, self.total)
+        if _ts_crc(self.buffer, self.total) != 0:
+            raise ValueError("MPEG-TS program table CRC mismatch")
         if self.buffer[5] & 1 == 0:
             return -1
         if self.buffer[6] > self.buffer[7]:

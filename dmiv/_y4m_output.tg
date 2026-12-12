@@ -9,20 +9,30 @@ class _Y4mSink:
     limit: int
     limit_error: str
     used: int
+    defer_budget: bool
+    over_budget: bool
 
-    def __init__(self, limit: int, limit_error: str = "buffered Y4M exceeds its output budget") -> None:
+    def __init__(self, limit: int, limit_error: str = "buffered Y4M exceeds its output budget",
+                 defer_budget: bool = False) -> None:
         self.storage = []
         output: list[int] = []
         self.storage.append(output)
         self.limit = limit
         self.limit_error = limit_error
         self.used = 0
+        self.defer_budget = defer_budget
+        self.over_budget = False
 
     def append(self, octets: list[int], start: int, count: int) -> None:
-        output: list[int] = self.storage[0]
         at: int = self.used
         if count > self.limit - at:
+            if self.defer_budget:
+                self.over_budget = True
+                return
             raise ValueError(self.limit_error)
+        if self.over_budget:
+            return
+        output: list[int] = self.storage[0]
         needed: int = at + count
         if needed > len(output):
             growth: int = len(output) + len(output) // 2

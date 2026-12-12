@@ -21,6 +21,7 @@ Extract the entire bundle. Open a terminal in the extracted directory and use `.
 ./dmiv ts-tracks broadcast.ts
 ./dmiv ts-pes broadcast.ts 512
 ./dmiv ts-extract broadcast.ts 512 video.h264
+./dmiv remux-ts movie.mp4 broadcast.ts
 ./dmiv avc-decode movie.mp4 0 video.y4m 30 1
 ./dmiv flac-decode recording.flac recording.wav
 ./dmiv y4m-edit video.y4m clip.y4m --trim 24 48 --crop 32 16 640 360 --flip-v
@@ -49,6 +50,11 @@ Layer compositing writes a straight-alpha RGBA PAM the size of the background. I
 stream. Use its decimal PID with `ts-pes` for raw presentation and decode
 clocks or with `ts-extract` to copy compressed bytes. Windows and Linux x64
 stream the copy. The other executables cap buffered output at 64 MiB.
+
+`remux-ts` writes a single MPEG-TS program from a local MP4 or MOV carrying
+H.264, HEVC or AAC-LC. It copies complete coded access units and writes
+program and clock information. Windows and Linux x64 use bounded I/O,
+and the other executables cap buffered output at 64 MiB.
 
 `y4m-edit` applies a lossless crop, zero-based frame trim or vertical flip to YUV4MPEG2. Align the crop origin to the chroma grid. Use progressive, vertically symmetric chroma layouts for flipping. The Windows and Linux x64 executables stream the edit. The portable entry point caps buffered output at 64 MiB.
 

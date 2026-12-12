@@ -1,0 +1,208 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._media_input import _MediaInput
+from ._ts_packets import _TS_PACKET, _ts_crc
+from ._y4m_output import _Y4mSink
+
+
+_TS_PMT: int = 4096
+_TS_CLOCK_MASK: int = 8589934591
+_TS_PCR_PERIOD: int = 8100
+_TS_PCR_LIMIT: int = 8999
+_TS_MEDIA_PCR_MIN: int = 3600
+_TS_TABLE_PERIOD: int = 9000
+
+
+def _finish_section(data: list[int]) -> None:
+    length: int = len(data) + 1
+    data[1] = 0xb0 | (length >> 8)
+    data[2] = length & 255
+    crc: int = _ts_crc(data, len(data))
+    for shift in range(24, -1, -8):
+        data.append((crc >> shift) & 255)
+
+
+def _mux_pat() -> list[int]:
+    result: list[int] = [0, 0, 0, 0, 1, 0xc1, 0, 0, 0, 1, 0xe0 | (_TS_PMT >> 8), _TS_PMT & 255]
+    _finish_section(result)
+    return result
+
+
+def _mux_pmt(pids: list[int], types: list[int], pcr_pid: int) -> list[int]:
+    result: list[int] = [2, 0, 0, 0, 1, 0xc1, 0, 0, 0xe0 | (pcr_pid >> 8), pcr_pid & 255, 0xf0, 0]
+    for i in range(len(pids)):
+        pid: int = pids[i]
+        result.append(types[i])
+        result.append(0xe0 | (pid >> 8))
+        result.append(pid & 255)
+        result.append(0xf0)
+        result.append(0)
+    _finish_section(result)
+    return result
+
+
+def _write_clock(header: list[int], at: int, clock: int, prefix: int) -> None:
+    ticks: int = clock & _TS_CLOCK_MASK
+    header[at] = (prefix << 4) | ((ticks >> 29) & 14) | 1
+    header[at + 1] = (ticks >> 22) & 255
+    header[at + 2] = ((ticks >> 14) & 254) | 1
+    header[at + 3] = (ticks >> 7) & 255
+    header[at + 4] = ((ticks << 1) & 254) | 1
+
+
+def _stuff(packet: list[int], start: int, end: int) -> None:
+    for i in range(start, end):
+        packet[i] = 255
+
+
+def _put_pcr(packet: list[int], clock: int) -> None:
+    value: int = clock & _TS_CLOCK_MASK
+    packet[6] = (value >> 25) & 255
+    packet[7] = (value >> 17) & 255
+    packet[8] = (value >> 9) & 255
+    packet[9] = (value >> 1) & 255
+    packet[10] = ((value & 1) << 7) | 0x7e
+    packet[11] = 0
+
+
+class _TsWire:
+    """Schedule PSI and PCR and write consecutive fragments of one PES unit."""
+
+    next_pcr: int
+    next_tables: int
+    pending_pcr: int
+    pid: int
+    left: int
+    space: int
+    start: bool
+    key: bool
+
+    def __init__(self) -> None:
+        self.next_pcr = 0
+        self.next_tables = 0
+        self.pending_pcr = -1
+        self.pid = 0
+        self.left = 0
+        self.space = 0
+        self.start = False
+        self.key = False
+
+    def _header(self, packet: list[int], pid: int, counter: int, mode: int, start: bool) -> None:
+        packet[0] = 0x47
+        packet[1] = (pid >> 8) | (0x40 if start else 0)
+        packet[2] = pid & 255
+        packet[3] = mode | counter
+
+    def _psi(self, packet: list[int], counters: list[int], pid: int, section: list[int], sink: _Y4mSink) -> None:
+        self._header(packet, pid, counters[pid], 0x10, True)
+        counters[pid] = (counters[pid] + 1) & 15
+        packet[4] = 0
+        packet.copy_from(section, 0, 5, len(section))
+        _stuff(packet, 5 + len(section), _TS_PACKET)
+        sink.append(packet, 0, _TS_PACKET)
+
+    def _pcr(self, packet: list[int], counters: list[int], pid: int, clock: int, sink: _Y4mSink) -> None:
+        self._header(packet, pid, (counters[pid] - 1) & 15, 0x20, False)
+        packet[4] = 183
+        packet[5] = 0x10
+        _put_pcr(packet, clock)
+        _stuff(packet, 12, _TS_PACKET)
+        sink.append(packet, 0, _TS_PACKET)
+
+    def tables_and_pcr(self, packet: list[int], counters: list[int], pat: list[int], pmt: list[int],
+                       pcr_pid: int, pid: int, clock: int, key: bool, sink: _Y4mSink) -> None:
+        self.pending_pcr = -1
+        if clock - min(self.next_pcr, self.next_tables) > _TS_CLOCK_MASK:
+            raise ValueError("MPEG-TS clock gap exceeds the 33-bit wrap interval")
+        while min(self.next_pcr, self.next_tables) <= clock and not sink.over_budget:
+            if self.next_tables <= self.next_pcr:
+                self._psi(packet, counters, 0, pat, sink)
+                self._psi(packet, counters, _TS_PMT, pmt, sink)
+                self.next_tables += _TS_TABLE_PERIOD
+            elif pid == pcr_pid and clock - (self.next_pcr - _TS_PCR_PERIOD) <= _TS_PCR_LIMIT:
+                self.pending_pcr = clock
+                self.next_pcr = clock + _TS_PCR_PERIOD
+            else:
+                self._pcr(packet, counters, pcr_pid, self.next_pcr, sink)
+                self.next_pcr += _TS_PCR_PERIOD
+        if pid == pcr_pid and self.pending_pcr < 0 and clock - (self.next_pcr - _TS_PCR_PERIOD) >= _TS_MEDIA_PCR_MIN:
+            self.pending_pcr = clock
+            self.next_pcr = clock + _TS_PCR_PERIOD
+        if key and clock - (self.next_tables - _TS_TABLE_PERIOD) > 0:
+            self._psi(packet, counters, 0, pat, sink)
+            self._psi(packet, counters, _TS_PMT, pmt, sink)
+            self.next_tables = clock + _TS_TABLE_PERIOD
+
+    def begin(self, packet: list[int], header: list[int], counters: list[int], sink: _Y4mSink,
+              pid: int, stream_id: int, payload: int, pts: int, dts: int, key: bool) -> None:
+        video: bool = stream_id == 0xe0
+        length: int = 0 if video else payload + 8
+        header[0] = 0
+        header[1] = 0
+        header[2] = 1
+        header[3] = stream_id
+        header[4] = length >> 8
+        header[5] = length & 255
+        header[6] = 0x84
+        header[7] = 0xc0 if video else 0x80
+        header[8] = 10 if video else 5
+        head_bytes: int = 9 + header[8]
+        _write_clock(header, 9, pts, 3 if video else 2)
+        if video:
+            _write_clock(header, 14, dts, 1)
+        self.pid = pid
+        self.left = head_bytes + payload
+        self.space = 0
+        self.start = True
+        self.key = key
+        self.octets(packet, counters, sink, header, 0, head_bytes)
+
+    def _open_packet(self, packet: list[int], counters: list[int], sink: _Y4mSink) -> None:
+        key: bool = self.start and self.key
+        with_pcr: bool = self.start and self.pending_pcr >= 0
+        count: int = min(self.left, 176 if with_pcr else (182 if key else 184))
+        adaptation: int = 184 - count
+        self._header(packet, self.pid, counters[self.pid], 0x30 if adaptation > 0 else 0x10, self.start)
+        counters[self.pid] = (counters[self.pid] + 1) & 15
+        if adaptation > 0:
+            packet[4] = adaptation - 1
+            if adaptation >= 2:
+                packet[5] = (0x40 if key else 0) | (0x10 if with_pcr else 0)
+                if with_pcr:
+                    _put_pcr(packet, self.pending_pcr)
+                    _stuff(packet, 12, adaptation + 4)
+                else:
+                    _stuff(packet, 6, adaptation + 4)
+        sink.append(packet, 0, 4 + adaptation)
+        self.space = count
+        self.start = False
+
+    def octets(self, packet: list[int], counters: list[int], sink: _Y4mSink, data: list[int], at: int, count: int) -> None:
+        if count > self.left:
+            raise ValueError("MPEG-TS PES payload exceeds its planned size")
+        while count > 0 and not sink.over_budget:
+            if self.space == 0:
+                self._open_packet(packet, counters, sink)
+            take: int = min(count, self.space)
+            sink.append(data, at, take)
+            at += take
+            count -= take
+            self.left -= take
+            self.space -= take
+
+    def span(self, packet: list[int], counters: list[int], sink: _Y4mSink, source: _MediaInput,
+             data: list[int], at: int, count: int) -> None:
+        if count > self.left:
+            raise ValueError("MPEG-TS PES payload exceeds its planned size")
+        while count > 0 and not sink.over_budget:
+            if self.space == 0:
+                self._open_packet(packet, counters, sink)
+            take: int = min(count, self.space)
+            sink.span(source, data, at, take)
+            at += take
+            count -= take
+            self.left -= take
+            self.space -= take
+
+    def complete(self) -> None:
+        if self.left != 0 or self.space != 0:
+            raise ValueError("MPEG-TS PES size disagrees with the written access unit")

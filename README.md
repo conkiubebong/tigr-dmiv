@@ -26,6 +26,7 @@ daomai build --release --strict --path . cli/linux.tg -o out/dmiv
 ./out/dmiv ts-tracks broadcast.ts
 ./out/dmiv ts-pes broadcast.ts 512
 ./out/dmiv ts-extract broadcast.ts 512 video.h264
+./out/dmiv remux-ts movie.mp4 broadcast.ts
 ./out/dmiv avc-decode movie.mp4 0 video.y4m 30000 1001
 ./out/dmiv flac-decode recording.flac recording.wav
 ./out/dmiv y4m-edit video.y4m clip.y4m --trim 24 48 --crop 32 16 640 360 --flip-v
@@ -85,7 +86,8 @@ Build with the checkout on the import path or place the complete `dmiv/` directo
 - `matroska_track_packets(data, track_index, max_packets=2000000)` returns a `MatroskaPacketIndex` with byte spans and presentation metadata in storage order. Each `MatroskaPacket` has `has_pts`, `pts_ns`, `duration_ns` and `discard_padding_ns`; a missing frame duration is −1. Malformed selected blocks and exceeded budgets raise `ValueError`.
 - `mpegts_tracks(data, program=0)` returns a `MpegTsProgram` with the initial program map. Use its `track_count()` and `track(index)` methods to read PID, stream type and codec label in map order.
 - `mpegts_pes_packets(data, pid, max_packets=1048576)` returns a `MpegTsPesIndex` with `packet_count()` and `packet(index)`. Each `MpegTsPesPacket` records the packet's transport sync offset, elementary byte count and raw 33-bit PTS and DTS at 90 kHz. Absent timestamps are −1.
-- `mpegts_extract(data, pid, max_output=67108864)` returns compressed elementary bytes for one PID. All MPEG-TS functions accept 188-, 192- and 204-byte packets and reject malformed selected structures or exceeded budgets with `ValueError`.
+- `mpegts_extract(data, pid, max_output=67108864)` returns compressed elementary bytes for one PID. The three MPEG-TS readers accept 188-, 192- and 204-byte packets and reject malformed selected structures or exceeded budgets with `ValueError`.
+- `mp4_to_mpegts(data, max_output=67108864)` remuxes local MP4/MOV bytes into a single program with 188-byte packets. It returns a new byte list and accepts conventional, fragmented and hybrid input with supported AVC, HEVC and AAC-LC tracks.
 - `mp4_to_matroska(data, media_clock=False, max_output=134217728)` returns a new Matroska byte list from supported video, AAC-LC, Opus and FLAC tracks. It borrows the MP4/MOV input and raises `ValueError` on unsupported structures or exhausted budgets.
 
 WAVE duration is derived for basic PCM, extensible integer PCM and IEEE float. Native FLAC probing reads sample rate, channels, bit depth and the declared sample count. ISO BMFF reports media-clock duration from track headers. Reported track duration omits edit-list effects and fragment durations. JPEG and PNG probe output contains an `image` object with the fields above. PNG probing validates the signature and IHDR without decoding pixels. See the [capability matrix](CAPABILITIES.md) for supported operations and verification.
@@ -187,6 +189,26 @@ aligned, unscrambled local files. The parser rejects unexplained continuity
 gaps on the selected PID and honors signaled restarts at PES boundaries.
 Network ingest, forward-error correction and program-map changes over time
 are outside this path. [MPEG-2 Systems](https://www.itu.int/rec/T-REC-H.222.0/)
+
+### Remux MP4 or MOV to MPEG-TS
+
+`dmiv remux-ts movie.mp4 broadcast.ts` writes a variable-rate transport
+stream with a program map and periodic PCR. It copies one AVC or HEVC
+video track and any AAC-LC tracks up to 32 tracks total. Audio-only and
+video-only files are supported. Video samples become Annex B access units.
+The writer repeats out-of-band parameter sets at sync samples and preserves
+in-band parameters. AAC-LC must use a standard ADTS frequency index and
+1,024-sample frames. Adjacent AAC frames with continuous sample clocks can
+share a PES unit. Run `ts-tracks` to discover the output PIDs.
+
+The writer applies the time offsets of simple normal-speed edit lists and
+shifts presentation clocks together. It advances video decode timestamps
+when signed composition offsets would place DTS after PTS. Complete coded
+access units are copied, including AAC priming and tail padding. Container
+rotation, arbitrary edits and gapless audio trim metadata are outside the
+conversion. Windows and Linux x64 index the source and write bounded
+blocks with exclusive publication. The other targets use full-file I/O
+with a 64 MiB output budget. [MPEG-2 Systems](https://www.itu.int/rec/T-REC-H.222.0/)
 
 ## Remux MP4 or MOV to Matroska
 
