@@ -74,7 +74,8 @@ def _track_edit(data: list[int], movie: _Box, track: _Box, timescale: int, media
     if count < 1 or count > 2 or table.end - table.body != 8 + count * stride:
         raise ValueError("Matroska remux requires one media edit and an optional leading gap")
     movie_clock: MediaTrack = MediaTrack()
-    _read_clock(data, _required_child(data, movie, 0x6d766864), movie_clock) # mvhd
+    header: _Box = _required_child(data, movie, 0x6d766864) # mvhd
+    _read_clock(data, header, movie_clock)
     for i in range(count):
         at: int = table.body + 8 + i * stride
         span: int = _u64_offset(data, at) if wide else _u32(data, at)

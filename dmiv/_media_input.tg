@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+class _MediaInput:
+    """Bounded input with an octet accessor that seekable hosts can override."""
+    size: int
+
+    def __init__(self, size: int) -> None:
+        self.size = size
+
+    def octet(self, data: list[int], at: int) -> int:
+        value: int = data[at]
+        if value < 0 or value > 255:
+            raise ValueError("media input contains a value outside the byte range")
+        return value

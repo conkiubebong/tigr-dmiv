@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-from ._ebml import _EbmlFloat, _EbmlInput, _Element, _ebml_ascii, _ebml_child, _ebml_positive_float, _ebml_uint, _scale_ebml_float
+from ._media_input import _MediaInput
+from ._ebml import _EbmlFloat, _Element, _ebml_ascii, _ebml_child, _ebml_positive_float, _ebml_uint, _scale_ebml_float
 
 
 class MatroskaTrack:
@@ -48,7 +49,7 @@ def _track_kind(value: int) -> str:
     return "unknown"
 
 
-def _read_video(source: _EbmlInput, data: list[int], video: _Element, track: MatroskaTrack) -> None:
+def _read_video(source: _MediaInput, data: list[int], video: _Element, track: MatroskaTrack) -> None:
     child: _Element = _Element()
     at: int = video.body
     while at < video.end:
@@ -60,7 +61,7 @@ def _read_video(source: _EbmlInput, data: list[int], video: _Element, track: Mat
         at = child.end
 
 
-def _read_audio(source: _EbmlInput, data: list[int], audio: _Element, track: MatroskaTrack) -> None:
+def _read_audio(source: _MediaInput, data: list[int], audio: _Element, track: MatroskaTrack) -> None:
     track.channels = 1
     track.sample_rate = 8000
     child: _Element = _Element()
@@ -78,7 +79,7 @@ def _read_audio(source: _EbmlInput, data: list[int], audio: _Element, track: Mat
         raise ValueError("invalid Matroska audio properties")
 
 
-def _read_track_entry(source: _EbmlInput, data: list[int], entry: _Element) -> MatroskaTrack:
+def _read_track_entry(source: _MediaInput, data: list[int], entry: _Element) -> MatroskaTrack:
     track: MatroskaTrack = MatroskaTrack()
     child: _Element = _Element()
     real: _EbmlFloat = _EbmlFloat()
@@ -127,7 +128,7 @@ def _read_track_entry(source: _EbmlInput, data: list[int], entry: _Element) -> M
     return track
 
 
-def _append_track(source: _EbmlInput, data: list[int], child: _Element, tracks: list[MatroskaTrack], seen: dict[int, bool]) -> None:
+def _append_track(source: _MediaInput, data: list[int], child: _Element, tracks: list[MatroskaTrack], seen: dict[int, bool]) -> None:
     if len(tracks) >= 4096:
         raise ValueError("Matroska track limit exceeded")
     track: MatroskaTrack = _read_track_entry(source, data, child)
@@ -137,7 +138,7 @@ def _append_track(source: _EbmlInput, data: list[int], child: _Element, tracks: 
     tracks.append(track)
 
 
-def _read_tracks(source: _EbmlInput, data: list[int], root: _Element, tracks: list[MatroskaTrack]) -> None:
+def _read_tracks(source: _MediaInput, data: list[int], root: _Element, tracks: list[MatroskaTrack]) -> None:
     child: _Element = _Element()
     seen: dict[int, bool] = {}
     at: int = root.body

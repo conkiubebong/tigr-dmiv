@@ -1,0 +1,327 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._media_input import _MediaInput
+
+
+_SEQUENCE_HEADER: int = 1
+_FRAME_HEADER: int = 3
+_TILE_GROUP: int = 4
+_FRAME: int = 6
+_TILE_LIST: int = 8
+_MAX_SEQUENCE_BYTES: int = 4096
+
+
+class _Av1Obu:
+    kind: int
+    body: int
+    end: int
+
+    def __init__(self) -> None:
+        self.kind = 0
+        self.body = 0
+        self.end = 0
+
+
+def _av1_obu(source: _MediaInput, data: list[int], at: int, end: int, has_lengths: bool, obu: _Av1Obu) -> None:
+    header: int = source.octet(data, at)
+    at += 1
+    if header & 129 != 0:
+        raise ValueError("invalid AV1 OBU header")
+    obu.kind = (header >> 3) & 15
+    if header & 4 != 0:
+        if at == end or source.octet(data, at) & 7 != 0:
+            raise ValueError("invalid AV1 OBU extension")
+        at += 1
+    if header & 2 == 0:
+        if has_lengths:
+            raise ValueError("av1C OBUs require explicit sizes")
+        obu.body = at
+        obu.end = end
+        return
+    size: int = 0
+    for i in range(8):
+        if at == end:
+            raise ValueError("truncated AV1 OBU size")
+        octet: int = source.octet(data, at)
+        at += 1
+        size |= (octet & 127) << (i * 7)
+        if octet < 128:
+            if size > end - at or size > 0xffffffff:
+                raise ValueError("AV1 OBU exceeds its containing sample")
+            obu.body = at
+            obu.end = at + size
+            return
+    raise ValueError("invalid AV1 OBU size")
+
+
+class _Av1Bits:
+    at: int
+
+    def __init__(self) -> None:
+        self.at = 0
+
+    def skip(self, data: list[int], width: int) -> None:
+        if self.at + width > len(data) * 8:
+            raise ValueError("truncated AV1 sequence header")
+        self.at += width
+
+    def take(self, data: list[int], width: int) -> int:
+        start: int = self.at
+        self.skip(data, width)
+        value: int = 0
+        while start < self.at:
+            n: int = min(self.at - start, 8 - (start & 7))
+            value = (value << n) | ((data[start >> 3] >> (8 - (start & 7) - n)) & ((1 << n) - 1))
+            start += n
+        return value
+
+    def clear_delays(self, data: list[int], width: int) -> None:
+        at: int = self.at
+        self.skip(data, width)
+        while at < self.at:
+            i: int = at >> 3
+            data[i] &= 255 ^ (128 >> (at & 7))
+            at += 1
+
+
+class _Av1Color:
+    feature_bits: int
+    primaries: int
+    transfer: int
+    matrix: int
+    full_range: bool
+
+    def __init__(self) -> None:
+        self.feature_bits = 0
+        self.primaries = 2
+        self.transfer = 2
+        self.matrix = 2
+        self.full_range = False
+
+
+class _Av1Sequence:
+    signature: list[int]
+    width: int
+    height: int
+    reduced: bool
+    profile_level: int
+    tier: int
+    color: _Av1Color
+
+    def __init__(self) -> None:
+        self.signature = []
+        self.width = 0
+        self.height = 0
+        self.reduced = False
+        self.profile_level = 0
+        self.tier = 0
+        self.color = _Av1Color()
+
+
+def _av1_operating_points(bits: _Av1Bits, data: list[int], seq: _Av1Sequence, profile: int) -> None:
+    delay_bits: int = 0
+    if bits.take(data, 1) != 0: # timing_info_present_flag
+        bits.skip(data, 64) # display tick and time scale
+        if bits.take(data, 1) != 0: # equal_picture_interval
+            leading: int = 0
+            while bits.take(data, 1) == 0:
+                leading += 1
+            if leading < 32:
+                bits.skip(data, leading)
+        if bits.take(data, 1) != 0: # decoder_model_info_present_flag
+            delay_bits = bits.take(data, 5) + 1
+            bits.skip(data, 42) # decoding tick and both time field widths
+    initial_delay: bool = bits.take(data, 1) != 0
+    operations: int = bits.take(data, 5) + 1
+    for i in range(operations):
+        bits.skip(data, 12) # operating_point_idc
+        level: int = bits.take(data, 5)
+        tier: int = bits.take(data, 1) if level > 7 else 0
+        if i == 0:
+            seq.profile_level = (profile << 5) | level
+            seq.tier = tier
+        if delay_bits > 0 and bits.take(data, 1) != 0:
+            # operating_parameters_info may vary between otherwise identical headers.
+            bits.clear_delays(data, 2 * delay_bits + 1)
+        if initial_delay and bits.take(data, 1) != 0:
+            bits.skip(data, 4)
+
+
+def _skip_av1_tools(bits: _Av1Bits, data: list[int], reduced: bool) -> None:
+    if not reduced and bits.take(data, 1) != 0:
+        bits.skip(data, 7) # frame identifier lengths
+    bits.skip(data, 3) # superblock size, filter intra and intra edge filter
+    if not reduced:
+        bits.skip(data, 4) # inter/intra compound, masked compound, warped motion, dual filter
+        order_hint: bool = bits.take(data, 1) != 0
+        if order_hint:
+            bits.skip(data, 2) # joint compound and reference frame motion vectors
+        screen_tools: bool = bits.take(data, 1) != 0
+        if not screen_tools:
+            screen_tools = bits.take(data, 1) != 0
+        if screen_tools and bits.take(data, 1) == 0:
+            bits.skip(data, 1) # seq_force_integer_mv
+        if order_hint:
+            bits.skip(data, 3) # order_hint_bits_minus_1
+    bits.skip(data, 3) # superres, CDEF and restoration
+
+
+def _av1_color(bits: _Av1Bits, data: list[int], profile: int, color: _Av1Color) -> None:
+    high: int = bits.take(data, 1)
+    twelve: int = bits.take(data, 1) if profile == 2 and high != 0 else 0
+    mono: int = bits.take(data, 1) if profile != 1 else 0
+    if bits.take(data, 1) != 0:
+        color.primaries = bits.take(data, 8)
+        color.transfer = bits.take(data, 8)
+        color.matrix = bits.take(data, 8)
+    else:
+        color.primaries = 2
+        color.transfer = 2
+        color.matrix = 2
+    x: int = 0
+    y: int = 0
+    position: int = 0
+    if mono != 0:
+        color.full_range = bits.take(data, 1) != 0
+        x = 1
+        y = 1
+    elif color.primaries == 1 and color.transfer == 13 and color.matrix == 0:
+        color.full_range = True
+        bits.skip(data, 1) # separate_uv_delta_q
+    else:
+        color.full_range = bits.take(data, 1) != 0
+        if profile == 0:
+            x = 1
+            y = 1
+        elif profile == 2:
+            x = bits.take(data, 1) if twelve != 0 else 1
+            if x != 0 and twelve != 0:
+                y = bits.take(data, 1)
+        if x != 0 and y != 0:
+            position = bits.take(data, 2)
+            if position == 3:
+                raise ValueError("reserved AV1 chroma position")
+        bits.skip(data, 1) # separate_uv_delta_q
+    color.feature_bits = (high << 6) | (twelve << 5) | (mono << 4) | (x << 3) | (y << 2) | position
+
+
+def _parse_av1_sequence(data: list[int], seq: _Av1Sequence) -> None:
+    bits: _Av1Bits = _Av1Bits()
+    profile: int = bits.take(data, 3)
+    still: bool = bits.take(data, 1) != 0
+    seq.reduced = bits.take(data, 1) != 0
+    if profile > 2 or (seq.reduced and not still):
+        raise ValueError("invalid AV1 sequence profile or still picture header")
+    if seq.reduced:
+        seq.profile_level = (profile << 5) | bits.take(data, 5)
+        seq.tier = 0
+    else:
+        _av1_operating_points(bits, data, seq, profile)
+    width: int = bits.take(data, 4) + 1
+    height: int = bits.take(data, 4) + 1
+    seq.width = bits.take(data, width) + 1
+    seq.height = bits.take(data, height) + 1
+    _skip_av1_tools(bits, data, seq.reduced)
+    _av1_color(bits, data, profile, seq.color)
+    bits.skip(data, 1) # film_grain_params_present
+    if bits.take(data, 1) != 1:
+        raise ValueError("missing AV1 sequence trailing bit")
+    while bits.at < len(data) * 8:
+        if bits.take(data, min(8, len(data) * 8 - bits.at)) != 0:
+            raise ValueError("invalid AV1 sequence trailing bits")
+
+
+def _remember_av1_sequence(source: _MediaInput, data: list[int], obu: _Av1Obu, sequence: _Av1Sequence) -> None:
+    end: int = obu.end
+    if end - obu.body > _MAX_SEQUENCE_BYTES:
+        raise ValueError("AV1 sequence header exceeds its budget")
+    # Optional zero padding after the trailing one bit is not sequence state.
+    while end > obu.body and source.octet(data, end - 1) == 0:
+        end -= 1
+    size: int = end - obu.body
+    if size == 0:
+        raise ValueError("empty AV1 sequence header")
+    header: list[int] = []
+    header.resize(size)
+    for i in range(size):
+        header[i] = source.octet(data, obu.body + i)
+    if len(sequence.signature) != 0:
+        parsed: _Av1Sequence = _Av1Sequence()
+        _parse_av1_sequence(header, parsed)
+        if size != len(sequence.signature):
+            raise ValueError("AV1 sequence changes within the Matroska track")
+        for j in range(size):
+            if header[j] != sequence.signature[j]:
+                raise ValueError("AV1 sequence changes within the Matroska track")
+    else:
+        _parse_av1_sequence(header, sequence)
+        sequence.signature = header
+
+
+def _av1_config(data: list[int], sequence: _Av1Sequence) -> None:
+    if len(data) < 4 or data[0] != 0x81 or data[1] >> 5 > 2 or data[3] & 224 != 0 \
+            or (data[3] & 16 == 0 and data[3] & 15 != 0):
+        raise ValueError("invalid av1C decoder configuration")
+    source: _MediaInput = _MediaInput(len(data))
+    obu: _Av1Obu = _Av1Obu()
+    at: int = 4
+    while at < len(data):
+        _av1_obu(source, data, at, len(data), True, obu)
+        if obu.kind == _SEQUENCE_HEADER:
+            if at != 4:
+                raise ValueError("AV1 sequence header must be first in av1C")
+            _remember_av1_sequence(source, data, obu, sequence)
+        elif obu.kind == _FRAME or obu.kind == _FRAME_HEADER or obu.kind == _TILE_GROUP or obu.kind == _TILE_LIST:
+            raise ValueError("av1C contains coded frame data")
+        at = obu.end
+
+
+class _Av1Sample:
+    obu: _Av1Obu
+    sync: bool
+    block_group: bool
+
+    def __init__(self) -> None:
+        self.obu = _Av1Obu()
+        self.sync = False
+        self.block_group = False
+
+
+def _inspect_av1_sample(source: _MediaInput, data: list[int], at: int, end: int,
+                        sequence: _Av1Sequence, result: _Av1Sample) -> None:
+    has_sequence: bool = False
+    found_frame: bool = False
+    first_frame: int = 0
+    first_key: bool = False
+    first_full_frame_key: bool = True
+    found_full_frame: bool = False
+    intra_header: bool = False
+    tiles: bool = False
+    obu: _Av1Obu = result.obu
+    while at < end:
+        _av1_obu(source, data, at, end, False, obu)
+        if obu.kind == _SEQUENCE_HEADER:
+            _remember_av1_sequence(source, data, obu, sequence)
+            if not found_frame:
+                has_sequence = True
+        elif obu.kind == _FRAME or obu.kind == _FRAME_HEADER:
+            if obu.body == obu.end or len(sequence.signature) == 0:
+                raise ValueError("AV1 frame requires a sequence header")
+            initial: int = source.octet(data, obu.body) >> 4
+            shown_key: bool = sequence.reduced or initial == 1
+            if not found_frame:
+                found_frame = True
+                first_frame = obu.kind
+                first_key = shown_key
+            if obu.kind == _FRAME and not found_full_frame:
+                found_full_frame = True
+                first_full_frame_key = shown_key
+            if obu.kind == _FRAME_HEADER and not sequence.reduced and initial >> 1 == 2:
+                intra_header = True
+        elif obu.kind == _TILE_GROUP and first_frame == _FRAME_HEADER and not found_full_frame:
+            tiles = True
+        elif obu.kind == _TILE_LIST:
+            raise ValueError("AV1 tile lists are invalid in MP4 samples")
+        at = obu.end
+    result.sync = has_sequence and first_key and first_full_frame_key \
+        and (first_frame == _FRAME or tiles) and not intra_header
+    result.block_group = intra_header or (result.sync and first_frame == _FRAME_HEADER)

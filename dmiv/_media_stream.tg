@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from ._media_input import _MediaInput
+
+
+class _PagedMediaInput(_MediaInput):
+    source: int
+    buffer: int
+    start: int
+    end: int
+    page: int
+    read_at: Callable[[int, int, int, int], None]
+
+    def __init__(self, source: int, size: int, buffer: int, read_at: Callable[[int, int, int, int], None], page: int) -> None:
+        super().__init__(size)
+        self.source = source
+        self.buffer = buffer
+        self.start = 0
+        self.end = 0
+        self.page = page
+        self.read_at = read_at
+
+    def octet(self, data: list[int], at: int) -> int:
+        if at < self.start or at >= self.end:
+            count: int = min(self.size - at, self.page)
+            self.read_at(self.source, self.buffer, at, count)
+            self.start = at
+            self.end = at + count
+        return mem.read_u8(self.buffer + at - self.start)

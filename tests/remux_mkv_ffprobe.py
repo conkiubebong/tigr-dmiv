@@ -285,6 +285,64 @@ def verify_video_mappings(dmiv, ffmpeg, ffprobe):
             print(f"{source.name}: {count} packet hashes and clocks, {frame_count} exact {pixel_format} frames")
 
 
+def av1_fixtures(ffmpeg, root):
+    source = [ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=128x96:rate=12"]
+    codec = ["-c:v", "libaom-av1", "-cpu-used", "8", "-g", "6", "-threads", "1", "-row-mt", "0"]
+    regular = root / "av1-aac.mp4"
+    execute(*source, "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+            "-t", "1.5", *codec, "-lag-in-frames", "8", "-c:a", "aac", regular)
+    yield regular, 18
+
+    for flags, label in (("+delay_moov", "delayed"), ("+empty_moov", "early")):
+        fragments = root / f"av1-main10-{label}.mp4"
+        execute(*source, "-frames:v", "12", *codec, "-pix_fmt", "yuv420p10le", "-lag-in-frames", "0",
+                "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
+                "-movflags", "+frag_keyframe+default_base_moof" + flags, "-use_editlist", "0", fragments)
+        yield fragments, 12
+
+    high = root / "av1-profile2.mp4"
+    execute(*source, "-frames:v", "6", *codec, "-pix_fmt", "yuv444p12le", "-lag-in-frames", "0", high)
+    yield high, 6
+
+    still = root / "av1-reduced-still.mp4"
+    execute(*source, "-frames:v", "1", *codec, "-still-picture", "1", still)
+    yield still, 1
+
+
+def verify_av1(dmiv, ffmpeg, ffprobe):
+    with TemporaryDirectory(prefix="mkv-av1-") as directory:
+        for source, frames in av1_fixtures(ffmpeg, Path(directory)):
+            destination = source.with_suffix(".mkv")
+            reference = observe(ffprobe, source)
+            execute(dmiv, "remux-mkv", source, destination)
+            candidate = observe(ffprobe, destination)
+            old, new = reference["streams"][0], candidate["streams"][0]
+            assert old["codec_name"] == new["codec_name"] == "av1"
+            assert (old["width"], old["height"]) == (new["width"], new["height"]) == (128, 96)
+            assert old["pix_fmt"] == new["pix_fmt"]
+            # Some FFmpeg versions reconstruct decoder data for an empty on-disk av1C.
+            mp4 = source.read_bytes()
+            box_type = mp4.index(b"av1C")
+            config_present = int.from_bytes(mp4[box_type - 4:box_type], "big") > 8
+            if not config_present:
+                assert new["extradata_size"] == 4
+            count, priming = check_packets(reference, candidate, compare_private=config_present)
+            pixel = old["pix_fmt"]
+            frame_span = {"yuv420p": 128 * 96 * 3 // 2, "yuv420p10le": 128 * 96 * 3, "yuv444p12le": 128 * 96 * 6}
+            pictures = decode(ffmpeg, source, False, "video", pixel_format=pixel)
+            decoded = decode(ffmpeg, destination, False, "video", pixel_format=pixel)
+            assert len(decoded) == frames * frame_span[pixel] and decoded == pictures
+            if len(reference["streams"]) == 2:
+                check_audio_pcm(reference, candidate, decode(ffmpeg, source, False, "audio"),
+                                decode(ffmpeg, destination, False, "audio"), priming, 704)
+            if frames > 1:
+                seek = ("-seek_timestamp", "1", "-ss", "0.27")
+                old_seek = decode(ffmpeg, source, False, "video", *seek, pixel_format=pixel)
+                new_seek = decode(ffmpeg, destination, False, "video", *seek, pixel_format=pixel)
+                assert old_seek and old_seek == new_seek, (source.name, len(old_seek), len(new_seek))
+            print(f"{source.name}: {count} AV1/AAC packet hashes and clocks, {frames} exact {pixel} frames")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("dmiv", "ffmpeg", "ffprobe"):
@@ -294,3 +352,4 @@ if __name__ == "__main__":
     verify(*tools)
     verify_fragments(*tools)
     verify_video_mappings(*tools)
+    verify_av1(*tools)

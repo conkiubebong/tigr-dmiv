@@ -393,6 +393,96 @@ def check_video_mappings(dmiv, source, destination, exclusive):
     ]
 
 
+
+def av1_obu(kind, payload, explicit=True):
+    if not explicit:
+        return bytes((kind << 3,)) + payload
+    count = len(payload)
+    length = bytearray()
+    while count >= 128:
+        length.append((count & 127) | 128)
+        count >>= 7
+    length.append(count)
+    return bytes(((kind << 3) | 2,)) + length + payload
+
+
+def av1_sequence(width=96, reduced=False, delay=0):
+    # Profile 0, one operating point and 4:2:0. The regular header carries
+    # an optional decoder model with differently permitted buffer delays.
+    fields = [(0, 3), (int(reduced), 1), (int(reduced), 1)]
+    if reduced:
+        fields += [(0, 5)]
+    elif delay:
+        fields += [(1, 1), (1, 32), (12, 32), (0, 1), (1, 1),
+                   (3, 5), (1, 32), (3, 5), (3, 5), (0, 1), (0, 5),
+                   (0, 12), (0, 5), (1, 1), (delay, 4), (1, 4), (0, 1)]
+    else:
+        fields += [(0, 1), (0, 1), (0, 5), (0, 12), (0, 5)]
+    fields += [(6, 4), (5, 4), (width - 1, 7), (63, 6)]
+    if not reduced:
+        fields += [(0, 1)]
+    fields += [(0, 3)]
+    if not reduced:
+        fields += [(0, 5), (0, 2)]
+    # No optional coding tools, 8-bit CICP defaults, limited range, and trailing bits.
+    fields += [(0, 3), (0, 1), (0, 1), (0, 1), (0, 1), (0, 2), (0, 1), (0, 1), (1, 1)]
+    bits = "".join(f"{value:0{width}b}" for value, width in fields)
+    bits += "0" * (-len(bits) % 8)
+    return av1_obu(1, int(bits, 2).to_bytes(len(bits) // 8, "big"))
+
+
+def check_av1_mapping(dmiv, source, destination):
+    base = bytes.fromhex("81000c00")
+    header = av1_sequence(delay=1)
+    repeated = av1_sequence(delay=2)
+    frame = av1_obu(6, b"\x10coded")
+    inter = av1_obu(6, b"\x30inter", explicit=False)
+    split = repeated + av1_obu(3, b"\x10header") + av1_obu(4, b"tiles")
+    intra = av1_obu(3, b"\x50header") + av1_obu(4, b"tiles")
+    payloads = [header + frame, inter, split, intra]
+    entry = visual_entry(b"av01", box(b"av1C", base + header))
+    source.write_bytes(fixture(payloads, descriptions=[entry]))
+    expect_success(dmiv, source, destination)
+    probe, = read_json(dmiv, "probe", destination)
+    video, = probe["tracks"]
+    assert (video["codec"], video["width"], video["height"]) == ("V_AV1", 96, 64)
+    _, config, *packets = read_json(dmiv, "packets", destination, "0")
+    data = destination.read_bytes()
+    offset = config["offset"]
+    assert data[offset:offset + config["size"]] == base + header
+    assert [packet["sync"] for packet in packets] == [True, False, True, False]
+    assert [packet["pts"] for packet in packets] == [0, 100_000_000, 200_000_000, 300_000_000]
+    for packet, payload in zip(packets, payloads, strict=True):
+        start = packet["offset"]
+        assert data[start:start + packet["size"]] == payload
+    _, segment, segment_end = field(data, 0, len(data), 0x18538067)
+    groups = [(start, stop) for kind, _, body, end in elements(data, segment, segment_end) if kind == 0x1f43b675
+              for nested, _, start, stop in elements(data, body, end) if nested == 0xa0]
+    assert len(groups) == 2
+    key, dependent = groups
+    assert [item[0] for item in elements(data, *key)] == [0x9b, 0xa1]
+    assert read_uint(data, *dependent, 0xfb) == 0
+    destination.unlink()
+
+    still = av1_sequence(reduced=True)
+    missing = visual_entry(b"av01", box(b"av1C"))
+    check_video_copy(dmiv, source, destination, missing, [still + frame], "V_AV1", base)
+    wrong = visual_entry(b"av01", box(b"av1C", base[:2] + b"\x4c\0" + header))
+    return [
+        (fixture([frame], descriptions=[missing]), b"requires a sequence header"),
+        (fixture([header + frame], descriptions=[wrong]), b"av1C does not agree"),
+        (fixture([av1_sequence(width=95) + frame], descriptions=[missing]), b"coded dimensions do not agree"),
+        (fixture([header + frame, av1_sequence(width=95, delay=1) + frame], descriptions=[entry]),
+         b"AV1 sequence changes"),
+        (fixture([header + frame, b"\x32\x80"], descriptions=[entry]), b"truncated AV1 OBU size"),
+        (fixture([header + frame, b"\x32\x04\xff"], descriptions=[entry]), b"AV1 OBU exceeds"),
+        (fixture([header + frame], descriptions=[visual_entry(b"av01", box(b"av1C", base + header + header))]),
+         b"AV1 sequence header must be first"),
+        (fixture([header + frame], descriptions=[visual_entry(b"av01", box(b"av1C", base + b"\x28\x80"))]),
+         b"av1C OBUs require explicit sizes"),
+    ]
+
+
 def check(dmiv, sparse, exclusive):
     with TemporaryDirectory(prefix="DMIV remux ") as folder:
         root = Path(folder)
@@ -428,8 +518,9 @@ def check(dmiv, sparse, exclusive):
         check_missing_durations(dmiv, source, destination)
         check_audio_padding(dmiv, source, destination)
         video_errors = check_video_mappings(dmiv, source, destination, exclusive)
+        av1_errors = check_av1_mapping(dmiv, source, destination)
         invalid = [
-            (fixture(samples[:1], descriptions=[visual_entry(b"av01")]), b"unsupported MP4 video sample entry"),
+            (fixture(samples[:1], descriptions=[visual_entry(b"mp4v")]), b"unsupported MP4 video sample entry"),
             (fixture(samples[:1], descriptions=[sample_entry(), sample_entry()]), b"one sample description"),
             (fixture(samples[:1], descriptions=[sample_entry(aspect=(0, 1))]), b"aspect ratio"),
             (fragment_initialization(), b"nonempty tracks"),
@@ -442,6 +533,7 @@ def check(dmiv, sparse, exclusive):
         ]
         invalid.extend((fixture([sample], descriptions=[entry]), diagnostic)
                        for entry, sample, diagnostic in video_errors)
+        invalid.extend(av1_errors)
         for bad, expected in invalid:
             source.write_bytes(bad)
             check = subprocess.run([dmiv, "remux-mkv", source, destination], capture_output=True, timeout=30)

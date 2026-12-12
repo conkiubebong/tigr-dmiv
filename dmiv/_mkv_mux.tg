@@ -3,7 +3,8 @@ from ._bmff import _Box, _Layout, _box, _read_box, _u32
 from ._ebml import _SEGMENT, _CLUSTER
 from ._ebml_write import _append_be, _append_bytes, _patch_element_size, _write_element, _write_uint
 from ._matroska_write import _MuxFormat, _mkv_cue, _mkv_document_header, _mkv_frame_header, _mkv_seek_head, _mkv_segment_info, _mkv_track_entry
-from ._mkv_video import _PRORES_PREFIX, _check_prores_prefix, _read_mux_video
+from ._media_input import _MediaInput
+from ._mkv_video import _PRORES_PREFIX, _check_prores_prefix, _prepare_av1_track, _read_mux_video
 from ._mkv_timeline import _FrameTime, _TrackEdit, _clock_sum, _map_frame_time, _media_ns, _mkv_ticks, _track_edit
 from ._mp4 import _MAX_MP4_PACKETS, _collect_track_index, _memory_demux_layout
 from ._mp4_packets import Mp4Packet, Mp4PacketIndex, Mp4SampleDescription
@@ -43,6 +44,7 @@ class _MuxTrack:
     next_dts: int
     trim_aac_tail: bool
     tail_padding_ns: int
+    block_groups: list[int]
 
     def __init__(self, format: _MuxFormat, edit: _TrackEdit, trim_aac_tail: bool) -> None:
         self.format = format
@@ -52,6 +54,7 @@ class _MuxTrack:
         self.next_dts = 0
         self.trim_aac_tail = trim_aac_tail
         self.tail_padding_ns = 0
+        self.block_groups = []
 
 
 def _mux_track(data: list[int], movie: _Box, child: _Box, index: Mp4PacketIndex, origin: int,
@@ -256,7 +259,8 @@ def _mux_sample(plan: _MkvPlan, writer: _ClusterWriter, track: _MuxTrack, index:
         if random_access:
             _mkv_cue(writer.cues, pts, number, writer.cluster_at)
             writer.last_cue = pts
-    duration: int = _mkv_ticks(time.duration) if (time.duration != track.default_ns or time.padding != 0) else -1
+    force_group: bool = len(track.block_groups) > 0 and track.block_groups[track.cursor >> 5] & (1 << (track.cursor & 31)) != 0
+    duration: int = _mkv_ticks(time.duration) if (force_group or time.duration != track.default_ns or time.padding != 0) else -1
     start: int = len(plan.framing)
     skip: int = track.format.frame_prefix
     payload: int = packet.size - skip
@@ -299,6 +303,13 @@ def _mkv_track_header(tracks: list[_MuxTrack], timeline: _Timeline) -> list[int]
     return result
 
 
+def _inspect_av1_tracks(tracks: list[_MuxTrack], indexes: list[Mp4PacketIndex], source: _MediaInput, data: list[int]) -> None:
+    for i in range(len(tracks)):
+        track: _MuxTrack = tracks[i]
+        if track.format.codec == "V_AV1":
+            _prepare_av1_track(track.format, indexes[i].packets, track.block_groups, source, data)
+
+
 def _make_remux_plan(tracks: list[_MuxTrack], indexes: list[Mp4PacketIndex]) -> _MkvPlan:
     timeline: _Timeline = _mux_timeline(tracks, indexes)
     max_end: int = _clock_sum(timeline.end, timeline.shift)
@@ -337,6 +348,8 @@ def _portable_remux(data: list[int], media_clock: bool, max_output: int) -> list
     for i in range(len(layout.fragment_starts)):
         at: int = layout.fragment_starts[i]
         _index_fragment(data, at, layout.fragment_ends[i], at, layout, fragments)
+    reader: _MediaInput = _MediaInput(len(data))
+    _inspect_av1_tracks(tracks, fragments.indexes, reader, data)
     plan: _MkvPlan = _make_remux_plan(tracks, fragments.indexes)
     if plan.total_size > max_output:
         return []

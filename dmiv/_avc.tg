@@ -40,7 +40,8 @@ def _avc_entry(data: list[int], desc: Mp4SampleDescription, origin: int) -> _Box
 
 
 def _avc_record(data: list[int], entry: _Box) -> _Box:
-    return _required_child(data, _visual_children(entry), 0x61766343) # avcC
+    children: _Box = _visual_children(entry)
+    return _required_child(data, children, 0x61766343) # avcC
 
 def _configuration(data: list[int], desc: Mp4SampleDescription, origin: int) -> _AvcConfig:
     entry: _Box = _avc_entry(data, desc, origin)

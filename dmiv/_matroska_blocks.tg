@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-from ._ebml import _CLUSTER, _EBML_HEADER, _MAX_INT, _SEGMENT, _EbmlInput, _Element, _Vint, _ebml_child, _ebml_element, _ebml_int, _ebml_uint, _ebml_vint, _scale_ebml_float
+from ._media_input import _MediaInput
+from ._ebml import _CLUSTER, _EBML_HEADER, _MAX_INT, _SEGMENT, _Element, _Vint, _ebml_child, _ebml_element, _ebml_int, _ebml_uint, _ebml_vint, _scale_ebml_float
 from ._matroska_tracks import MatroskaTrack
 
 _INFO: int = 0x1549a966
@@ -87,7 +88,7 @@ def _segment_boundary(kind: int) -> bool:
     return kind == 0x114d9b74 or kind == 0x1c53bb6b or kind == 0x1941a469 or kind == 0x1043a770 or kind == 0x1254c367
 
 
-def _skip_unknown_cluster(source: _EbmlInput, data: list[int], at: int, end: int, child: _Element) -> int:
+def _skip_unknown_cluster(source: _MediaInput, data: list[int], at: int, end: int, child: _Element) -> int:
     while at < end:
         _ebml_element(source, data, at, end, child)
         if _segment_boundary(child.kind):
@@ -129,7 +130,7 @@ def _presentation_time(cluster: int, relative: int, reader: _BlockReader) -> int
     return _clock_add(ticks_ns, -reader.codec_delay)
 
 
-def _lace_sizes(source: _EbmlInput, data: list[int], at: int, end: int, mode: int, reader: _BlockReader) -> int:
+def _lace_sizes(source: _MediaInput, data: list[int], at: int, end: int, mode: int, reader: _BlockReader) -> int:
     reader.sizes.clear()
     if mode == 0:
         reader.sizes.append(end - at)
@@ -188,7 +189,7 @@ def _require_packet_room(count: int, reader: _BlockReader, index: MatroskaPacket
         raise ValueError("Matroska packet limit exceeded")
 
 
-def _read_block_number(source: _EbmlInput, data: list[int], at: int, end: int, out: _Vint) -> int:
+def _read_block_number(source: _MediaInput, data: list[int], at: int, end: int, out: _Vint) -> int:
     _ebml_vint(source, data, at, end, 8, out)
     at += out.width
     if out.value == 0 or end - at < 3:
@@ -196,7 +197,7 @@ def _read_block_number(source: _EbmlInput, data: list[int], at: int, end: int, o
     return at
 
 
-def _append_block(source: _EbmlInput, data: list[int], at: int, end: int, cluster_time: int, simple: bool,
+def _append_block(source: _MediaInput, data: list[int], at: int, end: int, cluster_time: int, simple: bool,
                   sync: bool, block_duration: int, padding: int,
                   reader: _BlockReader, index: MatroskaPacketIndex) -> None:
     at = _read_block_number(source, data, at, end, reader.raw)
@@ -234,7 +235,7 @@ def _append_block(source: _EbmlInput, data: list[int], at: int, end: int, cluste
             pts = _clock_add(pts, duration)
 
 
-def _append_block_group(source: _EbmlInput, data: list[int], group: _Element, cluster: int, reader: _BlockReader, index: MatroskaPacketIndex) -> None:
+def _append_block_group(source: _MediaInput, data: list[int], group: _Element, cluster: int, reader: _BlockReader, index: MatroskaPacketIndex) -> None:
     child: _Element = _Element()
     at: int = group.body
     start: int = -1
@@ -261,7 +262,7 @@ def _append_block_group(source: _EbmlInput, data: list[int], group: _Element, cl
     _append_block(source, data, start, end, cluster, False, sync, duration, padding, reader, index)
 
 
-def _cluster_packets(source: _EbmlInput, data: list[int], cluster: _Element, reader: _BlockReader, index: MatroskaPacketIndex) -> int:
+def _cluster_packets(source: _MediaInput, data: list[int], cluster: _Element, reader: _BlockReader, index: MatroskaPacketIndex) -> int:
     child: _Element = _Element()
     at: int = cluster.body
     timestamp: int = -1

@@ -1,23 +1,10 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
+from ._media_input import _MediaInput
 
 _MAX_INT: int = 9223372036854775807
 _EBML_HEADER: int = 0x1a45dfa3
 _SEGMENT: int = 0x18538067
 _CLUSTER: int = 0x1f43b675
-
-
-class _EbmlInput:
-    """Bounded input with an octet accessor that seekable hosts can override."""
-    size: int
-
-    def __init__(self, size: int) -> None:
-        self.size = size
-
-    def octet(self, data: list[int], at: int) -> int:
-        value: int = data[at]
-        if value < 0 or value > 255:
-            raise ValueError("EBML input contains a value outside the byte range")
-        return value
 
 
 class _Vint:
@@ -44,7 +31,7 @@ class _Element:
         self.raw = _Vint()
 
 
-def _ebml_vint(source: _EbmlInput, data: list[int], at: int, end: int, maximum: int, out: _Vint) -> None:
+def _ebml_vint(source: _MediaInput, data: list[int], at: int, end: int, maximum: int, out: _Vint) -> None:
     if at >= end:
         raise ValueError("truncated EBML variable-length integer")
     first: int = source.octet(data, at)
@@ -64,7 +51,7 @@ def _ebml_vint(source: _EbmlInput, data: list[int], at: int, end: int, maximum: 
     out.width = width
 
 
-def _ebml_element(source: _EbmlInput, data: list[int], at: int, limit: int, out: _Element) -> None:
+def _ebml_element(source: _MediaInput, data: list[int], at: int, limit: int, out: _Element) -> None:
     _ebml_vint(source, data, at, limit, 4, out.raw)
     width: int = out.raw.width
     marker: int = 1 << (7 * width)
@@ -85,13 +72,13 @@ def _ebml_element(source: _EbmlInput, data: list[int], at: int, limit: int, out:
         out.end = out.body + size
 
 
-def _ebml_child(source: _EbmlInput, data: list[int], at: int, limit: int, out: _Element) -> None:
+def _ebml_child(source: _MediaInput, data: list[int], at: int, limit: int, out: _Element) -> None:
     _ebml_element(source, data, at, limit, out)
     if out.unknown:
         raise ValueError("unexpected unknown-size EBML child")
 
 
-def _ebml_uint(source: _EbmlInput, data: list[int], element: _Element) -> int:
+def _ebml_uint(source: _MediaInput, data: list[int], element: _Element) -> int:
     count: int = element.end - element.body
     if count > 8 or (count == 8 and source.octet(data, element.body) >= 128):
         raise ValueError("EBML unsigned integer exceeds the signed 64-bit range")
@@ -101,7 +88,7 @@ def _ebml_uint(source: _EbmlInput, data: list[int], element: _Element) -> int:
     return result
 
 
-def _ebml_int(source: _EbmlInput, data: list[int], element: _Element) -> int:
+def _ebml_int(source: _MediaInput, data: list[int], element: _Element) -> int:
     if element.end - element.body > 8:
         raise ValueError("EBML signed integer exceeds eight bytes")
     result: int = 0
@@ -121,7 +108,7 @@ class _EbmlFloat:
         self.exponent = 0
 
 
-def _ebml_positive_float(source: _EbmlInput, data: list[int], element: _Element, out: _EbmlFloat) -> None:
+def _ebml_positive_float(source: _MediaInput, data: list[int], element: _Element, out: _EbmlFloat) -> None:
     count: int = element.end - element.body
     if count == 0:
         out.significand = 0
@@ -205,7 +192,7 @@ def _scale_ebml_float(significand: int, exponent: int, value: int, scale: int) -
     return _round_limbs(product, exponent)
 
 
-def _ebml_ascii(source: _EbmlInput, data: list[int], element: _Element, maximum: int) -> str:
+def _ebml_ascii(source: _MediaInput, data: list[int], element: _Element, maximum: int) -> str:
     if element.end - element.body > maximum:
         raise ValueError("EBML ASCII field exceeds supported length")
     value: str = ""

@@ -3,7 +3,8 @@ import mem
 from ._avc import _AvcConfig, _avc_configurations, _nal_size
 from ._bmff import _Box, _Layout, _read_box_header
 from ._faststart import _add_box, _finish_layout, _patch_movie
-from ._mkv_mux import _MkvPlan, _MuxCopy, _MuxTrack, _make_remux_plan, _read_mux_tracks
+from ._media_stream import _PagedMediaInput
+from ._mkv_mux import _MkvPlan, _MuxCopy, _MuxTrack, _inspect_av1_tracks, _make_remux_plan, _read_mux_tracks
 from ._mkv_video import _PRORES_PREFIX, _check_prores_prefix
 from ._mp4 import _MAX_MP4_PACKETS, _add_demux_box, _index_movie, _require_demux_layout
 from ._mp4_fragments import _MAX_MOOF_BYTES, _FragmentState, _index_fragment
@@ -142,6 +143,9 @@ def _read_mkv_plan(source: int, size: int, buffer: int, read_at: Callable[[int, 
     state: _FragmentState = _FragmentState(_MAX_MP4_PACKETS)
     tracks: list[_MuxTrack] = _read_mux_tracks(movie, 0, len(movie), layout, media_clock, state)
     _read_fragments(source, buffer, layout, state, read_at)
+    empty: list[int] = []
+    reader: _PagedMediaInput = _PagedMediaInput(source, size, buffer, read_at, 4096)
+    _inspect_av1_tracks(tracks, state.indexes, reader, empty)
     return _make_remux_plan(tracks, state.indexes)
 
 
