@@ -1,0 +1,242 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._entropy import _Huffman, _Quantizers, _amplitude
+from ._headers import _Frame, _Plane
+from ._scan import _ScanGrid, _restart_scan, _select_scan
+from ._stream import _Stream, _octet
+from ._transform import _Block
+
+
+def _signed_word(value: int) -> int:
+    return ((value & 65535) ^ 32768) - 32768
+
+
+class _Progressive:
+    coefficients: list[int]
+    approximation: list[int]
+    quantization: list[int]
+    first: int
+    last: int
+    bit: int
+    initial: bool
+    eob: int
+
+    def __init__(self) -> None:
+        self.coefficients = []
+        self.approximation = []
+        self.quantization = []
+        self.first = 0
+        self.last = 0
+        self.bit = 1
+        self.initial = True
+        self.eob = 0
+
+    def prepare(self, padded_samples: int, components: int) -> None:
+        # Each 8×8 sample block holds 64 coefficients. Pack two signed
+        # 16-bit coefficients into a list slot, in zigzag scan order.
+        self.coefficients.resize(padded_samples // 2)
+        self.approximation.resize(components * 64)
+        self.quantization.resize(components * 64)
+
+    def _get(self, index: int) -> int:
+        return _signed_word(self.coefficients[index >> 1] >> ((index & 1) << 4))
+
+    def _set(self, index: int, value: int) -> None:
+        if value < -32768 or value > 32767:
+            raise ValueError("progressive JPEG coefficient is out of range")
+        slot: int = index >> 1
+        word: int = self.coefficients[slot]
+        if (index & 1) == 0:
+            self.coefficients[slot] = (word & 0xffff0000) | (value & 65535)
+        else:
+            self.coefficients[slot] = (word & 65535) | ((value & 65535) << 16)
+
+    def _parameters(self, data: list[int], end: int, frame: _Frame, selected: list[int],
+                    codes: _Huffman, quantizers: _Quantizers) -> None:
+        self.first = _octet(data, end - 3)
+        self.last = _octet(data, end - 2)
+        approximation: int = _octet(data, end - 1)
+        high: int = approximation >> 4
+        low: int = approximation & 15
+        if self.first > self.last or self.last > 63 or (self.first == 0 and self.last != 0):
+            raise ValueError("invalid progressive JPEG spectral selection")
+        if self.first != 0 and len(selected) != 1:
+            raise ValueError("progressive JPEG AC scans require one component")
+        if low > 13 or high > 13 or (high != 0 and high != low + 1):
+            raise ValueError("invalid progressive JPEG successive approximation")
+
+        self.initial = high == 0
+        self.bit = 1 << low
+        self.eob = 0
+        # Store approximation positions plus one so zero denotes an unseen band.
+        prior: int = 0 if self.initial else high + 1
+        for index in selected:
+            plane: _Plane = frame.planes[index]
+            base: int = index * 64
+            table: int = plane.quantizer * 64
+            dc_first: bool = self.first == 0 and self.initial
+            if not quantizers.defined[plane.quantizer]:
+                raise ValueError("progressive JPEG scan is missing a quantization table")
+            if dc_first:
+                if not codes.defined[plane.dc_table]:
+                    raise ValueError("progressive JPEG scan is missing a DC Huffman table")
+                self.quantization.copy_from(quantizers.values, table, base, 64)
+            elif self.approximation[base] == 0:
+                raise ValueError("progressive JPEG component is missing its first DC scan")
+            else:
+                for point in range(64):
+                    if self.quantization[base + point] != quantizers.values[table + point]:
+                        raise ValueError("progressive JPEG component quantization table changed")
+            if self.first != 0 and not codes.defined[plane.ac_table]:
+                raise ValueError("progressive JPEG scan is missing an AC Huffman table")
+            for position in range(self.first, self.last + 1):
+                if self.approximation[base + position] != prior:
+                    raise ValueError("inconsistent progressive JPEG scan order")
+                self.approximation[base + position] = low + 1
+
+    def scan(self, data: list[int], stream: _Stream, frame: _Frame, codes: _Huffman,
+             quantizers: _Quantizers, start: int, end: int, interval: int) -> None:
+        selected: list[int] = _select_scan(data, start, end, frame)
+        self._parameters(data, end, frame, selected, codes, quantizers)
+        grid: _ScanGrid = _ScanGrid(frame, selected)
+        units: int = 0
+        restart: int = 0
+        for row in range(grid.rows):
+            for column in range(grid.columns):
+                if interval != 0 and units == interval:
+                    if self.eob != 0:
+                        raise ValueError("progressive JPEG EOB run crosses a restart marker")
+                    _restart_scan(data, stream, frame, selected, restart)
+                    units = 0
+                    restart = (restart + 1) & 7
+                for item in selected:
+                    plane: _Plane = frame.planes[item]
+                    h: int = 1 if grid.single else plane.horizontal
+                    v: int = 1 if grid.single else plane.vertical
+                    for row_in_mcu in range(v):
+                        y: int = (row * v + row_in_mcu) * 8
+                        for col_in_mcu in range(h):
+                            x: int = (column * h + col_in_mcu) * 8
+                            base: int = plane.offset + y * plane.stride + x * 8
+                            if self.first == 0:
+                                # Dummy DC blocks still consume bits and update the predictor.
+                                self._dc(data, stream, codes, plane, base, x < plane.width and y < plane.height)
+                            elif self.initial:
+                                self._ac_first(data, stream, codes, plane.ac_table, base)
+                            else:
+                                self._ac_refine(data, stream, codes, plane.ac_table, base)
+                units += 1
+        if self.eob != 0:
+            raise ValueError("progressive JPEG EOB run exceeds the scan")
+        stream.align()
+        if self.first == 0:
+            for index in selected:
+                frame.planes[index].complete = True
+
+    def _dc(self, data: list[int], stream: _Stream, codes: _Huffman, plane: _Plane, base: int, stored: bool) -> None:
+        if self.initial:
+            size: int = codes.symbol(data, stream, plane.dc_table)
+            if size > 11:
+                raise ValueError("invalid progressive JPEG DC category")
+            plane.predictor += _amplitude(data, stream, size)
+            value: int = plane.predictor * self.bit
+            if value < -32768 or value > 32767:
+                raise ValueError("progressive JPEG DC predictor is out of range")
+            if stored:
+                self._set(base, value)
+        elif stream.bits(data, 1) != 0 and stored:
+            # DC point transformation uses arithmetic shift, including for negative DC.
+            self._set(base, self._get(base) | self.bit)
+
+    def _ac_first(self, data: list[int], stream: _Stream, codes: _Huffman, table: int, base: int) -> None:
+        if self.eob > 0:
+            self.eob -= 1
+            return
+        k: int = self.first
+        while k <= self.last:
+            symbol: int = codes.symbol(data, stream, table)
+            run: int = symbol >> 4
+            size: int = symbol & 15
+            if size != 0:
+                k += run
+                if k > self.last or size > 10:
+                    raise ValueError("invalid progressive JPEG AC run or category")
+                self._set(base + k, _amplitude(data, stream, size) * self.bit)
+                k += 1
+            elif run == 15:
+                k += 16
+                if k > self.last + 1:
+                    raise ValueError("progressive JPEG zero run exceeds the band")
+            else:
+                self.eob = (1 << run) + stream.bits(data, run) - 1
+                return
+
+    def _correct(self, data: list[int], stream: _Stream, index: int, value: int) -> None:
+        if stream.bits(data, 1) != 0:
+            step: int = self.bit if value > 0 else -self.bit
+            self._set(index, value + step)
+
+    def _ac_refine(self, data: list[int], stream: _Stream, codes: _Huffman, table: int, base: int) -> None:
+        k: int = self.first
+        if self.eob == 0:
+            while k <= self.last:
+                symbol: int = codes.symbol(data, stream, table)
+                zeros: int = symbol >> 4
+                size: int = symbol & 15
+                introduced: int = 0
+                if size == 1:
+                    introduced = self.bit if stream.bits(data, 1) != 0 else -self.bit
+                elif size != 0:
+                    raise ValueError("invalid progressive JPEG refinement category")
+                elif zeros < 15:
+                    self.eob = (1 << zeros) + stream.bits(data, zeros)
+                    break
+                else:
+                    zeros = 16
+                # The run counts only previously zero coefficients. Existing
+                # nonzero coefficients consume correction bits as we pass them.
+                while k <= self.last:
+                    value: int = self._get(base + k)
+                    if value == 0:
+                        if zeros == 0:
+                            break
+                        zeros -= 1
+                    else:
+                        self._correct(data, stream, base + k, value)
+                    k += 1
+                    if size == 0 and zeros == 0:
+                        break
+                if zeros != 0 or (size != 0 and k > self.last):
+                    raise ValueError("progressive JPEG refinement run exceeds the band")
+                if size != 0:
+                    self._set(base + k, introduced)
+                    k += 1
+        if self.eob != 0:
+            while k <= self.last:
+                previous: int = self._get(base + k)
+                if previous != 0:
+                    self._correct(data, stream, base + k, previous)
+                k += 1
+            self.eob -= 1
+
+    def reconstruct(self, frame: _Frame, samples: bytearray, block: _Block, order: list[int]) -> None:
+        for index in range(len(frame.planes)):
+            plane: _Plane = frame.planes[index]
+            table: int = index * 64
+            for y in range(0, plane.height, 8):
+                for x in range(0, plane.width, 8):
+                    base: int = (plane.offset + y * plane.stride + x * 8) >> 1
+                    first_pair: int = self.coefficients[base]
+                    dc: int = _signed_word(first_pair) * self.quantization[table]
+                    block.coefficients.copy_from(block.zeros)
+                    block.coefficients[0] = dc
+                    ac1: int = _signed_word(first_pair >> 16)
+                    block.coefficients[order[1]] = ac1 * self.quantization[table + 1]
+                    nonzero: bool = ac1 != 0
+                    for pair in range(1, 32):
+                        packed: int = self.coefficients[base + pair]
+                        if packed != 0:
+                            position: int = pair * 2
+                            block.coefficients[order[position]] = _signed_word(packed) * self.quantization[table + position]
+                            block.coefficients[order[position + 1]] = _signed_word(packed >> 16) * self.quantization[table + position + 1]
+                            nonzero = True
+                    block.reconstruct(plane, samples, x, y, dc, nonzero)

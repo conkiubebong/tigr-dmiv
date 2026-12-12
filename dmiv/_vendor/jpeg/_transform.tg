@@ -56,6 +56,9 @@ class _Block:
                 position += 1
                 nonzero = True
 
+        self.reconstruct(plane, samples, x, y, dc, nonzero)
+
+    def reconstruct(self, plane: _Plane, samples: bytearray, x: int, y: int, dc: int, nonzero: bool) -> None:
         # An interleaved scan can include whole dummy blocks at MCU edges.
         if x >= plane.width or y >= plane.height:
             return

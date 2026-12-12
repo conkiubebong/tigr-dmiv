@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._headers import _Frame, _Plane, _ceil_div
+from ._stream import _Stream, _octet
+
+
+def _select_scan(data: list[int], start: int, end: int, frame: _Frame) -> list[int]:
+    if end <= start:
+        raise ValueError("missing JPEG scan parameters")
+    count: int = _octet(data, start)
+    if count < 1 or count > frame.info.components or end - start != 4 + 2 * count:
+        raise ValueError("invalid JPEG scan component count")
+    selected: list[int] = []
+    for index in range(count):
+        at: int = start + 1 + 2 * index
+        plane_index: int = frame.plane_index(_octet(data, at))
+        if plane_index < 0 or plane_index in selected:
+            raise ValueError("invalid JPEG scan component selector")
+        selector: int = _octet(data, at + 1)
+        dc: int = selector >> 4
+        ac: int = selector & 15
+        if dc > 3 or ac > 3:
+            raise ValueError("invalid JPEG scan Huffman selector")
+        plane: _Plane = frame.planes[plane_index]
+        plane.dc_table = dc
+        plane.ac_table = 4 + ac
+        plane.predictor = 0
+        selected.append(plane_index)
+    return selected
+
+
+class _ScanGrid:
+    single: bool
+    rows: int
+    columns: int
+
+    def __init__(self, frame: _Frame, selected: list[int]) -> None:
+        self.single = len(selected) == 1
+        if self.single:
+            plane: _Plane = frame.planes[selected[0]]
+            self.columns = _ceil_div(plane.width, 8)
+            self.rows = _ceil_div(plane.height, 8)
+        else:
+            self.columns = _ceil_div(frame.info.width, 8 * frame.max_h)
+            self.rows = _ceil_div(frame.info.height, 8 * frame.max_v)
+
+
+def _restart_scan(data: list[int], stream: _Stream, frame: _Frame, selected: list[int], number: int) -> None:
+    stream.align()
+    if stream.marker(data) != 0xd0 + number:
+        raise ValueError("missing or out-of-order JPEG restart marker")
+    for index in selected:
+        frame.planes[index].predictor = 0

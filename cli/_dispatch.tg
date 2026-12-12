@@ -32,7 +32,7 @@ def command(args: list[str], first: int) -> int:
         print("       dmiv avc-extract FILE TRACK OUTPUT")
         print("Inspect a JPEG, PNG, WAVE or ISO BMFF file and write JSON.")
         print("Move an unfragmented MP4 movie box before its media data.")
-        print("Decode baseline JPEG or the default PNG raster to PGM, PPM or PAM.")
+        print("Decode baseline or progressive JPEG, or the default PNG raster, to PGM, PPM or PAM.")
         print("Encode an 8-bit binary PGM or PPM image to baseline JPEG at quality 1..100.")
         print("List an MP4 or MOV track's compressed samples as newline-delimited JSON.")
         print("Extract an MP4 or MOV AVC track as an Annex B elementary stream.")

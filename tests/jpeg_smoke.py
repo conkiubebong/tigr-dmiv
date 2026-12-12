@@ -43,6 +43,26 @@ def pnm(width, height, values):
     return f"{fmt}\n{width} {height}\n255\n".encode("ascii") + bytes(values) * (width * height)
 
 
+def progressive_gray(width, height):
+    def scan(first, last, approximation, bits):
+        bits += "1" * (-len(bits) % 8)
+        data = bytes(int(bits[i:i + 8], 2) for i in range(0, len(bits), 8))
+        return segment(0xDA, bytes((1, 1, 0, first, last, approximation))) + data.replace(b"\xff", b"\xff\x00")
+
+    blocks = ((width + 7) // 8) * ((height + 7) // 8)
+    exponent = blocks.bit_length() - 1
+    assert exponent <= 14
+    remainder = format(blocks - (1 << exponent), f"0{exponent}b") if exponent else ""
+    dc = b"\x00\x00\x02" + bytes(14) + b"\x02\x00"
+    ac = b"\x10\x01" + bytes(15) + bytes((exponent << 4,))
+    frame = struct.pack(">BHHB", 8, height, width, 1) + b"\x01\x11\x00"
+    return (b"\xff\xd8" + segment(0xDB, b"\x00" + bytes([8]) * 64)
+            + segment(0xC2, frame) + segment(0xC4, dc + ac)
+            + scan(0, 0, 1, "0001" + "01" * (blocks - 1))
+            + scan(1, 63, 0, "0" + remainder)
+            + scan(0, 0, 0x10, "1" * blocks) + b"\xff\xd9")
+
+
 def check(executable, exclusive):
     def call(*args, cwd):
         return subprocess.run([executable, *args], cwd=cwd, capture_output=True, check=False)
@@ -75,12 +95,20 @@ def check(executable, exclusive):
             output.unlink()
             assert source.read_bytes() == encoded
 
-        progressive, _ = jpeg(15, 17, True, marker=0xC2)
+        progressive = progressive_gray(25, 17)
         source.write_bytes(progressive)
         result = call("probe", source, cwd=root)
         assert result.returncode == 0 and json.loads(result.stdout)["image"]["frame_marker"] == 0xC2, result
+        result = call("image-decode", source.name, output.name, cwd=root)
+        assert result.returncode == 0 and not result.stdout and not result.stderr, result
+        assert output.read_bytes() == pnm(25, 17, (125,))
+        output.unlink()
+        unsupported, _ = jpeg(15, 17, True, marker=0xC3)
+        bad_spectral, _ = jpeg(15, 17, True, marker=0xC2)
         for invalid, error in (
-            (progressive, b"unsupported JPEG coding mode"),
+            (unsupported, b"unsupported JPEG coding mode"),
+            (bad_spectral, b"progressive JPEG spectral selection"),
+            (progressive[:-3], b"JPEG"),
             (b"\xff\xd8\xff", b"truncated JPEG"),
             (encoded[:-2], b"JPEG marker"),
             (encoded.replace(struct.pack(">BHHB", 8, 513, 721, 3), b"\x08\x13\x88\x13\x88\x03", 1),

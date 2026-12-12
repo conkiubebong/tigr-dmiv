@@ -21,7 +21,7 @@
 | `packaging/bundle.py` | Portable archives, identity and checksum verification |
 | `tests/probe.tg` | Public API fixtures for metadata and malformed files |
 | `tests/cli_smoke.py` | Native CLI contract and Unicode filename checks |
-| `tests/jpeg_smoke.py` | JPEG probe, PNM sample bytes, limits and concurrent publication |
+| `tests/jpeg_smoke.py` | Baseline and progressive JPEG probe, PNM sample bytes, limits and concurrent publication |
 | `tests/jpeg_encode_smoke.py` | PNM import, JPEG sampling, decoded pixels and exclusive publication |
 | `tests/png_smoke.py` | PNG probe, 8-bit and 16-bit export, palette, transparency, Adam7 and limits |
 | `tests/faststart_smoke.py` | Binary layout, rejection, block boundaries and concurrent publication |

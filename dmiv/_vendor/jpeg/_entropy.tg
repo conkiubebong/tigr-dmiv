@@ -31,7 +31,7 @@ class _Quantizers:
         while at < end:
             ident: int = _octet(data, at)
             if ident > 3 or end - at < 65:
-                raise ValueError("invalid JPEG baseline quantization table")
+                raise ValueError("invalid JPEG 8-bit quantization table")
             at += 1
             for i in range(64):
                 sample: int = _octet(data, at + i)

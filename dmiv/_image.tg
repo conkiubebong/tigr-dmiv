@@ -7,7 +7,7 @@ _MAX_IMAGE_PIXELS: int = 16777216
 
 
 def decode_image(data: list[int], max_pixels: int = 16777216) -> JpegImage:
-    """Decode a baseline JPEG to tightly packed Gray8 or RGB8 pixels.
+    """Decode an 8-bit baseline or progressive JPEG to packed Gray8 or RGB8.
 
     Reject malformed or unsupported images and output above max_pixels with
     ValueError before returning any raster.
