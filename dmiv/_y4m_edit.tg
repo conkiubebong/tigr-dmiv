@@ -52,7 +52,7 @@ def _integer(value: str) -> int:
     return number
 
 
-def _ratio(value: str) -> tuple[int, int]:
+def _ratio(value: str) -> int:
     terms: list[str] = value.split(":")
     if len(terms) != 2:
         raise ValueError("invalid Y4M header ratio")
@@ -60,7 +60,8 @@ def _ratio(value: str) -> tuple[int, int]:
     denominator: int = _integer(terms[1])
     if numerator > 0 and denominator == 0:
         raise ValueError("invalid Y4M header ratio")
-    return (numerator, denominator)
+    # Both components fit in 31 bits.
+    return (numerator << 31) | denominator
 
 
 def _extended_depth(depth: str) -> bool:
@@ -68,11 +69,12 @@ def _extended_depth(depth: str) -> bool:
 
 
 class _Y4mLayout:
-    tokens: list[str]
     width: int
     height: int
-    color: str
-    interlace: str
+    progressive: bool
+    pal_dv: bool
+    chroma_location: int
+    color_range: int
     bytes_per_sample: int
     chroma_x: int
     chroma_y: int
@@ -83,11 +85,13 @@ class _Y4mLayout:
     aspect_den: int
 
     def __init__(self, line: str) -> None:
-        self.tokens = line.split(" ")
+        tokens: list[str] = line.split(" ")
         self.width = 0
         self.height = 0
-        self.color = ""
-        self.interlace = ""
+        self.progressive = False
+        self.pal_dv = False
+        self.chroma_location = -1
+        self.color_range = -1
         self.bytes_per_sample = 1
         self.chroma_x = 1
         self.chroma_y = 1
@@ -96,12 +100,14 @@ class _Y4mLayout:
         self.rate_den = 0
         self.aspect_num = 0
         self.aspect_den = 0
-        if len(self.tokens) == 0 or self.tokens[0] != "YUV4MPEG2":
+        if len(tokens) == 0 or tokens[0] != "YUV4MPEG2":
             raise ValueError("invalid YUV4MPEG2 stream signature")
         rate: bool = False
         aspect: bool = False
-        for i in range(1, len(self.tokens)):
-            token: str = self.tokens[i]
+        interlace: bool = False
+        color: str = ""
+        for i in range(1, len(tokens)):
+            token: str = tokens[i]
             if len(token) < 2:
                 raise ValueError("invalid Y4M stream tag")
             tag: str = token[0]
@@ -109,32 +115,44 @@ class _Y4mLayout:
             if tag == "W" or tag == "H":
                 self._dimension(tag, value)
             elif tag == "C":
-                if self.color != "":
+                if color != "":
                     raise ValueError("duplicate Y4M chroma tag")
-                self.color = value
+                color = value
             elif tag == "I":
-                if self.interlace != "":
+                if interlace:
                     raise ValueError("duplicate Y4M interlace tag")
                 if value != "p" and value != "?":
                     raise ValueError("interlaced Y4M editing is unsupported")
-                self.interlace = value
+                self.progressive = value == "p"
+                interlace = True
             elif tag == "F":
                 if rate:
                     raise ValueError("duplicate Y4M frame rate")
-                rate_num, rate_den = _ratio(value)
-                self.rate_num = rate_num
-                self.rate_den = rate_den
+                frame_rate: int = _ratio(value)
+                self.rate_num = frame_rate >> 31
+                self.rate_den = frame_rate & 2147483647
                 rate = True
             elif tag == "A":
                 if aspect:
                     raise ValueError("duplicate Y4M pixel aspect ratio")
-                aspect_num, aspect_den = _ratio(value)
-                self.aspect_num = aspect_num
-                self.aspect_den = aspect_den
+                pixel_aspect: int = _ratio(value)
+                self.aspect_num = pixel_aspect >> 31
+                self.aspect_den = pixel_aspect & 2147483647
                 aspect = True
+            elif token.startswith("XCOLORRANGE="):
+                # The editor preserves all X tags. The encoder uses a signal
+                # only if its value is recognized and it appears once.
+                if self.color_range != -1:
+                    self.color_range = -2
+                elif token == "XCOLORRANGE=FULL":
+                    self.color_range = 1
+                elif token == "XCOLORRANGE=LIMITED":
+                    self.color_range = 0
+                else:
+                    self.color_range = -2
         if self.width == 0 or self.height == 0:
             raise ValueError("Y4M requires width and height")
-        self._format()
+        self._format(color)
 
     def _dimension(self, tag: str, value: str) -> None:
         dimension: int = _integer(value)
@@ -147,8 +165,12 @@ class _Y4mLayout:
         else:
             raise ValueError("duplicate Y4M dimension")
 
-    def _format(self) -> None:
-        color: str = self.color
+    def _format(self, color: str) -> None:
+        self.pal_dv = color == "420paldv"
+        if color == "" or color == "420jpeg":
+            self.chroma_location = 1
+        elif color == "420mpeg2":
+            self.chroma_location = 0
         if color == "" or color == "420jpeg" or color == "420mpeg2" or color == "420paldv":
             color = "420"
         elif color == "444alpha":
@@ -172,10 +194,13 @@ class _Y4mLayout:
         elif color != "444":
             raise ValueError("unsupported Y4M chroma format")
 
-    def header(self, width: int, height: int) -> str:
+    def header(self, line: str, width: int, height: int) -> str:
+        if width == self.width and height == self.height:
+            return line + "\n"
+        tokens: list[str] = line.split(" ")
         result: str = "YUV4MPEG2"
-        for i in range(1, len(self.tokens)):
-            token: str = self.tokens[i]
+        for i in range(1, len(tokens)):
+            token: str = tokens[i]
             if token[0] == "W" and width != self.width:
                 token = "W" + str(width)
             elif token[0] == "H" and height != self.height:
@@ -220,7 +245,7 @@ class _Y4mPlan:
             raise ValueError("Y4M crop rectangle is outside the frame")
         if edit.x % layout.chroma_x != 0 or edit.y % layout.chroma_y != 0:
             raise ValueError("Y4M crop origin must align with the chroma grid")
-        if edit.flip_vertical and (layout.interlace != "p" or layout.color == "420paldv" or
+        if edit.flip_vertical and (not layout.progressive or layout.pal_dv or
                                    self.height % layout.chroma_y != 0):
             raise ValueError("Y4M vertical flip requires progressive frames with symmetric chroma rows")
         for plane in range(layout.planes):
@@ -277,7 +302,8 @@ def _edit_y4m(source: _MediaInput, payload: _MediaInput, data: list[int], edit: 
     at: int = len(header) + 1
     layout: _Y4mLayout = _Y4mLayout(header)
     plan: _Y4mPlan = _Y4mPlan(layout, edit, source.size - at)
-    sink.line(layout.header(plan.width, plan.height))
+    output_header: str = layout.header(header, plan.width, plan.height)
+    sink.line(output_header)
     skipped: int = 0
     written: int = 0
     while at < source.size:
@@ -288,7 +314,8 @@ def _edit_y4m(source: _MediaInput, payload: _MediaInput, data: list[int], edit: 
         if skipped < edit.first_frame:
             skipped += 1
         else:
-            sink.line(marker + "\n")
+            output_marker: str = marker + "\n"
+            sink.line(output_marker)
             for plane in plan.planes:
                 _copy_plane(payload, data, at, plane, edit.flip_vertical, sink)
             written += 1

@@ -65,34 +65,24 @@ class _AvcEncodePlan:
         self.rate_den = layout.rate_den
         self.aspect_num = layout.aspect_num
         self.aspect_den = layout.aspect_den
-        self.location = -1
-        self.full_range = -1
-        if layout.interlace != "p" or layout.bytes_per_sample != 1 or layout.chroma_x != 2 or layout.chroma_y != 2:
+        self.location = layout.chroma_location
+        self.full_range = layout.color_range
+        if not layout.progressive or layout.bytes_per_sample != 1 or layout.chroma_x != 2 or layout.chroma_y != 2:
             raise ValueError("H.264 encoding requires progressive 8-bit YUV420 input")
         if self.width > 8192 or self.height > 8192 or (self.width & 1) != 0 or (self.height & 1) != 0:
             raise ValueError("H.264 YUV420 dimensions must be even and at most 8192")
         if self.rate_num <= 0 or self.rate_den <= 0:
             raise ValueError("H.264 encoding requires a positive Y4M frame rate")
-        if layout.color == "420paldv":
+        if layout.pal_dv:
             raise ValueError("H.264 encoding does not support PAL-DV chroma locations")
-        if layout.color == "420jpeg" or layout.color == "":
-            self.location = 1
-        elif layout.color == "420mpeg2":
-            self.location = 0
+        if self.full_range < -1:
+            raise ValueError("invalid or duplicate Y4M color range")
         if self.aspect_num > 0 and self.aspect_den > 0:
             common: int = _gcd(self.aspect_num, self.aspect_den)
             self.aspect_num = self.aspect_num // common
             self.aspect_den = self.aspect_den // common
             if self.aspect_num > 65535 or self.aspect_den > 65535:
                 raise ValueError("Y4M pixel aspect ratio exceeds H.264 metadata limits")
-        for i in range(1, len(layout.tokens)):
-            token: str = layout.tokens[i]
-            if token.startswith("XCOLORRANGE="):
-                if token != "XCOLORRANGE=FULL" and token != "XCOLORRANGE=LIMITED":
-                    raise ValueError("invalid Y4M color range")
-                if self.full_range >= 0:
-                    raise ValueError("duplicate Y4M color range")
-                self.full_range = 1 if token == "XCOLORRANGE=FULL" else 0
         self.mb_width = (self.width + 15) // 16
         self.mb_height = (self.height + 15) // 16
         self.level = _level(self.mb_width, self.mb_height, self.rate_num, self.rate_den)
@@ -203,6 +193,20 @@ def _same_plane(source: _AvcEncodeInput, data: list[int], at: int, previous: int
     return True
 
 
+def _same_strip(source: _AvcEncodeInput, data: list[int], plan: _AvcEncodePlan,
+                at: int, previous: int, y: int) -> bool:
+    # Equal full-width strips can be compared contiguously and signalled
+    # as one skip run, without searching individual macroblocks.
+    area: int = plan.width * plan.height
+    sample: int = y * plan.width
+    size: int = min(16, plan.height - y) * plan.width
+    u: int = area + sample // 4
+    v: int = u + area // 4
+    return (source.same_span(data, at + sample, previous + sample, size, 0) and
+            source.same_span(data, at + u, previous + u, size // 4, 1) and
+            source.same_span(data, at + v, previous + v, size // 4, 2))
+
+
 def _write_plane(bits: _AnnexBWriter, source: _AvcEncodeInput, data: list[int], row: list[int],
                  at: int, width: int, height: int, x: int, y: int, block: int, plane: int) -> None:
     count: int = min(block, width - x)
@@ -235,7 +239,7 @@ def _picture(source: _AvcEncodeInput, data: list[int], plan: _AvcEncodePlan, at:
     whole_same: bool = not key and source.same_span(data, at, previous, plan.frame_bytes, 0)
     for my in range(plan.mb_height):
         _write_slice_header(bits, sink, my * plan.mb_width, frame_num, idr_id)
-        if whole_same:
+        if whole_same or (not key and _same_strip(source, data, plan, at, previous, 16 * my)):
             bits.ue(plan.mb_width)
         else:
             skipped: int = 0
