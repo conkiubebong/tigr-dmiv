@@ -662,12 +662,12 @@ class Inflater:
         self.in_total += len(data)
         rc: int = 0
         if len(self.pend) == 0:
-            rc = _inflate_run(self, data, 0)
+            rc = _inflate_run(self, data, 0, self.hist)
             self.pend = data[rc:]
         else:
             joined: list[int] = self.pend[:]
             joined.extend(data)
-            rc = _inflate_run(self, joined, 0)
+            rc = _inflate_run(self, joined, 0, self.hist)
             self.pend = joined[rc:]
         if self.status == 4:
             _raise_inflate(self.err)
@@ -870,11 +870,11 @@ FAST_DIST_TAB: list[int] = _TAB[:]
 FAST_DIST_CNT: list[int] = _CNT[:]
 FAST_DIST_SYM: list[int] = _SYM[:]
 
-def _inflate_run(st: Inflater, buf: list[int], start: int) -> int:
+def _inflate_run(st: Inflater, buf: list[int], start: int, hist: list[int]) -> int:
     """Run the decoder over buf[start:] and return the first unconsumed index.
 
-    Stops when the stream is complete, the input is exhausted (a cut symbol
-    is rolled back) or an error is recorded in st.err.
+    Writes history into the caller-owned buffer. Stops once the stream is
+    complete, the input is exhausted or st.err records a decoding error.
     """
     end: int = len(buf)
     pos: int = start
@@ -889,7 +889,6 @@ def _inflate_run(st: Inflater, buf: list[int], start: int) -> int:
     sbuf: int = bitbuf
     scnt: int = bitcnt
     stop: int = 0
-    hist: list[int] = st.hist
     hcap: int = len(hist)
     grow: int = 2048
     while stop == 0:
@@ -1195,7 +1194,8 @@ def _inflate_state(state: State) -> None:
     st.max_distance = state.max_distance
     st.keep_all = 1
     start: int = state.pos
-    end: int = _inflate_run(st, state.data, start)
+    output: list[int] = []
+    end: int = _inflate_run(st, state.data, start, output)
     state.error = st.err
     if st.status != 3:
         if st.err == 0:
@@ -1203,7 +1203,8 @@ def _inflate_state(state: State) -> None:
             state.error = 1
         _raise_inflate(st.err)
     state.pos = end
-    state.out = st.hist[:st.hn]
+    output.resize(st.hn)
+    state.out = output
 
 
 def inflate_bytes(data: list[int], start: int, max_output: int) -> State:
@@ -1258,12 +1259,14 @@ def inflate_all(data: list[int], max_output: int) -> list[int]:
         raise ValueError("tigr-deflate: invalid input offset or decode limits")
     st: Inflater = inflater(max_output)
     st.keep_all = 1
-    _inflate_run(st, data, 0)
+    output: list[int] = []
+    _inflate_run(st, data, 0, output)
     if st.status != 3:
         if st.err == 0:
             st.err = 1
         _raise_inflate(st.err)
-    return st.hist[:st.hn]
+    output.resize(st.hn)
+    return output
 
 
 def inflate(hexdata: str) -> str:
