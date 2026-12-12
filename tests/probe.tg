@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-from dmiv import MediaInfo, MediaTrack, probe_bytes
+from dmiv import MediaInfo, probe_bytes
 
 wave: list[int] = [
     82, 73, 70, 70, 40, 0, 0, 0, 87, 65, 86, 69,
@@ -10,8 +10,9 @@ info: MediaInfo = probe_bytes(wave)
 assert info.container == "wave"
 assert info.size_bytes == 48
 assert len(info.tracks) == 1
-audio: MediaTrack = info.tracks[0]
-assert audio.kind == "audio" and audio.timescale == 8000 and audio.duration_ticks == 2
+assert info.tracks[0].kind == "audio"
+assert info.tracks[0].timescale == 8000
+assert info.tracks[0].duration_ticks == 2
 
 movie: list[int] = [
     0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0,
@@ -24,8 +25,9 @@ movie: list[int] = [
 ]
 video_info: MediaInfo = probe_bytes(movie)
 assert video_info.container == "isobmff" and len(video_info.tracks) == 1
-video: MediaTrack = video_info.tracks[0]
-assert video.kind == "video" and video.timescale == 1000 and video.duration_ticks == 2000
+assert video_info.tracks[0].kind == "video"
+assert video_info.tracks[0].timescale == 1000
+assert video_info.tracks[0].duration_ticks == 2000
 
 def rejected(data: list[int]) -> bool:
     try:

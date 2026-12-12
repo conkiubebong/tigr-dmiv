@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import fs
+from ._bmff import _Box, _read_box, _u32
 
 class MediaTrack:
     """A media handler and its duration in native clock ticks."""
@@ -23,43 +24,8 @@ class MediaInfo:
         self.size_bytes = size_bytes
         self.tracks = []
 
-def _u32(data: list[int], at: int) -> int:
-    return (data[at] << 24) | (data[at + 1] << 16) | (data[at + 2] << 8) | data[at + 3]
-
 def _le32(data: list[int], at: int) -> int:
     return data[at] | (data[at + 1] << 8) | (data[at + 2] << 16) | (data[at + 3] << 24)
-
-class _Box:
-    kind: int
-    body: int
-    end: int
-
-    def __init__(self, kind: int, body: int, end: int) -> None:
-        self.kind = kind
-        self.body = body
-        self.end = end
-
-def _box(data: list[int], at: int, end: int) -> _Box:
-    if end - at < 8:
-        raise ValueError("truncated ISO BMFF box header")
-    size: int = _u32(data, at)
-    kind: int = _u32(data, at + 4)
-    header: int = 8
-    if size == 1:
-        if end - at < 16:
-            raise ValueError("truncated extended ISO BMFF box header")
-        high: int = _u32(data, at + 8)
-        if high > 2147483647:
-            raise ValueError("ISO BMFF box too large")
-        size = (high << 32) | _u32(data, at + 12)
-        header = 16
-    elif size == 0:
-        size = end - at
-    if kind == 0x75756964: # uuid
-        header += 16
-    if size < header or size > end - at:
-        raise ValueError("invalid ISO BMFF box size")
-    return _Box(kind, at + header, at + size)
 
 def _read_clock(data: list[int], box: _Box, track: MediaTrack) -> None:
     at: int = box.body
@@ -99,8 +65,9 @@ def _read_handler(data: list[int], box: _Box, track: MediaTrack) -> None:
 
 def _read_media(data: list[int], media: _Box, track: MediaTrack) -> None:
     at: int = media.body
+    box: _Box = _Box(0, 0, 0, 0)
     while at < media.end:
-        box: _Box = _box(data, at, media.end)
+        _read_box(data, at, media.end, box)
         if box.kind == 0x6d646864: # mdhd
             _read_clock(data, box, track)
         elif box.kind == 0x68646c72: # hdlr
@@ -109,13 +76,15 @@ def _read_media(data: list[int], media: _Box, track: MediaTrack) -> None:
 
 def _read_movie(data: list[int], movie: _Box, info: MediaInfo) -> None:
     at: int = movie.body
+    box: _Box = _Box(0, 0, 0, 0)
     while at < movie.end:
-        box: _Box = _box(data, at, movie.end)
+        _read_box(data, at, movie.end, box)
         if box.kind == 0x7472616b: # trak
             track: MediaTrack = MediaTrack()
             child: int = box.body
+            part: _Box = _Box(0, 0, 0, 0)
             while child < box.end:
-                part: _Box = _box(data, child, box.end)
+                _read_box(data, child, box.end, part)
                 if part.kind == 0x6d646961: # mdia
                     _read_media(data, part, track)
                 child = part.end
@@ -126,8 +95,9 @@ def _probe_bmff(data: list[int]) -> MediaInfo:
     info: MediaInfo = MediaInfo("isobmff", len(data))
     at: int = 0
     movie_found: bool = False
+    box: _Box = _Box(0, 0, 0, 0)
     while at < len(data):
-        box: _Box = _box(data, at, len(data))
+        _read_box(data, at, len(data), box)
         if box.kind == 0x66747970 and (box.end - box.body < 8 or (box.end - box.body) % 4 != 0):
             raise ValueError("invalid ISO BMFF file type box")
         if box.kind == 0x6d6f6f76: # moov

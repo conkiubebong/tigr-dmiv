@@ -1,0 +1,17 @@
+# DMIV capability matrix
+
+This table records implemented behavior and the evidence required to expand each claim.
+
+| Capability | Current implementation | Verification |
+| --- | --- | --- |
+| Probe RIFF/WAVE | Audio track and sample rate. Duration for basic PCM and IEEE float | Public API fixtures and native CLI on Windows x64 and Linux x64 |
+| Probe MP4/MOV metadata | ISO BMFF media handler, track time scale and duration | Public API fixtures and native CLI on Windows x64 and Linux x64 |
+| Relocate an MP4 movie box | Unfragmented self-contained MP4, `stco` and `co64`, including multiple `mdat` boxes | Native layout tests on Windows x64 and Linux x64. FFmpeg packet time-base, timestamp and SHA-256 comparison on Linux x64 |
+| General demux and mux | Pending | Per-container packet payload, time-base, sample order and duration comparison |
+| Codec encode and decode | Pending | Per-profile conformance and equivalently configured quality and speed checks |
+| Audio/video filters and subtitle processing | Pending DMIV integration | Exact or tolerance-based cases plus end-to-end CLI checks |
+| Capture, streaming and playback | Pending | Protocol interoperability, sustained throughput, latency and dropped-frame runs |
+| Editorial and VFX operations | Pending | Timeline interchange, color and alpha correctness, rendered-output comparisons |
+| Portable release packages | Pending | Exact packaged executables tested per supported host and CPU, with contents and SHA-256 verified |
+
+See [the README](README.md) for commands and the supported MP4 limits.

@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+def _u32(data: list[int], at: int) -> int:
+    return (data[at] << 24) | (data[at + 1] << 16) | (data[at + 2] << 8) | data[at + 3]
+
+class _Box:
+    kind: int
+    start: int
+    body: int
+    end: int
+
+    def __init__(self, kind: int, start: int, body: int, end: int) -> None:
+        self.kind = kind
+        self.start = start
+        self.body = body
+        self.end = end
+
+    def set_from(self, box: _Box) -> None:
+        self.kind = box.kind
+        self.start = box.start
+        self.body = box.body
+        self.end = box.end
+
+def _read_box(data: list[int], at: int, end: int, box: _Box) -> None:
+    if end - at < 8:
+        raise ValueError("truncated ISO BMFF box header")
+    size: int = _u32(data, at)
+    kind: int = _u32(data, at + 4)
+    header: int = 8
+    if size == 1:
+        if end - at < 16:
+            raise ValueError("truncated extended ISO BMFF box header")
+        high: int = _u32(data, at + 8)
+        if high > 2147483647:
+            raise ValueError("ISO BMFF box too large")
+        size = (high << 32) | _u32(data, at + 12)
+        header = 16
+    elif size == 0:
+        size = end - at
+    if kind == 0x75756964: # uuid
+        header += 16
+    if size < header or size > end - at:
+        raise ValueError("invalid ISO BMFF box size")
+    box.kind = kind
+    box.start = at
+    box.body = at + header
+    box.end = at + size
+
+
+def _box(data: list[int], at: int, end: int) -> _Box:
+    box: _Box = _Box(0, 0, 0, 0)
+    _read_box(data, at, end, box)
+    return box
