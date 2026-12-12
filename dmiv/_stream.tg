@@ -3,7 +3,8 @@ import mem
 from ._avc import _AvcConfig, _avc_configurations, _nal_size
 from ._bmff import _Box, _Layout, _read_box_header
 from ._faststart import _add_box, _finish_layout, _patch_movie
-from ._mkv_mux import _MkvPlan, _MuxTrack, _make_remux_plan, _read_mux_tracks
+from ._mkv_mux import _MkvPlan, _MuxCopy, _MuxTrack, _make_remux_plan, _read_mux_tracks
+from ._mkv_video import _PRORES_PREFIX, _check_prores_prefix
 from ._mp4 import _MAX_MP4_PACKETS, _add_demux_box, _index_movie, _require_demux_layout
 from ._mp4_fragments import _MAX_MOOF_BYTES, _FragmentState, _index_fragment
 from ._mp4_packets import Mp4Packet, Mp4PacketIndex
@@ -185,14 +186,55 @@ def _stage_mkv_media(sink: _MuxSink, source: int, at: int, end: int,
             _flush_mkv(sink, write)
 
 
+def _buffer_be32(address: int) -> int:
+    return ((mem.read_u8(address) << 24) | (mem.read_u8(address + 1) << 16)
+            | (mem.read_u8(address + 2) << 8) | mem.read_u8(address + 3))
+
+
+def _stage_prores_sample(sink: _MuxSink, source: int, frame: _MuxCopy,
+                         read_at: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
+    start: int = frame.offset
+    end: int = start + frame.size
+    wrapped: int = start - _PRORES_PREFIX
+    if sink.pending >= _PRORES_PREFIX:
+        # Temporarily use the preceding eight bytes as read headroom. This
+        # checks the wrapper while reading media directly into the output batch.
+        header: int = sink.buffer + sink.pending - _PRORES_PREFIX
+        saved: int = mem.read_u64(header)
+        count: int = min(frame.size, _COPY_BYTES - sink.pending)
+        read_at(source, header, wrapped, count + _PRORES_PREFIX)
+        size: int = _buffer_be32(header)
+        identifier: int = _buffer_be32(header + 4)
+        mem.write_u64(header, saved)
+        _check_prores_prefix(size, identifier, frame.size + _PRORES_PREFIX)
+        sink.pending += count
+        start += count
+        if sink.pending == _COPY_BYTES:
+            _flush_mkv(sink, write)
+    else:
+        # The batch contains fewer bytes than the wrapper immediately after a flush.
+        tail: int = sink.buffer + _COPY_BYTES - _PRORES_PREFIX
+        read_at(source, tail, wrapped, _PRORES_PREFIX)
+        _check_prores_prefix(_buffer_be32(tail), _buffer_be32(tail + 4), frame.size + _PRORES_PREFIX)
+    _stage_mkv_media(sink, source, start, end, read_at, write)
+
+
 def _write_mkv_plan(source: int, target: int, buffer: int, plan: _MkvPlan,
                     read_at: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
     sink: _MuxSink = _MuxSink(target, buffer)
     _stage_mkv_framing(sink, plan.prefix, 0, len(plan.prefix), write)
     at: int = 0
-    for frame in plan.copies:
+    wrapped: int = 0
+    next_wrapped: int = plan.prores_copies[0] if len(plan.prores_copies) > 0 else -1
+    for i in range(len(plan.copies)):
+        frame: _MuxCopy = plan.copies[i]
         _stage_mkv_framing(sink, plan.framing, at, frame.header_end, write)
-        _stage_mkv_media(sink, source, frame.offset, frame.offset + frame.size, read_at, write)
+        if i == next_wrapped:
+            _stage_prores_sample(sink, source, frame, read_at, write)
+            wrapped += 1
+            next_wrapped = plan.prores_copies[wrapped] if wrapped < len(plan.prores_copies) else -1
+        else:
+            _stage_mkv_media(sink, source, frame.offset, frame.offset + frame.size, read_at, write)
         at = frame.header_end
     _stage_mkv_framing(sink, plan.footer, 0, len(plan.footer), write)
     _flush_mkv(sink, write)

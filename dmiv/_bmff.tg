@@ -91,6 +91,17 @@ def _box(data: list[int], at: int, end: int) -> _Box:
     return box
 
 
+def _visual_entry(data: list[int], start: int, size: int) -> _Box:
+    entry: _Box = _box(data, start, start + size)
+    if entry.end - entry.body < 78:
+        raise ValueError("truncated MP4 visual sample entry")
+    return entry
+
+
+def _visual_children(entry: _Box) -> _Box:
+    return _Box(entry.kind, entry.start, entry.body + 78, entry.end)
+
+
 def _find_child(data: list[int], parent: _Box, kind: int) -> _Box:
     result: _Box = _Box(0, 0, 0, 0)
     at: int = parent.body

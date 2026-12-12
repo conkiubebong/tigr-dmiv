@@ -302,6 +302,97 @@ def exceeds_combined_budget():
     return fragment_initialization(second_track=True) + part(len(part(0)) + 8) + box(b"mdat", b"xx")
 
 
+
+def visual_entry(kind, children=b""):
+    entry = bytearray(78)
+    struct.pack_into(">H", entry, 6, 1)
+    struct.pack_into(">HH", entry, 24, 96, 64)
+    return box(kind, entry + children)
+
+
+def hevc_config(arrays):
+    header = bytearray(23)
+    header[0], header[13] = 1, 0xf0
+    header[15:19] = bytes.fromhex("fcfdf8f8")
+    header[21] = 3
+    header[22] = len(arrays)
+    records = b"".join(bytes((entry, 0, 1)) + lengths([nal], 2) for entry, nal in arrays)
+    return header + records
+
+
+def prores_frame(payload):
+    return u32s(len(payload) + 8) + b"icpf" + payload
+
+
+def check_video_copy(dmiv, source, destination, entry, samples, codec, private, stored=None):
+    source.write_bytes(fixture(samples, descriptions=[entry]))
+    expect_success(dmiv, source, destination)
+    probe, = read_json(dmiv, "probe", destination)
+    video, = probe["tracks"]
+    assert (video["codec"], video["width"], video["height"]) == (codec, 96, 64)
+    _, config, *packets = read_json(dmiv, "packets", destination, "0")
+    data = destination.read_bytes()
+    assert config["type"] == "codec_private"
+    assert data[config["offset"]:config["offset"] + config["size"]] == private
+    expected = samples if stored is None else stored
+    assert len(packets) == len(expected)
+    for i, (packet, payload) in enumerate(zip(packets, expected)):
+        assert packet["pts"] == i * 100_000_000 and packet["sync"]
+        assert packet["size"] == len(payload)
+        assert data[packet["offset"]:packet["offset"] + packet["size"]] == payload
+    destination.unlink()
+    return data, packets
+
+
+def check_video_mappings(dmiv, source, destination, exclusive):
+    sets = [(128 | kind, bytes((kind << 1, 1, 128))) for kind in (32, 33, 34)]
+    complete, in_band = hevc_config(sets), hevc_config([])
+    coded = lengths([b"\x26\x01\x80"], 4)
+    for kind, config in ((b"hvc1", complete), (b"hev1", in_band)):
+        sample = visual_entry(kind, box(b"hvcC", config))
+        check_video_copy(dmiv, source, destination, sample, [coded], "V_MPEGH/ISO/HEVC", config)
+    vp9 = bytes.fromhex("01000000 023ea2 091009 0000")
+    entry = visual_entry(b"vp09", box(b"vpcC", vp9))
+    private = bytes((1, 1, 2, 2, 1, 62, 3, 1, 10, 4, 1, 1))
+    data, _ = check_video_copy(dmiv, source, destination, entry, [b"vp9 data"], "V_VP9", private)
+    _, segment, end = field(data, 0, len(data), 0x18538067)
+    _, tracks, end = field(data, segment, end, 0x1654ae6b)
+    _, track, end = field(data, tracks, end, 0xae)
+    _, video, end = field(data, track, end, 0xe0)
+    _, color, end = field(data, video, end, 0x55b0)
+    assert [read_uint(data, color, end, key) for key in (0x55bb, 0x55ba, 0x55b1, 0x55b9)] == [9, 16, 9, 1]
+
+    prores = visual_entry(b"ap4h")
+    second = b"second frame data"
+    n = 1048576 - 512
+    for i in range(2 if exclusive else 1):
+        first = b"\xef" * n
+        frames = [prores_frame(first), prores_frame(second)]
+        _, spans = check_video_copy(dmiv, source, destination, prores, frames, "V_PRORES", b"ap4h", [first, second])
+        if exclusive and i == 0:
+            # Make the next wrapper start with zero byte headroom in the native I/O batch.
+            n += 1048576 - spans[1]["offset"]
+        if exclusive and i == 1:
+            assert spans[1]["offset"] == 1048576
+    if exclusive:
+        corrupt = frames[1][:4] + b"junk" + second
+        source.write_bytes(fixture([frames[0], corrupt], descriptions=[prores]))
+        rejected = subprocess.run([dmiv, "remux-mkv", source, destination], capture_output=True, timeout=30)
+        assert rejected.returncode == 1 and b"invalid MP4 ProRes frame header" in rejected.stderr
+        assert not destination.exists() and not list(destination.parent.glob("*.dmiv-tmp-*"))
+    return [
+        (visual_entry(b"hvc1", box(b"hvcC", in_band)), coded, b"requires out-of-band"),
+        (visual_entry(b"hvc1", box(b"hvcC", complete[:-1])), coded, b"configuration NAL"),
+        (visual_entry(b"hvc1", box(b"hvcC", hevc_config([sets[0], *sets]))), coded, b"parameter set array"),
+        (visual_entry(b"hev1", box(b"hvcC", complete + b"\0")), coded, b"bytes after HEVC"),
+        (visual_entry(b"vp09", box(b"vpcC", vp9[:-1])), b"data", b"invalid vpcC"),
+        (visual_entry(b"vp09", box(b"vpcC", vp9[:6] + b"\x82" + vp9[7:])), b"data", b"inconsistent VP9"),
+        (prores, b"short", b"truncated MP4 ProRes frame"),
+        (prores, u32s(12) + b"junk" + b"text", b"invalid MP4 ProRes frame header"),
+        (prores, u32s(13) + b"icpf" + b"text", b"invalid MP4 ProRes frame header"),
+    ]
+
+
 def check(dmiv, sparse, exclusive):
     with TemporaryDirectory(prefix="DMIV remux ") as folder:
         root = Path(folder)
@@ -336,8 +427,9 @@ def check(dmiv, sparse, exclusive):
         check_fragmented(dmiv, source, destination)
         check_missing_durations(dmiv, source, destination)
         check_audio_padding(dmiv, source, destination)
+        video_errors = check_video_mappings(dmiv, source, destination, exclusive)
         invalid = [
-            (fixture(samples[:1], descriptions=[sample_entry(kind=b"hev1")]), b"avc1 or avc3"),
+            (fixture(samples[:1], descriptions=[visual_entry(b"av01")]), b"unsupported MP4 video sample entry"),
             (fixture(samples[:1], descriptions=[sample_entry(), sample_entry()]), b"one sample description"),
             (fixture(samples[:1], descriptions=[sample_entry(aspect=(0, 1))]), b"aspect ratio"),
             (fragment_initialization(), b"nonempty tracks"),
@@ -348,6 +440,8 @@ def check(dmiv, sparse, exclusive):
             (fixture([b""]), b"nonempty, timed"),
             (fixture(samples[:1])[:-2], b"invalid ISO BMFF box size"),
         ]
+        invalid.extend((fixture([sample], descriptions=[entry]), diagnostic)
+                       for entry, sample, diagnostic in video_errors)
         for bad, expected in invalid:
             source.write_bytes(bad)
             check = subprocess.run([dmiv, "remux-mkv", source, destination], capture_output=True, timeout=30)

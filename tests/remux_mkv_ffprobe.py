@@ -65,12 +65,15 @@ def signed_video_shift(reference):
     return shift
 
 
-def check_packets(reference, candidate, video_pts_shift=Fraction(0), tolerance=Fraction(51, 1_000_000)):
+def check_packets(reference, candidate, video_pts_shift=Fraction(0), tolerance=Fraction(51, 1_000_000),
+                  *, compare_private=True):
     assert len(reference["streams"]) == len(candidate["streams"])
     total = 0
     priming = 0
     for i, (before, after) in enumerate(zip(reference["streams"], candidate["streams"])):
-        common = ["codec_type", "codec_name", "extradata_hash"]
+        common = ["codec_type", "codec_name"]
+        if compare_private or before["codec_type"] == "audio":
+            common.append("extradata_hash")
         if before["codec_type"] == "video":
             common.extend(("width", "height", "sample_aspect_ratio", "color_space", "color_transfer",
                            "color_primaries", "color_range"))
@@ -100,11 +103,11 @@ def check_packets(reference, candidate, video_pts_shift=Fraction(0), tolerance=F
     return total, priming
 
 
-def decode(ffmpeg, source, media_clock, kind, *options):
+def decode(ffmpeg, source, media_clock, kind, *options, pixel_format="yuv420p"):
     input_flags = ["-ignore_editlist", "1"] if media_clock else []
     if kind == "video":
         format_flags = ["-map", "0:v:0", "-threads", "1", "-c:v", "rawvideo",
-                        "-enc_time_base", "1:10000", "-pix_fmt", "yuv420p", "-fps_mode", "passthrough"]
+                        "-enc_time_base", "1:10000", "-pix_fmt", pixel_format, "-fps_mode", "passthrough"]
         label = "rawvideo"
     else:
         format_flags = ["-map", "0:a:0", "-threads", "1", "-c:a", "pcm_s16le"]
@@ -192,6 +195,95 @@ def verify_fragments(dmiv, ffmpeg, ffprobe):
             assert source_seek and source_seek == decode(ffmpeg, destination, False, "video", "-ss", output_seek)
             print(f"{name}: {count} packet hashes and clocks, 18 exact I420 frames, {visible_bytes} exact PCM bytes")
 
+def video_mapping_fixtures(ffmpeg, root):
+    prefix = [ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i"]
+    test_input = "testsrc2=size=128x96:rate=12"
+    gop = "pools=none:frame-threads=1:log-level=error:keyint=6:min-keyint=6:scenecut=0:bframes=2"
+    hvc1 = root / "hevc-aac.mp4"
+    execute(*prefix, test_input, "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+            "-t", "1.5", "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", gop,
+            "-tag:v", "hvc1", "-c:a", "aac", "-threads", "1", hvc1)
+    yield hvc1, "hevc", b"hvc1", 18
+
+    hev1 = root / "hevc-main10-fragmented.mp4"
+    execute(*prefix, test_input, "-frames:v", "12", "-c:v", "libx265", "-preset", "ultrafast",
+            "-x265-params", gop + ":repeat-headers=1", "-pix_fmt", "yuv420p10le", "-tag:v", "hev1",
+            "-threads", "1", "-movflags", "+empty_moov+frag_keyframe+default_base_moof",
+            "-use_editlist", "0", hev1)
+    yield hev1, "hevc", b"hev1", 12
+
+    for depth, layout in ((8, []), (10, ["-movflags", "+empty_moov+frag_keyframe+default_base_moof"])):
+        vp9 = root / f"vp9-{depth}.mp4"
+        pixel_format = "yuv420p" if depth == 8 else "yuv420p10le"
+        execute(*prefix, test_input, "-frames:v", "12", "-c:v", "libvpx-vp9", "-cpu-used", "8",
+                "-g", "6", "-threads", "1", "-pix_fmt", pixel_format, "-vf", "setsar=4/3",
+                "-use_editlist", "0", *layout, vp9)
+        yield vp9, "vp9", b"vp09", 12
+
+    for profile, fourcc in enumerate((b"apco", b"apcs", b"apcn", b"apch", b"ap4h", b"ap4x")):
+        mov = root / f"prores-{fourcc.decode()}.mov"
+        if profile < 4:
+            source = test_input
+            pixel_format = "yuv422p10le"
+        else:
+            # Give the source a nonconstant alpha plane.
+            source = test_input + r",format=yuva444p10le,geq=lum=p(X\,Y):cb=p(X\,Y):cr=p(X\,Y):a=X/W*1023"
+            pixel_format = "yuva444p10le"
+        if profile == 3:
+            duration = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+                        "-t", "0.5", "-c:a", "aac"]
+        else:
+            duration = ["-frames:v", "6"]
+        execute(*prefix, source, *duration, "-c:v", "prores_ks", "-profile:v", str(profile),
+                "-pix_fmt", pixel_format, "-threads", "1", mov)
+        yield mov, "prores", fourcc, 6
+
+
+def verify_video_mappings(dmiv, ffmpeg, ffprobe):
+    with TemporaryDirectory(prefix="mkv-video-mappings-") as directory:
+        root = Path(directory)
+        for source, codec, fourcc, frame_count in video_mapping_fixtures(ffmpeg, root):
+            destination = source.with_suffix(".mkv")
+            execute(dmiv, "remux-mkv", source, destination)
+            reference = observe(ffprobe, source)
+            candidate = observe(ffprobe, destination)
+            video = reference["streams"][0]
+            output = candidate["streams"][0]
+            assert video["codec_name"] == output["codec_name"] == codec
+            assert video["codec_tag_string"].encode() == fourcc
+            assert video["pix_fmt"] == output["pix_fmt"]
+            if codec == "prores":
+                assert output["codec_tag_string"].encode() == fourcc
+                assert output["extradata_size"] == 4
+            count, priming = check_packets(reference, candidate, compare_private=(codec == "hevc"))
+            pixel_format = video["pix_fmt"]
+            expected = decode(ffmpeg, source, False, "video", pixel_format=pixel_format)
+            actual = decode(ffmpeg, destination, False, "video", pixel_format=pixel_format)
+            assert expected and expected == actual, (source, pixel_format)
+            unit = video["width"] * video["height"]
+            if pixel_format.startswith("yuva444p"):
+                stride = 8 * unit
+                alpha = actual[6 * unit:stride]
+                assert alpha[0:2] != alpha[2 * (video["width"] - 1):2 * video["width"]]
+            elif pixel_format == "yuv422p10le":
+                stride = 4 * unit
+            elif pixel_format == "yuv420p10le":
+                stride = 3 * unit
+            else:
+                assert pixel_format == "yuv420p"
+                stride = 3 * unit // 2
+            assert len(actual) == frame_count * stride
+            if len(reference["streams"]) == 2:
+                # The HEVC and ProRes sources span 72000 and 24000 PCM frames.
+                tail = 704 if codec == "hevc" else 576
+                check_audio_pcm(reference, candidate, decode(ffmpeg, source, False, "audio"),
+                                decode(ffmpeg, destination, False, "audio"), priming, tail)
+            seek = ("-seek_timestamp", "1", "-ss", "0.31")
+            source_seek = decode(ffmpeg, source, False, "video", *seek, pixel_format=pixel_format)
+            output_seek = decode(ffmpeg, destination, False, "video", *seek, pixel_format=pixel_format)
+            assert source_seek and source_seek == output_seek
+            print(f"{source.name}: {count} packet hashes and clocks, {frame_count} exact {pixel_format} frames")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
@@ -201,3 +293,4 @@ if __name__ == "__main__":
     tools = args.dmiv.resolve(), args.ffmpeg.resolve(), args.ffprobe.resolve()
     verify(*tools)
     verify_fragments(*tools)
+    verify_video_mappings(*tools)

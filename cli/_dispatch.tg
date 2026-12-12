@@ -61,7 +61,7 @@ def command(args: list[str], first: int) -> int:
         print("Blend a positioned foreground over a background and export RGBA PAM.")
         print("List compressed samples in an MP4, MOV, Matroska or WebM track as newline-delimited JSON.")
         print("Extract an MP4 or MOV AVC track as an Annex B elementary stream.")
-        print("Copy MP4 or MOV AVC/AAC tracks into Matroska.")
+        print("Copy AVC, HEVC, VP9, ProRes and AAC-LC from MP4 or MOV into Matroska.")
         return _HELP
     if len(args) == first + 2 and args[first] == "probe":
         return _PROBE

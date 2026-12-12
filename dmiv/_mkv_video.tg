@@ -1,0 +1,171 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._avc import _configuration
+from ._bmff import _Box, _find_child, _required_child, _u32, _visual_children, _visual_entry
+from ._ebml_write import _append_be, _append_bytes
+from ._matroska_write import _MuxFormat, _MuxVideoFormat
+from ._mp4_packets import Mp4SampleDescription
+
+
+_MAX_VIDEO_CONFIG: int = 1048576
+_PRORES_PREFIX: int = 8
+
+
+def _aspect_ratio(data: list[int], children: _Box, format: _MuxVideoFormat) -> None:
+    aspect: _Box = _find_child(data, children, 0x70617370) # pasp
+    if aspect.kind == 0:
+        return
+    if aspect.end - aspect.body != 8:
+        raise ValueError("invalid MP4 pixel aspect ratio")
+    numerator: int = _u32(data, aspect.body)
+    denominator: int = _u32(data, aspect.body + 4)
+    if numerator == 0 or denominator == 0:
+        raise ValueError("invalid MP4 pixel aspect ratio")
+    if numerator == denominator:
+        return
+    width: int = numerator * format.width
+    height: int = denominator * format.height
+    a: int = width
+    b: int = height
+    while b != 0:
+        residue: int = a % b
+        a = b
+        b = residue
+    format.display_width = width // a
+    format.display_height = height // a
+
+
+def _cicp_properties(data: list[int], children: _Box, format: _MuxVideoFormat) -> None:
+    colr: _Box = _find_child(data, children, 0x636f6c72)
+    if colr.kind == 0:
+        return
+    at: int = colr.body
+    if colr.end - at < 4:
+        raise ValueError("truncated MP4 color information")
+    kind: int = _u32(data, at)
+    if kind != 0x6e636c63 and kind != 0x6e636c78: # nclc, nclx
+        return
+    wide: bool = kind == 0x6e636c78
+    if colr.end - at < (11 if wide else 10):
+        raise ValueError("truncated MP4 color information")
+    format.color_primaries = (data[at + 4] << 8) | data[at + 5]
+    format.color_transfer = (data[at + 6] << 8) | data[at + 7]
+    format.color_matrix = (data[at + 8] << 8) | data[at + 9]
+    if wide:
+        format.color_range = 2 if data[at + 10] & 128 != 0 else 1
+
+
+def _validate_hevc(data: list[int], record: _Box, out_of_band: bool) -> None:
+    """Validate the HEVC configuration header and each length-delimited NAL array."""
+    at: int = record.body
+    end: int = record.end
+    if end - at < 23 or data[at] != 1 or data[at + 13] & 240 != 240 \
+            or data[at + 15] & 252 != 252 or data[at + 16] & 252 != 252 \
+            or data[at + 17] & 248 != 248 or data[at + 18] & 248 != 248:
+        raise ValueError("invalid HEVC decoder configuration")
+    arrays: int = data[at + 22]
+    at += 23
+    parameter_sets: int = 0
+    for _ in range(arrays):
+        if end - at < 3 or data[at] & 64 != 0:
+            raise ValueError("invalid HEVC NAL array header")
+        kind: int = data[at] & 63
+        complete: bool = data[at] & 128 != 0
+        count: int = (data[at + 1] << 8) | data[at + 2]
+        at += 3
+        if kind >= 32 and kind <= 34:
+            flag: int = 1 << (kind - 32)
+            if parameter_sets & flag != 0 or (out_of_band and (not complete or count == 0)):
+                raise ValueError("invalid HEVC parameter set array")
+            parameter_sets |= flag
+        for _ in range(count):
+            if end - at < 2:
+                raise ValueError("truncated HEVC NAL length")
+            size: int = (data[at] << 8) | data[at + 1]
+            at += 2
+            if size < 3 or size > end - at or (data[at] >> 1) != kind or data[at + 1] & 7 == 0:
+                raise ValueError("invalid HEVC configuration NAL unit")
+            at += size
+    if at != end:
+        raise ValueError("bytes after HEVC decoder configuration")
+    if out_of_band and parameter_sets != 7:
+        raise ValueError("hvc1 requires out-of-band HEVC parameter sets")
+
+
+def _vp9_level(level: int) -> bool:
+    return level == 0 or level == 10 or level == 11 or level == 20 or level == 21 \
+        or level == 30 or level == 31 or level == 40 or level == 41 or level == 50 \
+        or level == 51 or level == 52 or level == 60 or level == 61 or level == 62
+
+
+def _vp9_feature(config: list[int], kind: int, value: int) -> None:
+    config.append(kind)
+    config.append(1)
+    config.append(value)
+
+
+def _read_vp9(data: list[int], record: _Box, format: _MuxFormat) -> None:
+    """Map vpcC version 1 to VP9 feature metadata and CICP colour values."""
+    at: int = record.body
+    if record.end - at != 12 or _u32(data, at) != 0x01000000 \
+            or data[at + 10] != 0 or data[at + 11] != 0:
+        raise ValueError("invalid vpcC configuration")
+    profile: int = data[at + 4]
+    level: int = data[at + 5]
+    depth: int = data[at + 6] >> 4
+    chroma: int = (data[at + 6] >> 1) & 7
+    if profile > 3 or not _vp9_level(level) or (depth != 8 and depth != 10 and depth != 12) or chroma > 3 \
+            or (profile < 2) != (depth == 8) or (profile & 1 == 0) != (chroma < 2) \
+            or (data[at + 9] == 0 and chroma != 3):
+        raise ValueError("inconsistent VP9 profile, depth or chroma sampling")
+    _vp9_feature(format.config, 1, profile)
+    if level != 0:
+        _vp9_feature(format.config, 2, level)
+    _vp9_feature(format.config, 3, depth)
+    _vp9_feature(format.config, 4, chroma)
+    format.video.color_primaries = data[at + 7]
+    format.video.color_transfer = data[at + 8]
+    format.video.color_matrix = data[at + 9]
+    format.video.color_range = 2 if data[at + 6] & 1 != 0 else 1
+
+
+def _check_prores_prefix(size: int, identifier: int, expected: int) -> None:
+    if size != expected or identifier != 0x69637066: # icpf
+        raise ValueError("invalid MP4 ProRes frame header")
+
+
+def _read_mux_video(data: list[int], desc: Mp4SampleDescription, origin: int, format: _MuxFormat) -> None:
+    """Read the local sample description into a Matroska video track declaration."""
+    entry: _Box = _visual_entry(data, desc.offset - origin, desc.size)
+    format.video.width = (data[entry.body + 24] << 8) | data[entry.body + 25]
+    format.video.height = (data[entry.body + 26] << 8) | data[entry.body + 27]
+    if format.video.width == 0 or format.video.height == 0:
+        raise ValueError("invalid MP4 coded dimensions")
+    children: _Box = _visual_children(entry)
+    kind: int = desc.format
+    if kind == 0x61766331 or kind == 0x61766333: # avc1, avc3
+        record: _Box = _required_child(data, children, 0x61766343) # avcC
+        if record.end - record.body > _MAX_VIDEO_CONFIG:
+            raise ValueError("Matroska AVC configuration exceeds its budget")
+        _configuration(data, desc, origin)
+        format.codec = "V_MPEG4/ISO/AVC"
+        _append_bytes(format.config, data, record.body, record.end - record.body)
+    elif kind == 0x68766331 or kind == 0x68657631: # hvc1, hev1
+        record2: _Box = _required_child(data, children, 0x68766343) # hvcC
+        if record2.end - record2.body > _MAX_VIDEO_CONFIG:
+            raise ValueError("Matroska HEVC configuration exceeds its budget")
+        _validate_hevc(data, record2, kind == 0x68766331)
+        format.codec = "V_MPEGH/ISO/HEVC"
+        _append_bytes(format.config, data, record2.body, record2.end - record2.body)
+    elif kind == 0x76703039: # vp09
+        _read_vp9(data, _required_child(data, children, 0x76706343), format) # vpcC
+        format.codec = "V_VP9"
+    elif kind == 0x6170636f or kind == 0x61706373 or kind == 0x6170636e \
+            or kind == 0x61706368 or kind == 0x61703468 or kind == 0x61703478:
+        # apco, apcs, apcn, apch, ap4h, ap4x
+        format.codec = "V_PRORES"
+        format.frame_prefix = _PRORES_PREFIX
+        _append_be(format.config, kind, 4)
+    else:
+        raise ValueError("unsupported MP4 video sample entry for Matroska remux")
+    _aspect_ratio(data, children, format.video)
+    _cicp_properties(data, children, format.video)

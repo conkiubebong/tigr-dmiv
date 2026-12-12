@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-from ._bmff import _Box, _box, _required_child
+from ._bmff import _Box, _required_child, _visual_children, _visual_entry
 from ._mp4 import mp4_track_packets
 from ._mp4_packets import Mp4Packet, Mp4PacketIndex, Mp4SampleDescription
 
@@ -36,17 +36,11 @@ def _parameter_sets(data: list[int], at: int, end: int, count: int, kind: int, o
 def _avc_entry(data: list[int], desc: Mp4SampleDescription, origin: int) -> _Box:
     if desc.format != 0x61766331 and desc.format != 0x61766333: # avc1, avc3
         raise ValueError("AVC export requires an avc1 or avc3 sample entry")
-    start: int = desc.offset - origin
-    entry: _Box = _box(data, start, start + desc.size)
-    if entry.end - entry.body < 78:
-        raise ValueError("truncated AVC visual sample entry")
-    return entry
+    return _visual_entry(data, desc.offset - origin, desc.size)
 
 
 def _avc_record(data: list[int], entry: _Box) -> _Box:
-    children: _Box = _Box(entry.kind, entry.start, entry.body + 78, entry.end)
-    return _required_child(data, children, 0x61766343) # avcC
-
+    return _required_child(data, _visual_children(entry), 0x61766343) # avcC
 
 def _configuration(data: list[int], desc: Mp4SampleDescription, origin: int) -> _AvcConfig:
     entry: _Box = _avc_entry(data, desc, origin)
