@@ -1,0 +1,148 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._encode_lzw import _encode_lzw
+from ._quantize import GifPalette, quantize_gif
+from ._write import _GifWriter
+
+
+def _palette_bits(size: int) -> int:
+    bits: int = 1
+    while (1 << bits) < size:
+        bits += 1
+    return bits
+
+
+def _check_indices(data: bytearray, width: int, height: int, stride: int, colors: int) -> None:
+    if stride < width or height > len(data) // stride:
+        raise ValueError("invalid GIF indexed stride or storage")
+    if colors == 256:
+        return
+    for y in range(height):
+        for x in range(width):
+            if int(data[y * stride + x]) >= colors:
+                raise ValueError("GIF pixel is outside the supplied palette")
+
+
+class GifEncoder:
+    """An incremental GIF89a encoder using a local palette per frame."""
+
+    width: int
+    height: int
+    _remaining_pixels: int
+    _writer: _GifWriter
+    _frames: int
+    _finished: bool
+
+    def __init__(self, width: int, height: int, repeat_count: int = -1,
+                 max_output_pixels: int = 16777216, background_rgb: int = 0) -> None:
+        """Set the logical screen, repeat count, frame-pixel budget and opaque background."""
+        if width < 1 or width > 65535 or height < 1 or height > 65535:
+            raise ValueError("GIF dimensions must be in 1..65535")
+        if repeat_count < -1 or repeat_count > 65535:
+            raise ValueError("invalid GIF repeat count")
+        if max_output_pixels < 1 or width > max_output_pixels // height:
+            raise ValueError("GIF canvas exceeds pixel budget")
+        if background_rgb < 0 or background_rgb > 0xffffff:
+            raise ValueError("invalid GIF background color")
+        self.width = width
+        self.height = height
+        self._remaining_pixels = max_output_pixels
+        self._frames = 0
+        self._finished = False
+        self._writer = _GifWriter()
+        self._writer.text("GIF89a")
+        self._writer.word(width)
+        self._writer.word(height)
+        self._writer.octet(0xf0)
+        self._writer.word(0)  # Background index and pixel aspect ratio.
+        self._writer.rgb(background_rgb)
+        self._writer.rgb(0)
+        if repeat_count >= 0:
+            self._writer.word(0xff21)
+            self._writer.octet(11)
+            self._writer.text("NETSCAPE2.0")
+            self._writer.word(0x0103)
+            self._writer.word(repeat_count)
+            self._writer.octet(0)
+
+    def _check_area(self, left: int, top: int, width: int, height: int, delay: int) -> None:
+        if self._finished:
+            raise ValueError("GIF encoder has finished")
+        if left < 0 or top < 0 or width < 1 or height < 1 or width > self.width - left or height > self.height - top:
+            raise ValueError("GIF frame is outside the logical screen")
+        if width > self._remaining_pixels // height:
+            raise ValueError("GIF frames exceed the output pixel budget")
+        if delay < 0 or delay > 65535:
+            raise ValueError("invalid GIF frame delay")
+
+    def add_indexed(self, data: bytearray, palette: list[int], left: int, top: int,
+                    width: int, height: int, stride: int, delay_cs: int = 0,
+                    transparent_index: int = -1, disposal: int = 1,
+                    interlaced: bool = False) -> None:
+        """Append one indexed rectangle without taking ownership of its input.
+
+        Supply RGB palette entries as 0xRRGGBB, an index stride in bytes,
+        centiseconds for delay, and GIF disposal 0 through 3.
+        """
+        self._check_area(left, top, width, height, delay_cs)
+        colors: int = len(palette)
+        if colors < 1 or colors > 256 or transparent_index < -1 or transparent_index >= colors:
+            raise ValueError("invalid GIF palette or transparency")
+        if disposal < 0 or disposal > 3:
+            raise ValueError("invalid GIF disposal method")
+        for color in palette:
+            if color < 0 or color > 0xffffff:
+                raise ValueError("GIF palette entry is outside the RGB range")
+        _check_indices(data, width, height, stride, colors)
+        bits: int = _palette_bits(colors)
+        writer: _GifWriter = self._writer
+        writer.word(0xf921)
+        writer.octet(4)
+        writer.octet((disposal << 2) | (1 if transparent_index >= 0 else 0))
+        writer.word(delay_cs)
+        writer.octet(max(0, transparent_index))
+        writer.octet(0)
+        writer.octet(0x2c)
+        writer.word(left)
+        writer.word(top)
+        writer.word(width)
+        writer.word(height)
+        writer.octet(128 | (64 if interlaced else 0) | (bits - 1))
+        for entry in palette:
+            writer.rgb(entry)
+        for padding in range(colors, 1 << bits):
+            writer.rgb(0)
+        _encode_lzw(writer, data, width, height, stride, max(2, bits), interlaced)
+        self._remaining_pixels -= width * height
+        self._frames += 1
+
+    def add_raster(self, data: bytearray, channels: int, stride: int, delay_cs: int = 0,
+                   alpha_threshold: int = 128, transparent_canvas: bool = False) -> None:
+        """Quantize and append a full Gray8, RGB8 or RGBA8 raster.
+
+        RGBA frames use GIF binary transparency and restore background.
+        Set transparent_canvas for all frames of a mixed animation to
+        restore transparency even after an opaque Gray8 or RGB8 raster.
+        """
+        self._check_area(0, 0, self.width, self.height, delay_cs)
+        indexed: GifPalette = quantize_gif(data, self.width, self.height, channels, stride,
+                                           alpha_threshold, transparent_canvas)
+        disposal: int = 2 if indexed.transparent_index >= 0 else 1
+        self.add_indexed(indexed.indices, indexed.colors, 0, 0, self.width, self.height,
+                         self.width, delay_cs, indexed.transparent_index, disposal, False)
+
+    def finish(self) -> bytearray:
+        """Return independently owned GIF bytes. Reject an empty animation."""
+        if self._frames == 0:
+            raise ValueError("GIF encoder requires at least one frame")
+        if not self._finished:
+            self._writer.octet(0x3b)
+            self._finished = True
+        return self._writer.output()
+
+
+def encode_gif(data: bytearray, width: int, height: int, channels: int, stride: int,
+               alpha_threshold: int = 128, max_pixels: int = 16777216) -> bytearray:
+    """Encode one Gray8, RGB8 or RGBA8 raster as a GIF89a bytearray."""
+    encoder: GifEncoder = GifEncoder(width, height, -1, max_pixels)
+    encoder.add_raster(data, channels, stride, 0, alpha_threshold)
+    return encoder.finish()

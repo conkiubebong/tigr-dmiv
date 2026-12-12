@@ -1,0 +1,133 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+
+class GifPalette:
+    """Tightly packed 8-bit indices and an RGB palette in 0xRRGGBB order."""
+
+    indices: bytearray
+    colors: list[int]
+    transparent_index: int
+
+    def __init__(self, indices: bytearray, colors: list[int], transparent_index: int) -> None:
+        self.indices = indices
+        self.colors = colors
+        self.transparent_index = transparent_index
+
+
+def _color(data: bytearray, at: int, channels: int) -> int:
+    first: int = int(data[at])
+    if channels == 1:
+        return first * 65793
+    return (first << 16) | (int(data[at + 1]) << 8) | int(data[at + 2])
+
+
+def _exact(data: bytearray, out: bytearray, colors: list[int], width: int, height: int,
+           stride: int, channels: int, alpha_threshold: int) -> bool:
+    # Store color+1 and its palette index together. Zero means an empty slot.
+    lookup: list[int] = []
+    lookup.resize(512)
+    for y in range(height):
+        for x in range(width):
+            at: int = y * stride + x * channels
+            if channels == 4 and int(data[at + 3]) < alpha_threshold:
+                out[y * width + x] = u8(0)
+                continue
+            rgb: int = _color(data, at, channels)
+            key: int = rgb + 1
+            slot: int = ((key * 2654435761) >> 16) & 511
+            entry: int = lookup[slot]
+            while entry != 0 and entry >> 8 != key:
+                slot = (slot + 1) & 511
+                entry = lookup[slot]
+            if entry == 0:
+                index: int = len(colors)
+                if index == 256:
+                    return False
+                colors.append(rgb)
+                entry = (key << 8) | index
+                lookup[slot] = entry
+            out[y * width + x] = u8(entry & 255)
+    return True
+
+
+def _reduced(data: bytearray, out: bytearray, colors: list[int], width: int, height: int,
+             stride: int, channels: int, alpha_threshold: int, reserved: bool) -> None:
+    # The high RGB bits select a bucket. Represent occupied buckets with
+    # their mean sample values and omit empty buckets from the palette.
+    means: list[int] = []
+    means.resize(1024)
+    for y in range(height):
+        for x in range(width):
+            at: int = y * stride + x * channels
+            if channels == 4 and int(data[at + 3]) < alpha_threshold:
+                continue
+            red: int = int(data[at])
+            green: int = int(data[at + 1])
+            blue: int = int(data[at + 2])
+            bucket: int = (red & 224) | ((green & 224) >> 3) | (blue >> 6)
+            if reserved and bucket == 255:
+                bucket = 254
+            slot: int = bucket * 4
+            means[slot] += red
+            means[slot + 1] += green
+            means[slot + 2] += blue
+            means[slot + 3] += 1
+    for bucket2 in range(256):
+        slot2: int = bucket2 * 4
+        count: int = means[slot2 + 3]
+        if count > 0:
+            bias: int = count // 2
+            red_mean: int = (means[slot2] + bias) // count
+            green_mean: int = (means[slot2 + 1] + bias) // count
+            blue_mean: int = (means[slot2 + 2] + bias) // count
+            means[slot2 + 3] = len(colors)
+            colors.append((red_mean << 16) | (green_mean << 8) | blue_mean)
+    for y2 in range(height):
+        for x2 in range(width):
+            at2: int = y2 * stride + x2 * channels
+            output: int = 0
+            if channels != 4 or int(data[at2 + 3]) >= alpha_threshold:
+                bucket3: int = (int(data[at2]) & 224) | ((int(data[at2 + 1]) & 224) >> 3) | (int(data[at2 + 2]) >> 6)
+                if reserved and bucket3 == 255:
+                    bucket3 = 254
+                output = means[bucket3 * 4 + 3]
+            out[y2 * width + x2] = u8(output)
+
+
+def quantize_gif(data: bytearray, width: int, height: int, channels: int, stride: int,
+                 alpha_threshold: int = 128, reserve_transparent: bool = False) -> GifPalette:
+    """Map Gray8, RGB8 or RGBA8 to a GIF color table.
+
+    Ignore row padding. Preserve exact colors while they fit. Otherwise use
+    representative means of occupied RGB332 buckets. RGBA reserves index
+    zero for samples below alpha_threshold; all other samples are opaque.
+    The reservation can also be requested for opaque input in mixed animations.
+    """
+    if channels != 1 and channels != 3 and channels != 4:
+        raise ValueError("GIF quantization requires Gray8, RGB8 or RGBA8")
+    if width < 1 or width > 65535 or height < 1 or height > 65535:
+        raise ValueError("GIF dimensions must be in 1..65535")
+    if stride < width * channels or height > len(data) // stride:
+        raise ValueError("invalid GIF raster stride or storage")
+    if alpha_threshold < 0 or alpha_threshold > 255:
+        raise ValueError("invalid GIF alpha threshold")
+    reserved: bool = channels == 4 or reserve_transparent
+    transparent: int = 0 if reserved else -1
+    colors: list[int] = []
+    if transparent >= 0:
+        colors.append(0)
+    indices: bytearray = bytearray(width * height)
+    if not _exact(data, indices, colors, width, height, stride, channels, alpha_threshold):
+        colors.clear()
+        if transparent >= 0:
+            colors.append(0)
+        if channels == 1:
+            # A full gray ramp with a reserved index needs to merge two levels.
+            for gray in range(255):
+                colors.append(gray * 65793)
+            for y in range(height):
+                for x in range(width):
+                    indices[y * width + x] = u8(1 + min(254, int(data[y * stride + x])))
+        else:
+            _reduced(data, indices, colors, width, height, stride, channels, alpha_threshold, reserved)
+    return GifPalette(indices, colors, transparent)

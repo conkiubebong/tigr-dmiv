@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+
+class _GifWriter:
+    data: bytearray
+    size: int
+
+    def __init__(self) -> None:
+        self.data = bytearray(1024)
+        self.size = 0
+
+    def reserve(self, count: int) -> None:
+        if count > len(self.data) - self.size:
+            larger: bytearray = bytearray(max(len(self.data) * 2, self.size + count))
+            larger.copy_from(self.data, 0, 0, self.size)
+            self.data = larger
+
+    def octet(self, value: int) -> None:
+        if self.size == len(self.data):
+            self.reserve(1)
+        self.data[self.size] = u8(value & 255)
+        self.size += 1
+
+    def word(self, value: int) -> None:
+        self.octet(value)
+        self.octet(value >> 8)
+
+    def text(self, value: str) -> None:
+        for i in range(len(value)):
+            self.octet(ord(value[i]))
+
+    def rgb(self, color: int) -> None:
+        self.octet(color >> 16)
+        self.octet(color >> 8)
+        self.octet(color)
+
+    def output(self) -> bytearray:
+        out: bytearray = bytearray(self.size)
+        out.copy_from(self.data, 0, 0, self.size)
+        return out
+
+
+class _GifCodes:
+    pending: int
+    available: int
+    length_at: int
+
+    def __init__(self, writer: _GifWriter) -> None:
+        self.pending = 0
+        self.available = 0
+        self.length_at = writer.size
+        writer.reserve(256)
+        writer.size += 1
+
+    def _octet(self, writer: _GifWriter, value: int) -> None:
+        if writer.size - self.length_at == 256:
+            writer.data[self.length_at] = u8(255)
+            self.length_at = writer.size
+            writer.reserve(256)
+            writer.size += 1
+        writer.data[writer.size] = u8(value & 255)
+        writer.size += 1
+
+    def code(self, writer: _GifWriter, value: int, width: int) -> None:
+        self.pending |= value << self.available
+        self.available += width
+        while self.available >= 8:
+            self._octet(writer, self.pending)
+            self.pending >>= 8
+            self.available -= 8
+
+    def finish(self, writer: _GifWriter) -> None:
+        if self.available > 0:
+            self._octet(writer, self.pending)
+        writer.data[self.length_at] = u8(writer.size - self.length_at - 1)
+        writer.octet(0)

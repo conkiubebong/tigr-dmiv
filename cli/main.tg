@@ -4,7 +4,7 @@ import sys
 from dmiv import Mp4PacketIndex, mp4_avc_annexb, mp4_faststart, mp4_track_packets
 from dmiv._image import _RasterOutput, _pnm_bytes
 from dmiv._probe import _read_local_file
-from _dispatch import _AVC_EXTRACT, _FASTSTART, _GIF_FRAME, _HELP, _IMAGE_DECODE, _IMAGE_ENCODE, _INVALID, _PACKETS, command, decode_file, decode_gif_file, encode_file, first_argument, gif_frame_number, print_gif_frame, print_packets, probe, track_number
+from _dispatch import _AVC_EXTRACT, _FASTSTART, _GIF_ENCODE, _GIF_FRAME, _HELP, _IMAGE_DECODE, _IMAGE_ENCODE, _INVALID, _PACKETS, command, decode_file, decode_gif_file, encode_file, encode_gif_files, first_argument, gif_frame_number, print_gif_frame, print_packets, probe, track_number
 
 def faststart_file(path: str, target: str) -> None:
     if fs.exists(target):
@@ -41,8 +41,7 @@ def avc_extract_file(path: str, track: int, target: str) -> None:
     fs.write_bytes(target, output)
 
 
-def image_encode_file(path: str, quality: str, sampling: str, target: str) -> None:
-    encoded: bytearray = encode_file(path, quality, sampling, target)
+def _publish_octets(encoded: bytearray, target: str) -> None:
     output: list[int] = []
     output.resize(len(encoded))
     for i in range(len(encoded)):
@@ -50,6 +49,16 @@ def image_encode_file(path: str, quality: str, sampling: str, target: str) -> No
     if fs.exists(target):
         raise ValueError("output path already exists")
     fs.write_bytes(target, output)
+
+
+def image_encode_file(path: str, quality: str, sampling: str, target: str) -> None:
+    encoded: bytearray = encode_file(path, quality, sampling, target)
+    _publish_octets(encoded, target)
+
+
+def gif_encode_file(args: list[str], first: int) -> None:
+    encoded: bytearray = encode_gif_files(args, first)
+    _publish_octets(encoded, args[first + 3])
 
 
 def main(args: list[str]) -> int:
@@ -69,6 +78,8 @@ def main(args: list[str]) -> int:
             image_encode_file(args[first + 1], args[first + 2], args[first + 3], args[first + 4])
         elif action == _GIF_FRAME:
             gif_frame_file(args[first + 1], gif_frame_number(args[first + 2]), args[first + 3])
+        elif action == _GIF_ENCODE:
+            gif_encode_file(args, first)
         elif action == _PACKETS:
             track: int = track_number(args[first + 2])
             data: list[int] = _read_local_file(args[first + 1])

@@ -5,7 +5,7 @@
 | `dmiv/__init__.tg` | Public import `dmiv` |
 | `dmiv/_bmff.tg` | Shared ISO BMFF bounds, media spans and local sample descriptions |
 | `dmiv/_probe.tg` | JPEG, PNG, GIF, WAVE and ISO BMFF metadata parsing |
-| `dmiv/_vendor/gif/` | Tigr Image GIF decoder, logical-screen compositing and LZW |
+| `dmiv/_vendor/gif/` | Tigr Image GIF encoder, decoder, logical-screen compositing and LZW |
 | `dmiv/_pnm.tg` | Binary PGM or PPM parsing and bounded JPEG encoding |
 | `dmiv/_image.tg` | Still-image decoding entry points and Netpbm headers |
 | `dmiv/_vendor/jpeg/` | Pinned Tigr JPEG codec and adjacent license notices |
@@ -26,6 +26,7 @@
 | `tests/jpeg_encode_smoke.py` | PNM import, JPEG sampling, decoded pixels and exclusive publication |
 | `tests/png_smoke.py` | PNG probe, 8-bit and 16-bit export, palette, transparency, Adam7 and limits |
 | `tests/gif_smoke.py` | GIF probe, frame selection, disposal, timing and PAM export |
+| `tests/gif_encode_smoke.py` | Netpbm import, GIF encoding, alpha transitions and exclusive publication |
 | `tests/faststart_smoke.py` | Binary layout, rejection, block boundaries and concurrent publication |
 | `tests/faststart_ffmpeg.py` | External packet, time-base and timestamp comparison |
 | `tests/mp4_packets_smoke.py`, `tests/mp4_avc_smoke.py` | Packet spans, tables, AVC framing and malformed input checks |

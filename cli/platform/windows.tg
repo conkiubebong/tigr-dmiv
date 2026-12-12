@@ -3,7 +3,7 @@ import mem
 from dmiv._image import _RasterOutput
 from dmiv._mp4 import Mp4PacketIndex
 from dmiv._stream import _COPY_BYTES, _Plan, _read_packet_index, _read_plan, _write_avc_track, _write_plan
-from _dispatch import decode_file, decode_gif_file, encode_file, print_gif_frame
+from _dispatch import decode_file, decode_gif_file, encode_file, encode_gif_files, print_gif_frame
 from ._pnm import write_octets, write_pnm
 
 @extern("C", dll="kernel32.dll", name="CreateFileW")
@@ -207,8 +207,7 @@ def gif_frame_file(path: str, index: int, target: str) -> None:
     print_gif_frame(image, index)
 
 
-def image_encode_file(path: str, quality: str, sampling: str, target: str) -> None:
-    encoded: bytearray = encode_file(path, quality, sampling, target)
+def _publish_octets(encoded: bytearray, target: str) -> None:
     buffer: int = mem.alloc(min(_COPY_BYTES, len(encoded)))
     try:
         output: _Output = _Output(target)
@@ -219,3 +218,13 @@ def image_encode_file(path: str, quality: str, sampling: str, target: str) -> No
             output.discard()
     finally:
         mem.free(buffer)
+
+
+def image_encode_file(path: str, quality: str, sampling: str, target: str) -> None:
+    encoded: bytearray = encode_file(path, quality, sampling, target)
+    _publish_octets(encoded, target)
+
+
+def gif_encode_file(args: list[str], first: int) -> None:
+    encoded: bytearray = encode_gif_files(args, first)
+    _publish_octets(encoded, args[first + 3])

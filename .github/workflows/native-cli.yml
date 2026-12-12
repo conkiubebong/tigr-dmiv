@@ -134,12 +134,14 @@ jobs:
               python "$tests/jpeg_smoke.py" "$executable" --exclusive
               python "$tests/jpeg_encode_smoke.py" "$executable" --exclusive
               python "$tests/gif_smoke.py" "$executable" --exclusive
+              python "$tests/gif_encode_smoke.py" "$executable" --exclusive
               ;;
             *)
               python "$tests/faststart_smoke.py" "$executable"
               python "$tests/jpeg_smoke.py" "$executable"
               python "$tests/jpeg_encode_smoke.py" "$executable"
               python "$tests/gif_smoke.py" "$executable"
+              python "$tests/gif_encode_smoke.py" "$executable"
               ;;
           esac
       - name: Compare MP4 and AVC with FFmpeg

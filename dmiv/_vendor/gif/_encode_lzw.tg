@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._write import _GifCodes, _GifWriter
+
+
+def _encode_lzw(writer: _GifWriter, pixels: bytearray, width: int, height: int,
+                stride: int, minimum: int, interlaced: bool) -> None:
+    writer.octet(minimum)
+    stream: _GifCodes = _GifCodes(writer)
+    clear: int = 1 << minimum
+    stop: int = clear + 1
+    bits: int = minimum + 1
+    limit: int = clear * 2
+    next_code: int = stop + 1
+    generation: int = 1
+    dictionary: list[int] = []
+    dictionary.resize(8192)
+    stream.code(writer, clear, bits)
+
+    prefix: int = -1
+    passes: int = 4 if interlaced else 1
+    start: list[int] = [0, 4, 2, 1]
+    stride_y: list[int] = [8, 8, 4, 2]
+    if not interlaced:
+        stride_y[0] = 1
+    for stage in range(passes):
+        for row in range(start[stage], height, stride_y[stage]):
+            source: int = row * stride
+            for x in range(width):
+                suffix: int = int(pixels[source + x])
+                if prefix < 0:
+                    prefix = suffix
+                    continue
+                key: int = (prefix << 8) | suffix
+                slot: int = ((key * 2654435761) >> 19) & 8191
+                entry: int = dictionary[slot]
+                while (entry >> 32) == generation and ((entry >> 12) & 1048575) != key:
+                    slot = (slot + 1) & 8191
+                    entry = dictionary[slot]
+                if (entry >> 32) == generation:
+                    prefix = entry & 4095
+                    continue
+
+                stream.code(writer, prefix, bits)
+                # The decoder adds this pair after it sees the next code.
+                if next_code == limit and bits < 12:
+                    bits += 1
+                    limit *= 2
+                if next_code < 4096:
+                    dictionary[slot] = (generation << 32) | (key << 12) | next_code
+                    next_code += 1
+                else:
+                    stream.code(writer, clear, bits)
+                    generation += 1
+                    next_code = stop + 1
+                    bits = minimum + 1
+                    limit = clear * 2
+                prefix = suffix
+    stream.code(writer, prefix, bits)
+    if next_code == limit and bits < 12:
+        bits += 1
+    stream.code(writer, stop, bits)
+    stream.finish(writer)

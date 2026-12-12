@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
+from ._vendor.gif import encode_gif
 from ._vendor.jpeg import jpeg_encode
 
 
@@ -44,13 +45,34 @@ class _Header:
         return number
 
 
-def encode_pnm_jpeg(data: list[int], quality: int = 85, subsample_420: bool = False,
-                    max_pixels: int = 16777216) -> bytearray:
-    """Encode one binary PGM or PPM raster with maxval 255 as baseline JPEG.
+class _PnmRaster:
+    width: int
+    height: int
+    channels: int
+    pixels: bytearray
 
-    Supply file octets. The pixel limit applies before allocation. Invalid
-    geometry, samples, JPEG options or an excess raster raises ValueError.
-    """
+    def __init__(self, width: int, height: int, channels: int, pixels: bytearray) -> None:
+        self.width = width
+        self.height = height
+        self.channels = channels
+        self.pixels = pixels
+
+
+def _sample(data: list[int], at: int) -> u8:
+    value: int = data[at]
+    if value < 0 or value > 255:
+        raise ValueError("Netpbm sample is outside the byte range")
+    return u8(value)
+
+
+def _raster(data: list[int], at: int, width: int, height: int, channels: int) -> _PnmRaster:
+    pixels: bytearray = bytearray(width * height * channels)
+    for i in range(len(pixels)):
+        pixels[i] = _sample(data, at + i)
+    return _PnmRaster(width, height, channels, pixels)
+
+
+def _read_pnm(data: list[int], max_pixels: int) -> _PnmRaster:
     if len(data) < 3 or data[0] != 80 or (data[1] != 53 and data[1] != 54):
         raise ValueError("expected a binary PGM (P5) or PPM (P6) image")
     channels: int = 1 if data[1] == 53 else 3
@@ -62,10 +84,6 @@ def encode_pnm_jpeg(data: list[int], quality: int = 85, subsample_420: bool = Fa
         raise ValueError("JPEG encoding requires PGM or PPM maxval 255")
     if width < 1 or height < 1 or max_pixels < 1 or width > max_pixels // height:
         raise ValueError("invalid PGM or PPM geometry or exceeded pixel budget")
-    if quality < 1 or quality > 100:
-        raise ValueError("JPEG quality must be in 1..100")
-    if channels == 1 and subsample_420:
-        raise ValueError("JPEG 4:2:0 requires RGB8 input")
     at: int = header.at
     if at < len(data) and data[at] == 35:
         at = _comment_end(data, at + 1)
@@ -78,10 +96,149 @@ def encode_pnm_jpeg(data: list[int], quality: int = 85, subsample_420: bool = Fa
     at += 1
     if count != len(data) - at:
         raise ValueError("PGM or PPM raster size does not match its header")
-    pixels: bytearray = bytearray(count)
+    return _raster(data, at, width, height, channels)
+
+
+def _pam_word(data: list[int], start: int, end: int) -> str:
+    if end - start > 24:
+        raise ValueError("invalid PAM header field")
+    word: str = ""
+    for i in range(start, end):
+        value: int = data[i]
+        if value < 33 or value > 126:
+            raise ValueError("invalid PAM header field")
+        word += chr(value)
+    return word
+
+
+def _pam_number(word: str) -> int:
+    if len(word) == 0:
+        raise ValueError("missing PAM header number")
+    value: int = 0
+    for i in range(len(word)):
+        digit: int = ord(word[i]) - 48
+        if digit < 0 or digit > 9:
+            raise ValueError("invalid PAM header number")
+        value = value * 10 + digit
+        if value > 65535:
+            raise ValueError("PAM header number exceeds 65535")
+    return value
+
+
+class _PamHeader:
+    at: int
+    width: int
+    height: int
+    depth: int
+    maxval: int
+    tuple_type: str
+
+    def __init__(self, at: int) -> None:
+        self.at = at
+        self.width = -1
+        self.height = -1
+        self.depth = -1
+        self.maxval = -1
+        self.tuple_type = ""
+
+    def _field(self, name: str, value: str) -> None:
+        if name == "WIDTH" and self.width < 0:
+            self.width = _pam_number(value)
+        elif name == "HEIGHT" and self.height < 0:
+            self.height = _pam_number(value)
+        elif name == "DEPTH" and self.depth < 0:
+            self.depth = _pam_number(value)
+        elif name == "MAXVAL" and self.maxval < 0:
+            self.maxval = _pam_number(value)
+        elif name == "TUPLTYPE" and self.tuple_type == "" and len(value) != 0:
+            self.tuple_type = value
+        else:
+            raise ValueError("unknown or duplicate PAM header field")
+
+    def line(self, data: list[int]) -> bool:
+        at: int = self.at
+        newline: int = at
+        while newline < len(data) and data[newline] != 10:
+            newline += 1
+        if newline == len(data):
+            raise ValueError("unterminated PAM header")
+        self.at = newline + 1
+        while at < newline and _whitespace(data[at]):
+            at += 1
+        if at == newline or data[at] == 35:
+            return True
+        start: int = at
+        while at < newline and not _whitespace(data[at]) and data[at] != 35:
+            at += 1
+        key: str = _pam_word(data, start, at)
+        while at < newline and _whitespace(data[at]):
+            at += 1
+        value_start: int = at
+        while at < newline and not _whitespace(data[at]) and data[at] != 35:
+            at += 1
+        value: str = _pam_word(data, value_start, at)
+        while at < newline and _whitespace(data[at]):
+            at += 1
+        if at < newline and data[at] != 35:
+            raise ValueError("extra PAM header tokens")
+        if key == "ENDHDR" and value == "":
+            return False
+        self._field(key, value)
+        return True
+
+
+def _read_pam(data: list[int], max_pixels: int) -> _PnmRaster:
+    start: int = 3
+    if len(data) > 3 and data[2] == 13 and data[3] == 10:
+        start = 4
+    elif len(data) < 3 or data[2] != 10:
+        raise ValueError("invalid PAM magic line")
+    header: _PamHeader = _PamHeader(start)
+    while header.line(data):
+        pass
+    if header.width < 1 or header.height < 1 or max_pixels < 1 or header.width > max_pixels // header.height:
+        raise ValueError("invalid PAM geometry or exceeded pixel budget")
+    if header.maxval != 255:
+        raise ValueError("GIF encoding requires PAM maxval 255")
+    depth: int = header.depth
+    kind: str = header.tuple_type
+    supported: bool = (depth == 1 and (kind == "" or kind == "GRAYSCALE")) or (
+        depth == 3 and (kind == "" or kind == "RGB")) or (depth == 2 and kind == "GRAYSCALE_ALPHA") or (
+        depth == 4 and kind == "RGB_ALPHA")
+    if not supported:
+        raise ValueError("unsupported PAM depth or tuple type")
+    count: int = header.width * header.height
+    if len(data) - header.at != count * depth:
+        raise ValueError("PAM raster size does not match its header")
+    if depth != 2:
+        return _raster(data, header.at, header.width, header.height, depth)
+    pixels: bytearray = bytearray(count * 4)
     for i in range(count):
-        sample: int = data[at + i]
-        if sample < 0 or sample > 255:
-            raise ValueError("PGM or PPM sample is outside the byte range")
-        pixels[i] = u8(sample)
-    return jpeg_encode(pixels, width, height, channels, stride, quality, subsample_420)
+        gray: u8 = _sample(data, header.at + i * 2)
+        pixels[i * 4] = gray
+        pixels[i * 4 + 1] = gray
+        pixels[i * 4 + 2] = gray
+        pixels[i * 4 + 3] = _sample(data, header.at + i * 2 + 1)
+    return _PnmRaster(header.width, header.height, 4, pixels)
+
+
+def _read_gif_raster(data: list[int], max_pixels: int) -> _PnmRaster:
+    if len(data) >= 2 and data[0] == 80 and data[1] == 55:
+        return _read_pam(data, max_pixels)
+    return _read_pnm(data, max_pixels)
+
+
+def encode_pnm_jpeg(data: list[int], quality: int = 85, subsample_420: bool = False,
+                    max_pixels: int = 16777216) -> bytearray:
+    """Encode one binary PGM or PPM raster with maxval 255 as baseline JPEG."""
+    raster: _PnmRaster = _read_pnm(data, max_pixels)
+    return jpeg_encode(raster.pixels, raster.width, raster.height, raster.channels,
+                       raster.width * raster.channels, quality, subsample_420)
+
+
+def encode_pnm_gif(data: list[int], alpha_threshold: int = 128,
+                   max_pixels: int = 16777216) -> bytearray:
+    """Encode PGM, PPM or an 8-bit grayscale/RGB PAM raster as a one-frame GIF."""
+    raster: _PnmRaster = _read_gif_raster(data, max_pixels)
+    return encode_gif(raster.pixels, raster.width, raster.height, raster.channels,
+                      raster.width * raster.channels, alpha_threshold, max_pixels)

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 from ._canvas import _Rectangle, _dispose, _paint, _rectangle, _save_rect, _solid
+from ._encode import GifEncoder, encode_gif
 from ._lzw import _Lzw
+from ._quantize import GifPalette, quantize_gif
 from ._stream import _Reader, _octet, _palette, _table_colors
 
 

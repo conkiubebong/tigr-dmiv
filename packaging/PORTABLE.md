@@ -9,6 +9,7 @@ Extract the entire bundle. Open a terminal in the extracted directory and use `.
 ./dmiv image-encode photo.ppm 90 420 output.jpg
 ./dmiv image-decode transparent.png transparent.pam
 ./dmiv gif-frame animation.gif 2 frame.pam
+./dmiv gif-encode 10 0 animation.gif first.ppm second.pam
 ./dmiv packets movie.mp4 0
 ./dmiv avc-extract movie.mp4 0 video.h264
 ./dmiv faststart movie.mp4 movie-web.mp4
@@ -18,6 +19,6 @@ Use a new destination for export. Baseline or progressive JPEG and PNG decode to
 
 Use a binary PGM or PPM with maxval 255 for JPEG encoding. Give quality from 1 through 100 and specify `444` for grayscale or full-chroma RGB, or `420` for RGB with chroma subsampling.
 
-GIF export writes RGBA8 PAM. Use `image-decode` for the first frame or `gif-frame` with a zero-based index to select a frame and print its timing.
+GIF export writes RGBA8 PAM. Use `image-decode` for the first frame or `gif-frame` with a zero-based index to select a frame and print its timing. Use `gif-encode` with a delay in centiseconds, a repeat count and equal-sized 8-bit PGM, PPM or PAM rasters to write an animation.
 
 The package includes the DMIV and codec dependency license notices. `BUILD.json` identifies the target and source revisions. Match the archive against the SHA-256 provided with the bundles.

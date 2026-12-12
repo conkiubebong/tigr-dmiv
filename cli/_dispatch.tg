@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import fs
-from dmiv import MediaInfo, MediaTrack, Mp4Packet, Mp4PacketIndex, Mp4SampleDescription, encode_pnm_jpeg, probe_file
-from dmiv._image import _RasterOutput, _gif_output, _raster_output
+from dmiv import GifEncoder, MediaInfo, MediaTrack, Mp4Packet, Mp4PacketIndex, Mp4SampleDescription, encode_pnm_jpeg, probe_file
+from dmiv._image import _MAX_IMAGE_PIXELS, _RasterOutput, _gif_output, _raster_output
+from dmiv._pnm import _PnmRaster, _read_gif_raster
 from dmiv._probe import _read_local_file
 
 _HELP: int = 0
@@ -13,6 +14,7 @@ _PACKETS: int = 5
 _AVC_EXTRACT: int = 6
 _IMAGE_ENCODE: int = 7
 _GIF_FRAME: int = 8
+_GIF_ENCODE: int = 9
 
 def first_argument(args: list[str]) -> int:
     # Source runs and native Windows builds include an executable slot.
@@ -30,6 +32,7 @@ def command(args: list[str], first: int) -> int:
         print("       dmiv image-decode INPUT OUTPUT")
         print("       dmiv image-encode INPUT QUALITY 444|420 OUTPUT")
         print("       dmiv gif-frame FILE INDEX OUTPUT")
+        print("       dmiv gif-encode DELAY_CS REPEAT_COUNT OUTPUT INPUT [INPUT ...]")
         print("       dmiv packets FILE TRACK")
         print("       dmiv avc-extract FILE TRACK OUTPUT")
         print("Inspect JPEG, PNG, GIF, WAVE or ISO BMFF and write JSON.")
@@ -37,6 +40,7 @@ def command(args: list[str], first: int) -> int:
         print("Decode JPEG, the default PNG raster, or the first GIF frame to PGM, PPM or PAM.")
         print("Encode an 8-bit binary PGM or PPM image to baseline JPEG at quality 1..100.")
         print("Write a zero-based GIF display frame as RGBA PAM and print its timing.")
+        print("Encode an animated GIF from equal-sized 8-bit Netpbm rasters.")
         print("List an MP4 or MOV track's compressed samples as newline-delimited JSON.")
         print("Extract an MP4 or MOV AVC track as an Annex B elementary stream.")
         return _HELP
@@ -50,6 +54,8 @@ def command(args: list[str], first: int) -> int:
         return _IMAGE_ENCODE
     if len(args) == first + 4 and args[first] == "gif-frame":
         return _GIF_FRAME
+    if len(args) >= first + 5 and args[first] == "gif-encode":
+        return _GIF_ENCODE
     if len(args) == first + 3 and args[first] == "packets":
         return _PACKETS
     if len(args) == first + 4 and args[first] == "avc-extract":
@@ -140,6 +146,36 @@ def gif_frame_number(value: str) -> int:
     return _parse_index(value, "GIF frame index")
 
 
+def _append_gif_file(encoder: GifEncoder, path: str, max_pixels: int, delay: int) -> None:
+    data: list[int] = _read_local_file(path)
+    raster: _PnmRaster = _read_gif_raster(data, max_pixels)
+    if raster.width != encoder.width or raster.height != encoder.height:
+        raise ValueError("GIF input frames must share one canvas size")
+    encoder.add_raster(raster.pixels, raster.channels, raster.width * raster.channels, delay, 128, True)
+
+
+def encode_gif_files(args: list[str], first: int) -> bytearray:
+    target: str = args[first + 3]
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    delay: int = _parse_index(args[first + 1], "GIF delay")
+    repeat_text: str = args[first + 2]
+    repeat: int = -1 if repeat_text == "-1" else _parse_index(repeat_text, "GIF repeat count")
+    if delay > 65535 or repeat > 65535:
+        raise ValueError("GIF delay or repeat count exceeds 65535")
+    start: int = first + 4
+    count: int = len(args) - start
+    max_frame: int = _MAX_IMAGE_PIXELS // count
+    data: list[int] = _read_local_file(args[start])
+    raster: _PnmRaster = _read_gif_raster(data, max_frame)
+    encoder: GifEncoder = GifEncoder(raster.width, raster.height, repeat, _MAX_IMAGE_PIXELS)
+    transparent: bool = count > 1
+    encoder.add_raster(raster.pixels, raster.channels, raster.width * raster.channels, delay, 128, transparent)
+    for index in range(start + 1, len(args)):
+        _append_gif_file(encoder, args[index], max_frame, delay)
+    return encoder.finish()
+
+
 def print_packets(index: Mp4PacketIndex) -> None:
     print('{"type":"track","index":' + str(index.track_index) + ',"kind":"' + index.kind
           + '","timescale":' + str(index.timescale) + ',"packet_count":' + str(len(index.packets)) + "}")
@@ -159,7 +195,8 @@ def print_packets(index: Mp4PacketIndex) -> None:
 def run_cli(args: list[str], relocate: Callable[[str, str], None],
             export_image: Callable[[str, str], None], packets: Callable[[str, int], Mp4PacketIndex],
             export_avc: Callable[[str, int, str], None], export_jpeg: Callable[[str, str, str, str], None],
-            export_gif: Callable[[str, int, str], None]) -> int:
+            export_gif: Callable[[str, int, str], None],
+            write_gif: Callable[[list[str], int], None]) -> int:
     first: int = first_argument(args)
     action: int = command(args, first)
     if action == _HELP:
@@ -175,6 +212,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             export_jpeg(args[first + 1], args[first + 2], args[first + 3], args[first + 4])
         elif action == _GIF_FRAME:
             export_gif(args[first + 1], gif_frame_number(args[first + 2]), args[first + 3])
+        elif action == _GIF_ENCODE:
+            write_gif(args, first)
         elif action == _PACKETS:
             track: int = track_number(args[first + 2])
             index: Mp4PacketIndex = packets(args[first + 1], track)
