@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 executable = Path(sys.argv[1]).resolve()
 
 def call(*args, cwd):
-    return subprocess.run([executable, *args], cwd=cwd, text=True, capture_output=True)
+    return subprocess.run([executable, *args], cwd=cwd, text=True, capture_output=True, check=False)
 
 def box(kind, data):
     return struct.pack(">I4s", 8 + len(data), kind) + data
