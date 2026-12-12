@@ -117,12 +117,9 @@ jobs:
               assert sha256((root / name).read_bytes()).hexdigest() == digest, name
           PY
           executable="$PWD/dist/$TARGET/dmiv"
-          options=()
-          case "$TARGET" in
-            windows-x64) executable="$executable.exe"; options=(--streaming) ;;
-            linux-x64) options=(--streaming) ;;
-
-          esac
+          if [[ "$TARGET" == windows-x64 ]]; then
+            executable="$executable.exe"
+          fi
           chmod +x "$executable"
           if [[ "$TARGET" == macos-* ]]; then
             test "$(lipo -archs "$executable")" = "$(uname -m)"
@@ -131,4 +128,7 @@ jobs:
           tests="$PWD/tests"
           cd "$RUNNER_TEMP"
           python "$tests/cli_smoke.py" "$executable"
-          python "$tests/faststart_smoke.py" "$executable" "${options[@]}"
+          case "$TARGET" in
+            windows-x64|linux-x64) python "$tests/faststart_smoke.py" "$executable" --streaming ;;
+            *) python "$tests/faststart_smoke.py" "$executable" ;;
+          esac
