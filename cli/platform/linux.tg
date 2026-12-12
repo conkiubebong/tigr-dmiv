@@ -3,7 +3,7 @@ import mem
 from dmiv._image import _RasterOutput
 from dmiv._mp4 import Mp4PacketIndex
 from dmiv._stream import _COPY_BYTES, _Plan, _read_packet_index, _read_plan, _write_avc_track, _write_plan
-from _dispatch import decode_file, encode_file
+from _dispatch import decode_file, decode_gif_file, encode_file, print_gif_frame
 from ._pnm import write_octets, write_pnm
 
 @extern("C", dll="libc.so.6", name="open")
@@ -202,8 +202,7 @@ def avc_extract_file(path: str, track: int, target: str) -> None:
         _close(i32(source))
 
 
-def image_decode_file(path: str, target: str) -> None:
-    image: _RasterOutput = decode_file(path, target)
+def _publish_raster(image: _RasterOutput, target: str) -> None:
     buffer: int = mem.alloc(_COPY_BYTES)
     try:
         output: _Output = _Output(target)
@@ -214,6 +213,17 @@ def image_decode_file(path: str, target: str) -> None:
             output.discard()
     finally:
         mem.free(buffer)
+
+
+def image_decode_file(path: str, target: str) -> None:
+    image: _RasterOutput = decode_file(path, target)
+    _publish_raster(image, target)
+
+
+def gif_frame_file(path: str, index: int, target: str) -> None:
+    image: _RasterOutput = decode_gif_file(path, index, target)
+    _publish_raster(image, target)
+    print_gif_frame(image, index)
 
 
 def image_encode_file(path: str, quality: str, sampling: str, target: str) -> None:

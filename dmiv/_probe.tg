@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import fs
 from ._bmff import _Box, _read_box, _u32
+from ._vendor.gif import GifInfo, probe_gif
 from ._vendor.jpeg import JpegInfo, jpeg_probe
 from ._vendor.png import PngInfo, _has_png_signature, probe_png
 
@@ -163,8 +164,12 @@ def _probe_wave(data: list[int]) -> MediaInfo:
     info.tracks.append(track)
     return info
 
+def _has_gif_signature(data: list[int]) -> bool:
+    return len(data) >= 3 and data[0] == 71 and data[1] == 73 and data[2] == 70
+
+
 def probe_bytes(data: list[int]) -> MediaInfo:
-    """Inspect JPEG, PNG, WAVE and recognized ISO BMFF files using input octets."""
+    """Inspect JPEG, PNG, GIF, WAVE and recognized ISO BMFF files using input octets."""
     if len(data) >= 2 and data[0] == 255 and data[1] == 216:
         header: JpegInfo = jpeg_probe(data)
         info: MediaInfo = MediaInfo("jpeg", len(data))
@@ -182,6 +187,14 @@ def probe_bytes(data: list[int]) -> MediaInfo:
         png_info.components = png.channels
         png_info.sample_depth = png.bit_depth
         return png_info
+    if _has_gif_signature(data):
+        gif: GifInfo = probe_gif(data)
+        gif_info: MediaInfo = MediaInfo("gif", len(data))
+        gif_info.width = gif.width
+        gif_info.height = gif.height
+        gif_info.components = 4
+        gif_info.sample_depth = 8
+        return gif_info
     if len(data) >= 12 and _u32(data, 0) == 0x52494646 and _u32(data, 8) == 0x57415645:
         return _probe_wave(data)
     if len(data) >= 8:

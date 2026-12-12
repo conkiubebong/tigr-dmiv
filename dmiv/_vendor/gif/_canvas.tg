@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._stream import _Reader
+
+
+class _Rectangle:
+    x: int
+    y: int
+    width: int
+    height: int
+
+    def __init__(self, x: int, y: int, width: int, height: int) -> None:
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+
+
+def _rectangle(reader: _Reader, data: list[int], width: int, height: int) -> _Rectangle:
+    x: int = reader.word(data)
+    y: int = reader.word(data)
+    w: int = reader.word(data)
+    h: int = reader.word(data)
+    if w == 0 or h == 0 or w > width - x or h > height - y:
+        raise ValueError("GIF frame is outside the canvas")
+    return _Rectangle(x, y, w, h)
+
+
+def _solid(canvas: bytearray, start: int, columns: int, color: int) -> None:
+    r: u8 = u8(color & 255)
+    g: u8 = u8((color >> 8) & 255)
+    b: u8 = u8((color >> 16) & 255)
+    a: u8 = u8((color >> 24) & 255)
+    for at in range(start, start + columns * 4, 4):
+        canvas[at] = r
+        canvas[at + 1] = g
+        canvas[at + 2] = b
+        canvas[at + 3] = a
+
+
+def _paint_row(canvas: bytearray, target: int, indices: bytearray, source: int,
+               width: int, palette: list[int], transparent: int) -> None:
+    for x in range(width):
+        index: int = int(indices[source + x])
+        if index != transparent:
+            if index >= len(palette):
+                raise ValueError("GIF index is outside the color table")
+            color: int = palette[index]
+            at: int = target + x * 4
+            canvas[at] = u8(color & 255)
+            canvas[at + 1] = u8((color >> 8) & 255)
+            canvas[at + 2] = u8((color >> 16) & 255)
+            canvas[at + 3] = u8(255)
+
+
+def _paint(canvas: bytearray, stride: int, rect: _Rectangle, indices: bytearray,
+           palette: list[int], transparent: int, interlaced: bool) -> None:
+    row_start: int = rect.y * stride + rect.x * 4
+    if not interlaced:
+        for row in range(rect.height):
+            _paint_row(canvas, row_start + row * stride, indices, row * rect.width,
+                       rect.width, palette, transparent)
+        return
+    first: list[int] = [0, 4, 2, 1]
+    steps: list[int] = [8, 8, 4, 2]
+    source: int = 0
+    for stage in range(4):
+        for row2 in range(first[stage], rect.height, steps[stage]):
+            _paint_row(canvas, row_start + row2 * stride, indices, source,
+                       rect.width, palette, transparent)
+            source += rect.width
+
+
+def _save_rect(canvas: bytearray, stride: int, rect: _Rectangle, operation: int) -> bytearray:
+    if operation != 3:
+        return bytearray(0)
+    row_bytes: int = rect.width * 4
+    saved: bytearray = bytearray(row_bytes * rect.height)
+    start: int = rect.y * stride + rect.x * 4
+    for row in range(rect.height):
+        saved.copy_from(canvas, start + row * stride, row * row_bytes, row_bytes)
+    return saved
+
+
+def _dispose(canvas: bytearray, stride: int, rect: _Rectangle, saved: bytearray,
+             operation: int, background: int) -> None:
+    if operation == 2:
+        for row in range(rect.height):
+            _solid(canvas, (rect.y + row) * stride + rect.x * 4, rect.width, background)
+    elif operation == 3:
+        row_bytes: int = rect.width * 4
+        start: int = rect.y * stride + rect.x * 4
+        for row2 in range(rect.height):
+            canvas.copy_from(saved, row2 * row_bytes, start + row2 * stride, row_bytes)

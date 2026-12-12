@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+
+def _octet(data: list[int], at: int) -> int:
+    value: int = data[at]
+    if value < 0 or value > 255:
+        raise ValueError("GIF input item is not a byte")
+    return value
+
+
+class _Reader:
+    at: int
+    failed: bool
+    drawn: bool
+
+    def __init__(self) -> None:
+        self.at = 0
+        self.failed = False
+        self.drawn = False
+
+    def span(self, data: list[int], count: int) -> int:
+        start: int = self.at
+        if count > len(data) - start:
+            raise ValueError("truncated GIF block")
+        self.at += count
+        return start
+
+    def octet(self, data: list[int]) -> int:
+        return _octet(data, self.span(data, 1))
+
+    def word(self, data: list[int]) -> int:
+        start: int = self.span(data, 2)
+        return _octet(data, start) | (_octet(data, start + 1) << 8)
+
+    def skip_blocks(self, data: list[int]) -> None:
+        size: int = self.octet(data)
+        while size != 0:
+            self.span(data, size)
+            size = self.octet(data)
+
+
+def _palette(data: list[int], reader: _Reader, colors: int) -> list[int]:
+    at: int = reader.span(data, colors * 3)
+    table: list[int] = []
+    table.resize(colors)
+    for i in range(colors):
+        table[i] = _octet(data, at) | (_octet(data, at + 1) << 8) | (_octet(data, at + 2) << 16) | 0xff000000
+        at += 3
+    return table
+
+
+def _table_colors(flags: int) -> int:
+    return (2 << (flags & 7)) if (flags & 128) != 0 else 0

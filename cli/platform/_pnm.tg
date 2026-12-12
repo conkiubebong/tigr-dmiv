@@ -20,6 +20,10 @@ def write_pnm(handle: int, buffer: int, image: _RasterOutput, write: Callable[[i
         mem.write_u8(buffer + i, ord(header[i]))
     write(handle, buffer, len(header))
 
+    if len(image.rgba) != 0:
+        write_octets(handle, buffer, image.rgba, write)
+        return
+
     pixels: bytearray = image.jpeg.pixels
     png: list[int] = image.png.pixels
     if len(png) == 0:

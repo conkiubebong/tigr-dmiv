@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import fs
 from dmiv import MediaInfo, MediaTrack, Mp4Packet, Mp4PacketIndex, Mp4SampleDescription, encode_pnm_jpeg, probe_file
-from dmiv._image import _RasterOutput, _raster_output
+from dmiv._image import _RasterOutput, _gif_output, _raster_output
 from dmiv._probe import _read_local_file
 
 _HELP: int = 0
@@ -12,6 +12,7 @@ _IMAGE_DECODE: int = 4
 _PACKETS: int = 5
 _AVC_EXTRACT: int = 6
 _IMAGE_ENCODE: int = 7
+_GIF_FRAME: int = 8
 
 def first_argument(args: list[str]) -> int:
     # Source runs and native Windows builds include an executable slot.
@@ -28,12 +29,14 @@ def command(args: list[str], first: int) -> int:
         print("       dmiv faststart INPUT OUTPUT")
         print("       dmiv image-decode INPUT OUTPUT")
         print("       dmiv image-encode INPUT QUALITY 444|420 OUTPUT")
+        print("       dmiv gif-frame FILE INDEX OUTPUT")
         print("       dmiv packets FILE TRACK")
         print("       dmiv avc-extract FILE TRACK OUTPUT")
-        print("Inspect a JPEG, PNG, WAVE or ISO BMFF file and write JSON.")
+        print("Inspect JPEG, PNG, GIF, WAVE or ISO BMFF and write JSON.")
         print("Move an unfragmented MP4 movie box before its media data.")
-        print("Decode baseline or progressive JPEG, or the default PNG raster, to PGM, PPM or PAM.")
+        print("Decode JPEG, the default PNG raster, or the first GIF frame to PGM, PPM or PAM.")
         print("Encode an 8-bit binary PGM or PPM image to baseline JPEG at quality 1..100.")
+        print("Write a zero-based GIF display frame as RGBA PAM and print its timing.")
         print("List an MP4 or MOV track's compressed samples as newline-delimited JSON.")
         print("Extract an MP4 or MOV AVC track as an Annex B elementary stream.")
         return _HELP
@@ -45,6 +48,8 @@ def command(args: list[str], first: int) -> int:
         return _IMAGE_DECODE
     if len(args) == first + 5 and args[first] == "image-encode":
         return _IMAGE_ENCODE
+    if len(args) == first + 4 and args[first] == "gif-frame":
+        return _GIF_FRAME
     if len(args) == first + 3 and args[first] == "packets":
         return _PACKETS
     if len(args) == first + 4 and args[first] == "avc-extract":
@@ -67,7 +72,7 @@ def probe(path: str) -> None:
         payload += '{"kind":"' + track.kind + '","timescale":' + str(track.timescale) + ',"duration_ticks":' + duration + "}"
         i += 1
     payload += "]"
-    if info.container == "jpeg" or info.container == "png":
+    if info.container == "jpeg" or info.container == "png" or info.container == "gif":
         payload += ',"image":{"width":' + str(info.width) + ',"height":' + str(info.height)
         payload += ',"components":' + str(info.components) + ',"sample_depth":' + str(info.sample_depth)
         if info.container == "jpeg":
@@ -81,6 +86,18 @@ def decode_file(path: str, target: str) -> _RasterOutput:
         raise ValueError("output path already exists")
     data: list[int] = _read_local_file(path)
     return _raster_output(data)
+
+
+def decode_gif_file(path: str, index: int, target: str) -> _RasterOutput:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    return _gif_output(data, index)
+
+
+def print_gif_frame(image: _RasterOutput, index: int) -> None:
+    print('{"frame_index":' + str(index) + ',"delay_cs":' + str(image.delay_cs)
+          + ',"repeat_count":' + str(image.repeat_count) + "}")
 
 
 def encode_file(path: str, quality_text: str, sampling: str, target: str) -> bytearray:
@@ -103,16 +120,24 @@ def encode_file(path: str, quality_text: str, sampling: str, target: str) -> byt
     return encode_pnm_jpeg(data, quality, subsample)
 
 
-def track_number(value: str) -> int:
+def _parse_index(value: str, kind: str) -> int:
     if len(value) == 0:
-        raise ValueError("expected a nonnegative decimal MP4 track index")
+        raise ValueError("expected a nonnegative decimal " + kind)
     index: int = 0
     for i in range(len(value)):
         digit: int = ord(value[i]) - 48
         if digit < 0 or digit > 9 or index > (2147483647 - digit) // 10:
-            raise ValueError("expected a nonnegative decimal MP4 track index")
+            raise ValueError("expected a nonnegative decimal " + kind)
         index = index * 10 + digit
     return index
+
+
+def track_number(value: str) -> int:
+    return _parse_index(value, "MP4 track index")
+
+
+def gif_frame_number(value: str) -> int:
+    return _parse_index(value, "GIF frame index")
 
 
 def print_packets(index: Mp4PacketIndex) -> None:
@@ -133,7 +158,8 @@ def print_packets(index: Mp4PacketIndex) -> None:
 
 def run_cli(args: list[str], relocate: Callable[[str, str], None],
             export_image: Callable[[str, str], None], packets: Callable[[str, int], Mp4PacketIndex],
-            export_avc: Callable[[str, int, str], None], export_jpeg: Callable[[str, str, str, str], None]) -> int:
+            export_avc: Callable[[str, int, str], None], export_jpeg: Callable[[str, str, str, str], None],
+            export_gif: Callable[[str, int, str], None]) -> int:
     first: int = first_argument(args)
     action: int = command(args, first)
     if action == _HELP:
@@ -147,6 +173,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             export_image(args[first + 1], args[first + 2])
         elif action == _IMAGE_ENCODE:
             export_jpeg(args[first + 1], args[first + 2], args[first + 3], args[first + 4])
+        elif action == _GIF_FRAME:
+            export_gif(args[first + 1], gif_frame_number(args[first + 2]), args[first + 3])
         elif action == _PACKETS:
             track: int = track_number(args[first + 2])
             index: Mp4PacketIndex = packets(args[first + 1], track)

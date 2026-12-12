@@ -8,6 +8,7 @@ Extract the entire bundle. Open a terminal in the extracted directory and use `.
 ./dmiv image-decode photo.jpg photo.ppm
 ./dmiv image-encode photo.ppm 90 420 output.jpg
 ./dmiv image-decode transparent.png transparent.pam
+./dmiv gif-frame animation.gif 2 frame.pam
 ./dmiv packets movie.mp4 0
 ./dmiv avc-extract movie.mp4 0 video.h264
 ./dmiv faststart movie.mp4 movie-web.mp4
@@ -16,5 +17,7 @@ Extract the entire bundle. Open a terminal in the extracted directory and use `.
 Use a new destination for export. Baseline or progressive JPEG and PNG decode to binary PGM for opaque grayscale, PPM for opaque RGB, or PAM for PNG with alpha. PNG export preserves individual 16-bit samples. See the [project README](https://github.com/conkiubebong/tigr-dmiv/blob/main/README.md) for the supported profiles and I/O behavior.
 
 Use a binary PGM or PPM with maxval 255 for JPEG encoding. Give quality from 1 through 100 and specify `444` for grayscale or full-chroma RGB, or `420` for RGB with chroma subsampling.
+
+GIF export writes RGBA8 PAM. Use `image-decode` for the first frame or `gif-frame` with a zero-based index to select a frame and print its timing.
 
 The package includes the DMIV and codec dependency license notices. `BUILD.json` identifies the target and source revisions. Match the archive against the SHA-256 provided with the bundles.

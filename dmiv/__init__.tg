@@ -5,3 +5,4 @@ from ._mp4 import Mp4Packet, Mp4PacketIndex, Mp4SampleDescription, mp4_track_pac
 from ._avc import mp4_avc_annexb
 from ._image import JpegImage, PngImage, decode_image, decode_png_image
 from ._pnm import encode_pnm_jpeg
+from ._vendor.gif import GifAnimation, GifDecoder, GifFrame, GifInfo, decode_gif, probe_gif

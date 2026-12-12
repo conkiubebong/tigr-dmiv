@@ -1,0 +1,101 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._stream import _Reader, _octet
+
+
+class _Lzw:
+    dictionary: list[int]
+    stack: bytearray
+
+    def __init__(self) -> None:
+        self.dictionary = []
+        self.dictionary.resize(4096)
+        self.stack = bytearray(4096)
+
+    def decode(self, data: list[int], reader: _Reader, pixel_count: int) -> bytearray:
+        minimum: int = reader.octet(data)
+        if minimum < 2 or minimum > 8:
+            raise ValueError("invalid GIF LZW minimum width")
+        cursor: int = reader.at
+        end: int = cursor
+        size: int = len(data)
+        pending: int = 0
+        available: int = 0
+
+        clear: int = 1 << minimum
+        stop: int = clear + 1
+        next_entry: int = stop + 1
+        width: int = minimum + 1
+        code_limit: int = clear * 2
+        previous: int = -1
+        previous_head: int = 0
+        at: int = 0
+        pixels: bytearray = bytearray(pixel_count)
+        while True:
+            # Keep the bit reservoir local to this frame. The cursor can
+            # advance within the verified sub-block without another length check.
+            while available < width:
+                if cursor == end:
+                    if cursor == size:
+                        raise ValueError("truncated GIF LZW sub-block")
+                    block_size: int = _octet(data, cursor)
+                    cursor += 1
+                    if block_size == 0:
+                        raise ValueError("GIF LZW stream ended before its end code")
+                    if block_size > size - cursor:
+                        raise ValueError("truncated GIF LZW sub-block")
+                    end = cursor + block_size
+                value: int = data[cursor]
+                if value < 0 or value > 255:
+                    raise ValueError("GIF input item is not a byte")
+                pending = pending | (value << available)
+                available += 8
+                cursor += 1
+            code: int = pending & (code_limit - 1)
+            pending >>= width
+            available -= width
+            if code == clear:
+                next_entry = stop + 1
+                width = minimum + 1
+                code_limit = clear * 2
+                previous = -1
+                continue
+            if code == stop:
+                if at != pixel_count:
+                    raise ValueError("GIF LZW output is shorter than the frame")
+                reader.at = end
+                reader.skip_blocks(data)
+                return pixels
+            if code > next_entry or (code == next_entry and previous < 0):
+                raise ValueError("invalid GIF LZW dictionary reference")
+
+            head: int = code
+            length: int = 0
+            if code == next_entry:
+                # The encoder can reference the entry being defined by
+                # this step: the previous string followed by its first byte.
+                self.stack[0] = u8(previous_head)
+                length = 1
+                head = previous
+            while head >= clear:
+                # Each entry points to an earlier one, so expansion is
+                # bounded by the 4096-entry dictionary.
+                entry: int = self.dictionary[head]
+                self.stack[length] = u8(entry & 255)
+                length += 1
+                head = entry >> 8
+            if length >= pixel_count - at:
+                raise ValueError("GIF LZW output exceeds the frame")
+            pixels[at] = u8(head)
+            at += 1
+            while length > 0:
+                length -= 1
+                pixels[at] = self.stack[length]
+                at += 1
+            if previous >= 0 and next_entry < 4096:
+                self.dictionary[next_entry] = (previous << 8) | head
+                next_entry += 1
+                if next_entry == code_limit and width < 12:
+                    width += 1
+                    code_limit *= 2
+            previous = code
+            previous_head = head

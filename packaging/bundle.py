@@ -28,6 +28,7 @@ DOCUMENTS = {
     "licenses/tigr-jpeg/LICENSE-MIT": "dmiv/_vendor/LICENSE-MIT",
     "licenses/tigr-jpeg/LICENSE-APACHE": "dmiv/_vendor/LICENSE-APACHE",
     "licenses/PNG-DEPENDENCIES.md": "dmiv/_vendor/png/README.md",
+    "licenses/tigr-image/GIF.md": "dmiv/_vendor/gif/README.md",
     "licenses/tigr-deflate/LICENSE-UPSTREAM": "dmiv/_vendor/png/licenses/tigr-deflate/LICENSE-UPSTREAM",
     **{
         f"licenses/{module}/{license_name}": f"dmiv/_vendor/png/licenses/{module}/{license_name}"

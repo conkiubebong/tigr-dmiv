@@ -1,0 +1,264 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._canvas import _Rectangle, _dispose, _paint, _rectangle, _save_rect, _solid
+from ._lzw import _Lzw
+from ._stream import _Reader, _octet, _palette, _table_colors
+
+
+class GifInfo:
+    """Logical screen geometry, header version and global color table metadata."""
+
+    width: int
+    height: int
+    version: str
+    global_colors: int
+    background_index: int
+
+    def __init__(self, width: int, height: int, version: str, global_colors: int, background_index: int) -> None:
+        self.width = width
+        self.height = height
+        self.version = version
+        self.global_colors = global_colors
+        self.background_index = background_index
+
+
+class GifFrame:
+    """A tightly packed full straight-alpha RGBA8 canvas and delay in centiseconds."""
+
+    delay_cs: int
+    pixels: bytearray
+
+    def __init__(self, delay_cs: int, pixels: bytearray) -> None:
+        self.delay_cs = delay_cs
+        self.pixels = pixels
+
+
+class GifAnimation:
+    """Logical screen, loop count and full canvases in display order."""
+
+    info: GifInfo
+    repeat_count: int
+    frames: list[GifFrame]
+
+    def __init__(self, info: GifInfo, repeat_count: int, frames: list[GifFrame]) -> None:
+        self.info = info
+        self.repeat_count = repeat_count
+        self.frames = frames
+
+
+def _read_header(data: list[int], reader: _Reader) -> GifInfo:
+    if len(data) < 13 or data[0] != 71 or data[1] != 73 or data[2] != 70 or data[3] != 56 or data[5] != 97:
+        raise ValueError("invalid GIF header")
+    if data[4] != 55 and data[4] != 57:
+        raise ValueError("unsupported GIF version")
+    version: str = "87a" if data[4] == 55 else "89a"
+    reader.at = 6
+    width: int = reader.word(data)
+    height: int = reader.word(data)
+    colors: int = _table_colors(reader.octet(data))
+    background: int = reader.octet(data)
+    reader.octet(data)  # Pixel aspect ratio.
+    if width == 0 or height == 0:
+        raise ValueError("invalid GIF logical screen dimensions")
+    if colors > 0 and (background >= colors or colors * 3 > len(data) - reader.at):
+        raise ValueError("invalid GIF global color table or background")
+    return GifInfo(width, height, version, colors, background if colors > 0 else -1)
+
+
+def probe_gif(data: list[int]) -> GifInfo:
+    """Read GIF87a or GIF89a logical screen metadata without traversing frames."""
+    reader: _Reader = _Reader()
+    return _read_header(data, reader)
+
+
+class _Control:
+    delay: int
+    transparent: int
+    dispose: int
+    present: bool
+
+    def __init__(self) -> None:
+        self.clear()
+
+    def clear(self) -> None:
+        self.delay = 0
+        self.transparent = -1
+        self.dispose = 0
+        self.present = False
+
+    def read(self, data: list[int], reader: _Reader) -> None:
+        if self.present or reader.octet(data) != 4:
+            raise ValueError("invalid GIF graphic control block")
+        flags: int = reader.octet(data)
+        self.dispose = (flags >> 2) & 7
+        self.delay = reader.word(data)
+        index: int = reader.octet(data)
+        self.transparent = index if (flags & 1) != 0 else -1
+        if self.dispose > 3 or reader.octet(data) != 0:
+            raise ValueError("invalid GIF graphic control disposal or terminator")
+        self.present = True
+
+
+def _is_loop_identifier(data: list[int], start: int) -> bool:
+    netscape: str = "NETSCAPE2.0"
+    animexts: str = "ANIMEXTS1.0"
+    matches_netscape: bool = True
+    matches_animexts: bool = True
+    for i in range(11):
+        value: int = _octet(data, start + i)
+        matches_netscape = matches_netscape and value == ord(netscape[i])
+        matches_animexts = matches_animexts and value == ord(animexts[i])
+    return matches_netscape or matches_animexts
+
+
+class GifDecoder:
+    """Decode one logical-screen canvas at a time with bounded image storage."""
+
+    info: GifInfo
+    repeat_count: int
+    delay_cs: int
+    _reader: _Reader
+    _global_palette: list[int]
+    _canvas: bytearray
+    _lzw: _Lzw
+
+    def __init__(self, data: list[int], max_pixels: int = 16777216) -> None:
+        """Create a decoder for borrowed GIF bytes and a per-canvas pixel limit."""
+        self._reader = _Reader()
+        self.info = _read_header(data, self._reader)
+        if max_pixels < 1 or self.info.width > max_pixels // self.info.height:
+            raise ValueError("GIF canvas exceeds pixel budget")
+        self._global_palette = _palette(data, self._reader, self.info.global_colors)
+        self._canvas = bytearray(self.info.width * self.info.height * 4)
+        self._lzw = _Lzw()
+        self.repeat_count = -1
+        self.delay_cs = 0
+
+    def _application(self, data: list[int]) -> None:
+        size: int = self._reader.octet(data)
+        if size != 11:
+            raise ValueError("invalid GIF application identifier size")
+        at: int = self._reader.span(data, size)
+        if _is_loop_identifier(data, at):
+            block_size: int = self._reader.octet(data)
+            if block_size == 0:
+                return
+            payload: int = self._reader.span(data, block_size)
+            if block_size == 3 and _octet(data, payload) == 1 and self.repeat_count < 0:
+                self.repeat_count = _octet(data, payload + 1) | (_octet(data, payload + 2) << 8)
+        self._reader.skip_blocks(data)
+
+    def _background(self, transparent: int) -> int:
+        if transparent >= 0 or self.info.background_index < 0:
+            return 0
+        return self._global_palette[self.info.background_index]
+
+    def _render(self, data: list[int], out: bytearray, control: _Control, capture: bool) -> None:
+        rect: _Rectangle = _rectangle(self._reader, data, self.info.width, self.info.height)
+        flags: int = self._reader.octet(data)
+        colors: int = _table_colors(flags)
+        if colors != 0:
+            palette: list[int] = _palette(data, self._reader, colors)
+            self._draw(data, out, control, rect, flags, palette, capture)
+        else:
+            self._draw(data, out, control, rect, flags, self._global_palette, capture)
+
+    def _draw(self, data: list[int], out: bytearray, control: _Control, rect: _Rectangle,
+              flags: int, palette: list[int], capture: bool) -> None:
+        if len(palette) == 0:
+            raise ValueError("GIF frame has no color table")
+        indices: bytearray = self._lzw.decode(data, self._reader, rect.width * rect.height)
+        background: int = self._background(control.transparent)
+        if not self._reader.drawn and background != 0:
+            covers: bool = rect.width == self.info.width and rect.height == self.info.height
+            if not covers or control.dispose == 3:
+                _solid(self._canvas, 0, self.info.width * self.info.height, background)
+        stride: int = self.info.width * 4
+        saved: bytearray = _save_rect(self._canvas, stride, rect, control.dispose)
+        _paint(self._canvas, stride, rect, indices, palette, control.transparent, (flags & 64) != 0)
+        if capture:
+            out.copy_from(self._canvas, 0, 0, len(self._canvas))
+        _dispose(self._canvas, stride, rect, saved, control.dispose, background)
+        self.delay_cs = control.delay
+        self._reader.drawn = True
+
+    def _advance(self, data: list[int], out: bytearray, capture: bool) -> bool:
+        control: _Control = _Control()
+        while True:
+            block: int = self._reader.octet(data)
+            if block == 0x2c:
+                self._render(data, out, control, capture)
+                return True
+            if block == 0x3b:
+                if control.present or not self._reader.drawn:
+                    raise ValueError("GIF trailer reached with a missing image")
+                self._reader.at = -1
+                return False
+            if block != 0x21:
+                raise ValueError("unknown GIF block")
+            label: int = self._reader.octet(data)
+            if label == 0xf9:
+                control.read(data, self._reader)
+            elif label == 0xff:
+                self._application(data)
+            elif label == 0x01:
+                if self._reader.octet(data) != 12:
+                    raise ValueError("invalid GIF plain text header")
+                self._reader.span(data, 12)
+                self._reader.skip_blocks(data)
+                # Plain text is a graphic block, even when skipping its rendering.
+                control.clear()
+            else:
+                self._reader.skip_blocks(data)
+
+    def read_frame(self, data: list[int], out: bytearray) -> bool:
+        """Write the next full RGBA8 canvas and set delay_cs. Return False at the trailer.
+
+        Pass the same input bytes used to initialize this decoder. The
+        destination holds at least width × height × 4 bytes and its suffix
+        is preserved. Loop metadata is updated when its extension is read.
+        Malformed input raises ValueError and makes the decoder unusable.
+        """
+        return self._read(data, out, True)
+
+    def skip_frame(self, data: list[int]) -> bool:
+        """Advance without copying the displayed canvas; apply its disposal and update delay."""
+        return self._read(data, self._canvas, False)
+
+    def _read(self, data: list[int], out: bytearray, capture: bool) -> bool:
+        if self._reader.failed:
+            raise ValueError("GIF decoder has failed")
+        if self._reader.at < 0:
+            return False
+        if capture and len(out) < len(self._canvas):
+            raise ValueError("GIF frame destination is too short")
+        self._reader.failed = True
+        result: bool = self._advance(data, out, capture)
+        self._reader.failed = False
+        return result
+
+
+def _add_frame(frames: list[GifFrame], current: bytearray, delay: int) -> None:
+    saved: bytearray = bytearray(len(current))
+    saved.copy_from(current)
+    frame: GifFrame = GifFrame(delay, saved)
+    frames.append(frame)
+
+
+def decode_gif(data: list[int], max_output_pixels: int = 16777216) -> GifAnimation:
+    """Return full GIF canvases within a cumulative output-pixel budget.
+
+    A repeat count of -1 indicates no loop extension, 0 means indefinite
+    looping and positive values count repeats after the first play.
+    """
+    decoder: GifDecoder = GifDecoder(data, max_output_pixels)
+    pixels: int = decoder.info.width * decoder.info.height
+    limit: int = max_output_pixels // pixels
+    current: bytearray = bytearray(pixels * 4)
+    frames: list[GifFrame] = []
+    while decoder.read_frame(data, current):
+        if len(frames) == limit:
+            raise ValueError("GIF animation exceeds the output pixel budget")
+        _add_frame(frames, current, decoder.delay_cs)
+    info: GifInfo = GifInfo(decoder.info.width, decoder.info.height, decoder.info.version,
+                            decoder.info.global_colors, decoder.info.background_index)
+    return GifAnimation(info, decoder.repeat_count, frames)
