@@ -53,6 +53,8 @@ jobs:
       - name: Build CLI binaries and portable bundles
         shell: pwsh
         run: |
+          & "$env:RUNNER_TEMP/daomai.exe" run --strict --path . --path tigr/compiler tests/probe.tg
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($target in @('windows-x64', 'linux-x64', 'macos-x64', 'macos-arm64', 'android-arm64', 'android-armv7')) {
             $entry = switch ($target) {
               'windows-x64' { 'cli/windows.tg' }
@@ -119,6 +121,7 @@ jobs:
           tests="$PWD/tests"
           cd "$RUNNER_TEMP"
           python "$tests/cli_smoke.py" "$executable"
+          python "$tests/png_smoke.py" "$executable"
           case "$TARGET" in
             windows-x64|linux-x64)
               python "$tests/faststart_smoke.py" "$executable" --streaming

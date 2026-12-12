@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import fs
 import sys
-from dmiv import JpegImage, mp4_faststart
-from dmiv._image import _pnm_bytes
+from dmiv import mp4_faststart
+from dmiv._image import _RasterOutput, _pnm_bytes
 from dmiv._probe import _read_local_file
 from _dispatch import _FASTSTART, _HELP, _IMAGE_DECODE, _INVALID, command, decode_file, first_argument, probe
 
@@ -14,7 +14,7 @@ def faststart_file(path: str, target: str) -> None:
     fs.write_bytes(target, rewritten)
 
 def image_decode_file(path: str, target: str) -> None:
-    image: JpegImage = decode_file(path, target)
+    image: _RasterOutput = decode_file(path, target)
     output: list[int] = _pnm_bytes(image)
     if fs.exists(target):
         raise ValueError("output path already exists")

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import mem
-from dmiv import JpegImage
+from dmiv._image import _RasterOutput
 from dmiv._stream import _COPY_BYTES, _Plan, _read_plan, _write_plan
 from _dispatch import decode_file
 from ._pnm import write_pnm
@@ -143,7 +143,7 @@ def faststart_file(path: str, target: str) -> None:
 
 
 def image_decode_file(path: str, target: str) -> None:
-    image: JpegImage = decode_file(path, target)
+    image: _RasterOutput = decode_file(path, target)
     buffer: int = mem.alloc(_COPY_BYTES)
     try:
         output: _Output = _Output(target)

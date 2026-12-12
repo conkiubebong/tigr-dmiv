@@ -2,6 +2,7 @@
 import fs
 from ._bmff import _Box, _read_box, _u32
 from ._vendor.jpeg import JpegInfo, jpeg_probe
+from ._vendor.png import PngInfo, _has_png_signature, probe_png
 
 class MediaTrack:
     """A media handler and its duration in native clock ticks."""
@@ -163,7 +164,7 @@ def _probe_wave(data: list[int]) -> MediaInfo:
     return info
 
 def probe_bytes(data: list[int]) -> MediaInfo:
-    """Inspect JPEG, WAVE and recognized ISO BMFF files using input octets."""
+    """Inspect JPEG, PNG, WAVE and recognized ISO BMFF files using input octets."""
     if len(data) >= 2 and data[0] == 255 and data[1] == 216:
         header: JpegInfo = jpeg_probe(data)
         info: MediaInfo = MediaInfo("jpeg", len(data))
@@ -173,6 +174,14 @@ def probe_bytes(data: list[int]) -> MediaInfo:
         info.sample_depth = header.sample_depth
         info.frame_marker = header.frame_marker
         return info
+    if _has_png_signature(data):
+        png: PngInfo = probe_png(data)
+        png_info: MediaInfo = MediaInfo("png", len(data))
+        png_info.width = png.width
+        png_info.height = png.height
+        png_info.components = png.channels
+        png_info.sample_depth = png.bit_depth
+        return png_info
     if len(data) >= 12 and _u32(data, 0) == 0x52494646 and _u32(data, 8) == 0x57415645:
         return _probe_wave(data)
     if len(data) >= 8:

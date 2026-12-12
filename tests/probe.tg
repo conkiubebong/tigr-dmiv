@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-from dmiv import MediaInfo, probe_bytes
+from dmiv import MediaInfo, PngImage, decode_png_image, probe_bytes
 
 wave: list[int] = [
     82, 73, 70, 70, 40, 0, 0, 0, 87, 65, 86, 69,
@@ -36,6 +36,21 @@ assert image_info.width == 25 and image_info.height == 17 and image_info.compone
 assert image_info.sample_depth == 8 and image_info.frame_marker == 192
 assert info.width == 0 and video_info.sample_depth == 0
 
+png: list[int] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+    0, 0, 0, 1, 0, 0, 0, 1, 16, 6, 0, 0, 0, 79, 133, 24,
+    202, 0, 0, 0, 17, 73, 68, 65, 84, 120, 156, 99, 16, 50, 9, 171,
+    152, 181, 231, 222, 7, 0, 13, 169, 4, 57, 83, 0, 201, 186, 0, 0,
+    0, 0, 73, 69, 78, 68, 174, 66, 96, 130
+]
+png_info: MediaInfo = probe_bytes(png)
+assert png_info.container == "png" and len(png_info.tracks) == 0
+assert png_info.width == 1 and png_info.height == 1 and png_info.components == 4
+assert png_info.sample_depth == 16 and png_info.frame_marker == 0
+png_image: PngImage = decode_png_image(png, 1)
+assert png_image.error == 0 and png_image.bpp == 8 and png_image.sample_depth == 16
+assert png_image.pixel_r(0, 0) == 0x1234 and png_image.pixel_a(0, 0) == 0xdef0
+
 def rejected(data: list[int]) -> bool:
     try:
         probe_bytes(data)
@@ -51,4 +66,6 @@ unknown: list[int] = [1, 2, 3, 4]
 assert rejected(unknown)
 jpeg[5] = 12
 assert rejected(jpeg)
+png[32] = 0
+assert rejected(png)
 print("probe checks passed")

@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 from ._vendor.jpeg import JpegImage, jpeg_decode
+from ._vendor.png import PngImage, PngInfo, _has_png_signature, decode_png_bounded, probe_png
+
+
+_MAX_IMAGE_PIXELS: int = 16777216
 
 
 def decode_image(data: list[int], max_pixels: int = 16777216) -> JpegImage:
@@ -11,19 +15,68 @@ def decode_image(data: list[int], max_pixels: int = 16777216) -> JpegImage:
     return jpeg_decode(data, max_pixels)
 
 
-def _pnm_header(image: JpegImage) -> str:
-    magic: str = "P5" if image.channels == 1 else "P6"
-    return magic + "\n" + str(image.width) + " " + str(image.height) + "\n255\n"
+def decode_png_image(data: list[int], max_pixels: int = 16777216) -> PngImage:
+    """Decode the default PNG raster, retaining alpha and 16-bit samples.
+
+    Raises ValueError for a malformed image or a nonpositive or exceeded
+    pixel budget. The successful PngImage has zero error.
+    """
+    if max_pixels < 1:
+        raise ValueError("PNG pixel budget must be positive")
+    info: PngInfo = probe_png(data)
+    if info.width > max_pixels // info.height:
+        raise ValueError("PNG image exceeds the pixel budget")
+    image: PngImage = decode_png_bounded(data, max_pixels)
+    if image.error != 0:
+        raise ValueError("invalid PNG raster")
+    return image
 
 
-def _pnm_bytes(image: JpegImage) -> list[int]:
-    header: str = _pnm_header(image)
-    pixels: bytearray = image.pixels
+class _RasterOutput:
+    header: str
+    jpeg: JpegImage
+    png: PngImage
+
+    def __init__(self, header: str, jpeg: JpegImage, png: PngImage) -> None:
+        self.header = header
+        self.jpeg = jpeg
+        self.png = png
+
+
+def _pnm_header(width: int, height: int, channels: int, depth: int) -> str:
+    maxval: str = "65535" if depth == 16 else "255"
+    if channels == 2 or channels == 4:
+        tuple_type: str = "GRAYSCALE_ALPHA" if channels == 2 else "RGB_ALPHA"
+        return "P7\nWIDTH " + str(width) + "\nHEIGHT " + str(height) + "\nDEPTH " + str(channels) + "\nMAXVAL " + maxval + "\nTUPLTYPE " + tuple_type + "\nENDHDR\n"
+    magic: str = "P5" if channels == 1 else "P6"
+    return magic + "\n" + str(width) + " " + str(height) + "\n" + maxval + "\n"
+
+
+def _raster_output(data: list[int]) -> _RasterOutput:
+    if _has_png_signature(data):
+        png: PngImage = decode_png_image(data, _MAX_IMAGE_PIXELS)
+        channels: int = png.bpp // 2 if png.sample_depth == 16 else png.bpp
+        header: str = _pnm_header(png.width, png.height, channels, png.sample_depth)
+        empty_jpeg: JpegImage = JpegImage(0, 0, 0)
+        return _RasterOutput(header, empty_jpeg, png)
+    jpeg: JpegImage = decode_image(data, _MAX_IMAGE_PIXELS)
+    jpeg_header: str = _pnm_header(jpeg.width, jpeg.height, jpeg.channels, 8)
+    empty_png: PngImage = PngImage()
+    return _RasterOutput(jpeg_header, jpeg, empty_png)
+
+
+def _pnm_bytes(image: _RasterOutput) -> list[int]:
+    header: str = image.header
+    pixels: bytearray = image.jpeg.pixels
+    png: list[int] = image.png.pixels
     start: int = len(header)
     result: list[int] = []
-    result.resize(start + len(pixels))
+    result.resize(start + len(pixels) + len(png))
     for i in range(start):
         result[i] = ord(header[i])
-    for i in range(len(pixels)):
-        result[start + i] = int(pixels[i])
+    if len(png) > 0:
+        result.copy_from(png, 0, start, len(png))
+    else:
+        for i in range(len(pixels)):
+            result[start + i] = int(pixels[i])
     return result

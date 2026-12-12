@@ -1,0 +1,89 @@
+# tigr-bytesutil / hexcodec.tg
+#
+# Canonical hex-nibble <-> byte <-> list[int] codec.
+#
+# WHY THIS FILE EXISTS: during the 2026-12-02 cross-repo duplication audit,
+# essentially this same 15-20 lines of logic was found independently
+# reimplemented (not copy-pasted - independently re-derived, in 3 different
+# coding styles) in at least 7 places across today's pure-Tigr library
+# ports: tigr-ed25519 (ed25519_api.tg/combined_and_verified.tg -
+# hex_char_value/hex_to_bytes/bytes_to_hex, byte-for-byte identical to...),
+# tigr-zip (zip_reader.tg/combined_and_verified.tg - literally the same
+# code, confirmed by direct text comparison), tigr-binformat (binformat.tg -
+# byte_to_hex/hex_digit_value/hex_byte_at, same algorithm via ord()
+# arithmetic instead of string indexing), tigr-deflate (deflate.tg -
+# hexval/byte_to_hex/hex_to_byte/bytes_to_hex, same algorithm via an
+# if/elif chain and string slicing), tigr-minidb (minidb.tg - hexval/
+# byte_to_hex, byte-for-byte identical to tigr-deflate's versions), and
+# the encode-only direction (nibble_to_hex/to_hex, an if/elif chain) in
+# tigr-argon2 (argon2.tg, blake2b.tg) and tigr-yescrypt (sha256.tg) -
+# those last two files are themselves byte-for-byte identical to each
+# other.
+#
+# This is the single canonical implementation all of the above SHOULD
+# import. See KNOWN_COMPILER_GAPS.md gap #9 (why hex-str instead of raw
+# bytes at all) and gap #24 (cross-directory import doesn't exist yet,
+# which is why, as of this writing, consumers in a DIFFERENT repo
+# directory than this file have a byte-for-byte COPY of this file in
+# their own directory with a same-directory `from hexcodec import ...`,
+# rather than importing this file directly across repos - see each
+# consumer's README "Known gaps" section for the exact copy pointer).
+#
+# Representation: binary data is either a `list[int]` (each element a
+# byte value 0..255, no UTF-8 lossiness - see gap #9) or a lowercase
+# hex-encoded `str` (two hex characters per byte, e.g. "0a1f"). Encoding
+# is always lowercase; decoding accepts lowercase only (none of the
+# ports this was extracted from needed uppercase-hex decoding - if a
+# future caller does, extend `hex_char_to_nibble` rather than
+# reimplementing this file).
+
+def hex_char_to_nibble(c: str) -> int:
+    """Decode a single lowercase hex character ('0'-'9','a'-'f') to 0..15.
+    Returns 0 for anything else (matches every original implementation's
+    behavior: all of them defaulted to 0 on an unrecognized character
+    rather than raising - preserved here rather than "fixed", since
+    `raise`/`assert`-on-bad-input would change observable behavior for
+    existing callers that never exercised that path)."""
+    digits = "0123456789abcdef"
+    i = 0
+    while i < 16:
+        if digits[i] == c:
+            return i
+        i = i + 1
+    return 0
+
+def hex_nibble_to_char(n: int) -> str:
+    """Encode a 0..15 value as its lowercase hex character."""
+    hex_chars = "0123456789abcdef"
+    return hex_chars[n]
+
+def byte_to_hex(b: int) -> str:
+    """Encode one byte value (0..255) as a two-character lowercase hex str."""
+    return hex_nibble_to_char(b // 16) + hex_nibble_to_char(b % 16)
+
+def hex_to_byte_at(h: str, pos: int) -> int:
+    """Decode the byte encoded by the two hex characters at h[pos:pos+2]."""
+    hi = hex_char_to_nibble(h[pos])
+    lo = hex_char_to_nibble(h[pos + 1])
+    return hi * 16 + lo
+
+def hex_byte_len(h: str) -> int:
+    """Number of raw bytes a hex string represents."""
+    return len(h) // 2
+
+def bytes_to_hex(data: list[int]) -> str:
+    """Encode a list[int] byte buffer as a lowercase hex str."""
+    out = ""
+    for b in data:
+        out = out + byte_to_hex(b)
+    return out
+
+def hex_to_bytes(h: str) -> list[int]:
+    """Decode a lowercase hex str into a list[int] byte buffer."""
+    out: list[int] = []
+    n = len(h)
+    i = 0
+    while i < n:
+        out.append(hex_to_byte_at(h, i))
+        i = i + 2
+    return out

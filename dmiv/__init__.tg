@@ -1,4 +1,4 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 from ._probe import MediaInfo, MediaTrack, probe_bytes, probe_file
 from ._faststart import mp4_faststart
-from ._image import JpegImage, decode_image
+from ._image import JpegImage, PngImage, decode_image, decode_png_image

@@ -1,0 +1,1284 @@
+# tigr-deflate: a pure-Tigr DEFLATE (RFC 1951) decompressor.
+#
+# Ported by hand from the algorithm described in RFC 1951 and from the
+# structure of zlib's "puff.c" (Mark Adler's minimal reference inflate
+# implementation) - puff.c itself was consulted only as a *structural*
+# reference for which steps exist and in what order; every numeric table
+# below (fixed Huffman code lengths, length/distance base+extra-bit
+# tables, the code-length-code permutation order) was reconstructed from
+# RFC 1951 Sections 3.2.5/3.2.6/3.2.7 directly, since an approximate
+# memory of "the deflate algorithm" is not good enough - a single wrong
+# table entry silently produces garbage instead of an error.
+#
+# Known-compiler-gaps workarounds applied throughout (see
+# KNOWN_COMPILER_GAPS.md gap #14 entry for this task and the gaps it
+# reuses workarounds from):
+#   - gap #9 (bytes is lossy UTF-8): input/output are hex-encoded `str`,
+#     never `bytes`. hex_to_byte/byte_to_hex convert at the edges.
+#   - gap #14 (E0405 "owned on some execution paths but not others"):
+#     every `list[int]` value is declared exactly ONCE, unconditionally,
+#     either as a module-level global, as a class field, or as a local
+#     at the top of a function/method body - never re-bound with a
+#     fresh `name: list[int] = ...` inside a `while`/`if`. All looping
+#     mutation uses `.append()` or index assignment (`lst[i] = v`) on an
+#     already-bound list instead. Helper functions that build a list take
+#     the destination list as a parameter and mutate it in place; they
+#     never return an owned list that would need binding inside a loop.
+#   - gap #6 (wrapping_shl/wrapping_shr ICE on non-constant shift count):
+#     no shift operators are used anywhere in this file. All bit-packing
+#     arithmetic uses a precomputed POW2[] table with plain `*`, `//`,
+#     `%` instead of `<<`/`>>`, which sidesteps the issue entirely
+#     regardless of whether Tigr's own `<<`/`>>` operators share the bug.
+#   - gap #2 (multi-file import) is resolved: this file is library code
+#     only; the self-test lives in test_deflate.tg, and hexcodec comes
+#     from tigr-bytesutil through TIGR_PATH.
+#   - malformed-input error paths (invalid block type, over-subscribed
+#     Huffman code, bad back-reference symbol, running out of input bytes
+#     mid-stream) set `state.error = 1` internally and stop decoding; the
+#     public `inflate()` entry point below now checks `state.error` once
+#     decoding stops and `raise ValueError(...)` if it is set (ONO-0496
+#     follow-up to ONO-0496's prior pass, which added the `state.error`
+#     field but never had `inflate()` act on it, so a truncated/corrupt
+#     stream and a genuinely empty valid stream were indistinguishable to
+#     every caller). gap #3 (raise/try + owned values) was resolved
+#     2026-12-02 (`tigr@e8b6527`), and `raise ValueError(...)` with no
+#     `try`/`except` in this function needs no owned-value workaround, so
+#     this now follows STANDARDS.md 2.4 (public API must raise on
+#     failure, not return a sentinel) instead of the old no-raise
+#     workaround this comment used to describe.
+
+# ---------------------------------------------------------------------
+# Bit-level constants
+# ---------------------------------------------------------------------
+
+POW2: list[int] = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096,
+                    8192, 16384, 32768, 65536, 131072, 262144, 524288,
+                    1048576, 2097152, 4194304, 8388608, 16777216,
+                    33554432, 67108864, 134217728, 268435456, 536870912,
+                    1073741824, 2147483648, 4294967296]
+
+# RFC 1951 3.2.5: length code 257..285 -> base length + number of extra bits
+LEN_BASE: list[int] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27,
+                        31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195,
+                        227, 258]
+LEN_EXTRA: list[int] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3,
+                         3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+
+# RFC 1951 3.2.5: distance code 0..29 -> base distance + number of extra bits
+DIST_BASE: list[int] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129,
+                         193, 257, 385, 513, 769, 1025, 1537, 2049, 3073,
+                         4097, 6145, 8193, 12289, 16385, 24577]
+DIST_EXTRA: list[int] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7,
+                          8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+
+# RFC 1951 3.2.7: order in which the HCLEN code-length-code lengths are
+# transmitted (they are NOT transmitted in symbol order 0..18)
+CLC_ORDER: list[int] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13,
+                         2, 14, 1, 15]
+
+# ---------------------------------------------------------------------
+# hex <-> byte helpers (gap #9 workaround: no raw `bytes`, hex `str` only)
+#
+# CONSOLIDATION (2026-12-02 cross-repo duplication audit): hexval and
+# byte_to_hex here were byte-for-byte identical to independent copies in
+# tigr-minidb. hex_to_byte/bytes_to_hex are the same algorithm under a
+# different name than tigr-ed25519/tigr-zip's hex_to_bytes/bytes_to_hex
+# (single-byte-at-a-time here vs. whole-buffer there, same underlying
+# nibble math). Now imported from the canonical `tigr-bytesutil/
+# hexcodec.tg` via TIGR_PATH (the same-directory copy was removed
+# 2026-12-02: two identical hexcodec.tg files in one program collide, E0907).
+# `hex_to_byte`/`bytes_to_hex` kept as thin aliases so every call site
+# below keeps its original spelling.
+# ---------------------------------------------------------------------
+
+from ._hex import hex_char_to_nibble, byte_to_hex, hex_to_byte_at, bytes_to_hex
+
+def hexval(c: str) -> int:
+    return hex_char_to_nibble(c)
+
+def hex_to_byte(s: str, idx: int) -> int:
+    return hex_to_byte_at(s, idx)
+
+# ---------------------------------------------------------------------
+# small generic helper: append `value` to `out`, `count` times
+# ---------------------------------------------------------------------
+
+def append_n(out: list[int], value: int, count: int):
+    i: int = 0
+    while i < count:
+        out.append(value)
+        i = i + 1
+
+# ---------------------------------------------------------------------
+# Decoder state
+# ---------------------------------------------------------------------
+
+class State:
+    data: list[int]
+    pos: int
+    bitbuf: int
+    bitcnt: int
+    out: list[int]
+    error: int
+    max_output: int
+    max_distance: int
+
+    def __init__(self):
+        # Tigr's __init__ only accepts 'self.<field> = <parameter-or-
+        # literal>' statements (no loops/calls) - confirmed against the
+        # live tigr.exe (E0390). All real setup happens in setup() below,
+        # called right after construction.
+        self.data = []
+        self.pos = 0
+        self.bitbuf = 0
+        self.bitcnt = 0
+        self.out = []
+        self.error = 0
+        self.max_output = 9223372036854775807
+        self.max_distance = 32768
+
+    def setup(self, hexdata: str):
+        idx: int = 0
+        while idx < len(hexdata):
+            # Bind the argument BEFORE the .append() call: a call used
+            # directly as an argument while `self.data` is borrowed as
+            # the append receiver is rejected (E0390 "an owned field is
+            # borrowed here while code that could free it runs").
+            b: int = hex_to_byte(hexdata, idx)
+            self.data.append(b)
+            idx = idx + 2
+
+    # NOTE: the mutable Huffman-table scratch buffers (lengths, cl_*,
+    # lit_*, dist_*) deliberately do NOT live on this class. Passing a
+    # class field as a plain function argument (e.g. `construct(state.
+    # lengths, ...)` or `block_decode_loop(state, state.lit_count, ...)`)
+    # is rejected by the live compiler with:
+    #   error[E0407]: cannot read an owned value out of a field; it
+    #   would alias a value the object still owns and will drop
+    #   (a double free)
+    # even though direct index/append/len access ON a field in place
+    # (`state.out.append(x)`, `state.data[state.pos]`, `len(state.out)`)
+    # is fine - only EXTRACTING a field to hand to another function is
+    # rejected. A bare local `list[int]` variable has no such
+    # restriction (confirmed: passing a plain local list to a helper
+    # function and reading it back afterward works). So these buffers
+    # are plain locals declared once in inflate()/inflate_had_error()
+    # and threaded through as ordinary parameters instead.
+
+# ---------------------------------------------------------------------
+# Bit reader
+#
+# RFC 1951 3.1.1: bit sequences representing an INTEGER value (block
+# header bits, stored-block LEN, extra bits, HLIT/HDIST/HCLEN, raw
+# code-length values, ...) are packed starting with the LEAST
+# significant bit. We read a whole byte at a time into a little-endian
+# accumulator (`bitbuf`), then peel off `need` low bits. No shift
+# operators are used (gap #6 workaround) - `byte * POW2[cnt]` stands in
+# for `byte << cnt`, and `val % POW2[need]` / `val // POW2[need]` stand
+# in for masking/shifting the result out.
+# ---------------------------------------------------------------------
+
+# Read one more input byte, advancing `state.pos`. Setting `state.error`
+# here (rather than silently synthesizing a zero byte) is what turns a
+# truncated/malformed stream into a detectable error: a well-formed
+# stream's final block always stops (via the end-of-block symbol 256, or
+# BFINAL) before any reader ever needs a byte past the end of `state.data`,
+# so reaching this fallback always means the stream ran out of input
+# before decoding finished.
+def next_byte(state: State) -> int:
+    b: int = 0
+    if state.pos < len(state.data):
+        b = state.data[state.pos]
+        if b < 0 or b > 255:
+            state.error = 1
+            b = 0
+    else:
+        state.error = 1
+    state.pos = state.pos + 1
+    return b
+
+def read_bits(state: State, need: int) -> int:
+    val: int = state.bitbuf
+    cnt: int = state.bitcnt
+    while cnt < need:
+        b: int = next_byte(state)
+        val = val + b * POW2[cnt]
+        cnt = cnt + 8
+    result: int = val % POW2[need]
+    state.bitbuf = val // POW2[need]
+    state.bitcnt = cnt - need
+    return result
+
+# ---------------------------------------------------------------------
+# Canonical Huffman code construction (RFC 1951 3.2.2) from a list of
+# per-symbol code lengths. Builds `count[len]` = how many codes have
+# that length, and `symbol[]` = symbols sorted into canonical code
+# order, so that `decode_symbol` below can do the standard incremental
+# "first code of this length" comparison instead of needing an explicit
+# code->symbol map.
+#
+# `lengths[offset .. offset+n)` holds the n length values to build from.
+# Returns 0 for a complete code, negative if over-subscribed, positive
+# if incomplete (both of which indicate malformed input).
+# ---------------------------------------------------------------------
+
+def construct(lengths: list[int], offset: int, n: int, count: list[int], symbol: list[int]) -> int:
+    li: int = 0
+    while li <= 15:
+        count[li] = 0
+        li = li + 1
+    sym: int = 0
+    while sym < n:
+        v: int = lengths[offset + sym]
+        count[v] = count[v] + 1
+        sym = sym + 1
+    if count[0] == n:
+        return 0
+    left: int = 1
+    len2: int = 1
+    while len2 <= 15:
+        left = left * 2
+        left = left - count[len2]
+        if left < 0:
+            return left
+        len2 = len2 + 1
+    offs: list[int] = []
+    oi: int = 0
+    while oi <= 15:
+        offs.append(0)
+        oi = oi + 1
+    len3: int = 1
+    while len3 < 15:
+        offs[len3 + 1] = offs[len3] + count[len3]
+        len3 = len3 + 1
+    sym2: int = 0
+    while sym2 < n:
+        v2: int = lengths[offset + sym2]
+        if v2 != 0:
+            symbol[offs[v2]] = sym2
+            offs[v2] = offs[v2] + 1
+        sym2 = sym2 + 1
+    return left
+
+# ---------------------------------------------------------------------
+# Decode one symbol using a canonical Huffman table (count/symbol built
+# by construct() above). RFC 1951 3.1.1: Huffman codes are packed
+# starting with the MOST significant bit, so (unlike the integer bit
+# reader) each new bit read extends the code on the LOW end after the
+# existing bits have conceptually been shifted up - done here via
+# `code * 2 + bit` / `(first + cnt) * 2` instead of `<<` (gap #6).
+# ---------------------------------------------------------------------
+
+def decode_symbol(state: State, count: list[int], symbol: list[int]) -> int:
+    code: int = 0
+    first: int = 0
+    index: int = 0
+    length: int = 1
+    while length <= 15:
+        bit: int = read_bits(state, 1)
+        code = code + bit
+        cnt: int = count[length]
+        if code - cnt < first:
+            return symbol[index + (code - first)]
+        index = index + cnt
+        first = first + cnt
+        first = first * 2
+        code = code * 2
+        length = length + 1
+    return -10
+
+# ---------------------------------------------------------------------
+# Block type 0: stored (uncompressed)
+# ---------------------------------------------------------------------
+
+def process_stored(state: State):
+    # Stored blocks start on a byte boundary - discard any partial byte
+    # left in the bit buffer (RFC 1951 3.2.4).
+    state.bitbuf = 0
+    state.bitcnt = 0
+    lo: int = next_byte(state)
+    hi: int = next_byte(state)
+    length: int = lo + hi * 256
+    inverse_lo: int = next_byte(state)
+    inverse_hi: int = next_byte(state)
+    if state.error != 0 or length + inverse_lo + inverse_hi * 256 != 65535 or length > len(state.data) - state.pos:
+        state.error = 1
+        return
+    if length > state.max_output - len(state.out):
+        state.error = 2
+        return
+    i: int = 0
+    while i < length:
+        b: int = next_byte(state)
+        state.out.append(b)
+        i = i + 1
+
+# ---------------------------------------------------------------------
+# Shared symbol/back-reference loop for fixed AND dynamic Huffman
+# blocks (RFC 1951 3.2.3, 3.2.5)
+# ---------------------------------------------------------------------
+
+def block_decode_loop(state: State, lit_count: list[int], lit_symbol: list[int], dist_count: list[int], dist_symbol: list[int]):
+    while state.error == 0:
+        sym: int = decode_symbol(state, lit_count, lit_symbol)
+        if sym < 0 or state.error != 0:
+            state.error = 1
+            break
+        if sym < 256:
+            if len(state.out) == state.max_output:
+                state.error = 2
+                break
+            state.out.append(sym)
+        elif sym == 256:
+            break
+        else:
+            li: int = sym - 257
+            if li >= 29:
+                state.error = 1
+                break
+            length: int = LEN_BASE[li] + read_bits(state, LEN_EXTRA[li])
+            dsym: int = decode_symbol(state, dist_count, dist_symbol)
+            if dsym < 0 or dsym >= 30:
+                state.error = 1
+                break
+            dist: int = DIST_BASE[dsym] + read_bits(state, DIST_EXTRA[dsym])
+            if state.error != 0 or dist > len(state.out) or dist > state.max_distance:
+                state.error = 1
+                break
+            if length > state.max_output - len(state.out):
+                state.error = 2
+                break
+            j: int = 0
+            while j < length:
+                src: int = len(state.out) - dist
+                state.out.append(state.out[src])
+                j = j + 1
+
+# ---------------------------------------------------------------------
+# Block type 1: fixed Huffman (RFC 1951 3.2.6 - the exact fixed code
+# lengths are specified directly in the RFC, not derived from any
+# transmitted table)
+# ---------------------------------------------------------------------
+
+FIXED_LIT_LENS: list[int] = []
+append_n(FIXED_LIT_LENS, 8, 144)
+append_n(FIXED_LIT_LENS, 9, 112)
+append_n(FIXED_LIT_LENS, 7, 24)
+append_n(FIXED_LIT_LENS, 8, 8)
+
+FIXED_DIST_LENS: list[int] = []
+append_n(FIXED_DIST_LENS, 5, 30)
+
+FIXED_LIT_COUNT: list[int] = []
+append_n(FIXED_LIT_COUNT, 0, 16)
+FIXED_LIT_SYMBOL: list[int] = []
+append_n(FIXED_LIT_SYMBOL, 0, 288)
+FIXED_DIST_COUNT: list[int] = []
+append_n(FIXED_DIST_COUNT, 0, 16)
+FIXED_DIST_SYMBOL: list[int] = []
+append_n(FIXED_DIST_SYMBOL, 0, 30)
+
+FIXED_TABLES_BUILT: int = construct(FIXED_LIT_LENS, 0, 288, FIXED_LIT_COUNT, FIXED_LIT_SYMBOL)
+FIXED_DIST_BUILT: int = construct(FIXED_DIST_LENS, 0, 30, FIXED_DIST_COUNT, FIXED_DIST_SYMBOL)
+
+def process_fixed(state: State):
+    block_decode_loop(state, FIXED_LIT_COUNT, FIXED_LIT_SYMBOL, FIXED_DIST_COUNT, FIXED_DIST_SYMBOL)
+
+# ---------------------------------------------------------------------
+# Block type 2: dynamic Huffman (RFC 1951 3.2.7)
+# ---------------------------------------------------------------------
+
+def process_dynamic(state: State, lengths: list[int], cl_count: list[int], cl_symbol: list[int], lit_count: list[int], lit_symbol: list[int], dist_count: list[int], dist_symbol: list[int]):
+    nlen: int = read_bits(state, 5) + 257
+    ndist: int = read_bits(state, 5) + 1
+    ncode: int = read_bits(state, 4) + 4
+    if nlen > 286 or state.error != 0:
+        state.error = 1
+        return
+
+    idx: int = 0
+    while idx < ncode:
+        lengths[CLC_ORDER[idx]] = read_bits(state, 3)
+        idx = idx + 1
+    while idx < 19:
+        lengths[CLC_ORDER[idx]] = 0
+        idx = idx + 1
+
+    err0: int = construct(lengths, 0, 19, cl_count, cl_symbol)
+    if err0 < 0:
+        state.error = 1
+        return
+
+    index: int = 0
+    total: int = nlen + ndist
+    while index < total:
+        sym: int = decode_symbol(state, cl_count, cl_symbol)
+        if sym < 0 or state.error != 0:
+            state.error = 1
+            return
+        if sym < 16:
+            lengths[index] = sym
+            index = index + 1
+        elif sym == 16:
+            if index == 0:
+                state.error = 1
+                return
+            rep_len: int = lengths[index - 1]
+            rep_count: int = 3 + read_bits(state, 2)
+            if rep_count > total - index:
+                state.error = 1
+                return
+            k: int = 0
+            while k < rep_count:
+                lengths[index] = rep_len
+                index = index + 1
+                k = k + 1
+        elif sym == 17:
+            rep_count2: int = 3 + read_bits(state, 3)
+            if rep_count2 > total - index:
+                state.error = 1
+                return
+            k2: int = 0
+            while k2 < rep_count2:
+                lengths[index] = 0
+                index = index + 1
+                k2 = k2 + 1
+        else:
+            rep_count3: int = 11 + read_bits(state, 7)
+            if rep_count3 > total - index:
+                state.error = 1
+                return
+            k3: int = 0
+            while k3 < rep_count3:
+                lengths[index] = 0
+                index = index + 1
+                k3 = k3 + 1
+
+    if state.error != 0 or lengths[256] == 0:
+        state.error = 1
+        return
+    err1: int = construct(lengths, 0, nlen, lit_count, lit_symbol)
+    err2: int = construct(lengths, nlen, ndist, dist_count, dist_symbol)
+    if err1 < 0 or err2 < 0:
+        state.error = 1
+        return
+
+    block_decode_loop(state, lit_count, lit_symbol, dist_count, dist_symbol)
+
+
+# ---------------------------------------------------------------------
+# Streaming inflate engine (sans-IO state machine)
+#
+# `Inflater` is fed chunks of a raw DEFLATE stream and returns chunks of
+# output. All state lives in the object, so the stream can be suspended at
+# any byte boundary. A symbol that is cut by the end of a chunk is rolled
+# back and decoded again when the next chunk arrives. Huffman codes up to
+# 10 bits (literal/length) or 8 bits (distance) decode with one table
+# lookup; longer codes fall back to a canonical bit-by-bit walk.
+#
+# Safety: `max_output` is a hard cap on the total number of bytes produced,
+# `max_distance` is the window the wrapper advertises, and `max_ratio`
+# optionally bounds output against consumed input. Corrupt input raises
+# ValueError and never reads or writes out of range.
+# ---------------------------------------------------------------------
+
+LIT_BITS: int = 10
+DIST_BITS: int = 8
+UNLIMITED: int = 9223372036854775807
+
+# Inflater.status
+ST_HEADER: int = 0
+ST_STORED: int = 1
+ST_CODES: int = 2
+ST_DONE: int = 3
+ST_FAILED: int = 4
+
+# Inflater.err
+ERR_NONE: int = 0
+ERR_CORRUPT: int = 1
+ERR_LIMIT: int = 2
+ERR_RATIO: int = 3
+
+def _make_rev8() -> list[int]:
+    table: list[int] = []
+    i: int = 0
+    while i < 256:
+        v: int = 0
+        k: int = 0
+        while k < 8:
+            v = (v << 1) | ((i >> k) & 1)
+            k += 1
+        table.append(v)
+        i += 1
+    return table
+
+REV8: list[int] = _make_rev8()
+
+def _zeroes(size: int) -> list[int]:
+    values: list[int] = []
+    values.resize(size)
+    return values
+
+# Scratch results of _build_table (copied into an Inflater by its caller).
+_TAB: list[int] = _zeroes(1024)
+_CNT: list[int] = _zeroes(16)
+_SYM: list[int] = _zeroes(320)
+_NEXT: list[int] = _zeroes(16)
+_LENS: list[int] = _zeroes(320)
+
+def _build_table(lens: list[int], offset: int, n: int, bits: int, allow_incomplete: int) -> int:
+    """Build the lookup table, counts and canonical symbol order for n code lengths.
+
+    Returns 0 when the code is usable, -1 for an over-subscribed or (unless
+    allowed) incomplete code. Results are in _TAB, _CNT and _SYM.
+    """
+    size: int = 1 << bits
+    i: int = 0
+    while i < size:
+        _TAB[i] = 0
+        i += 1
+    i = 0
+    while i < 16:
+        _CNT[i] = 0
+        i += 1
+    i = 0
+    while i < n:
+        _CNT[lens[offset + i]] += 1
+        i += 1
+    if _CNT[0] == n:
+        return 0
+    left: int = 1
+    l: int = 1
+    while l <= 15:
+        left = (left << 1) - _CNT[l]
+        if left < 0:
+            return -1
+        l += 1
+    if left > 0 and allow_incomplete == 0:
+        return -1
+    # first code of each length and offsets into the symbol order
+    code: int = 0
+    index: int = 0
+    l = 1
+    while l <= 15:
+        code = (code + _CNT[l - 1]) << 1 if l > 1 else 0
+        _NEXT[l] = code
+        l += 1
+    offs: list[int] = _zeroes(17)
+    l = 1
+    while l <= 15:
+        offs[l + 1] = offs[l] + _CNT[l]
+        l += 1
+    i = 0
+    while i < n:
+        ln: int = lens[offset + i]
+        if ln != 0:
+            _SYM[offs[ln]] = i
+            offs[ln] += 1
+            c: int = _NEXT[ln]
+            _NEXT[ln] = c + 1
+            if ln <= bits:
+                rev: int = ((REV8[c & 255] << 8) | REV8[(c >> 8) & 255]) >> (16 - ln)
+                step: int = 1 << ln
+                entry: int = (i << 4) | ln
+                k: int = rev
+                while k < size:
+                    _TAB[k] = entry
+                    k += step
+        i += 1
+    return 0
+
+class Inflater:
+    max_output: int
+    max_distance: int
+    max_ratio: int
+    keep_all: int
+    status: int
+    err: int
+    final: int
+    need: int
+    bitbuf: int
+    bitcnt: int
+    pos: int
+    stored_left: int
+    pend: list[int]
+    hist: list[int]
+    hn: int
+    hist_base: int
+    out_start: int
+    in_total: int
+    consumed: int
+    lit_tab: list[int]
+    lit_count: list[int]
+    lit_symbol: list[int]
+    dist_tab: list[int]
+    dist_count: list[int]
+    dist_symbol: list[int]
+    cl_count: list[int]
+    cl_symbol: list[int]
+
+    def __init__(self):
+        self.max_output = 9223372036854775807
+        self.max_distance = 32768
+        self.max_ratio = 0
+        self.keep_all = 0
+        self.status = 0
+        self.err = 0
+        self.final = 0
+        self.need = 0
+        self.bitbuf = 0
+        self.bitcnt = 0
+        self.pos = 0
+        self.stored_left = 0
+        self.pend = []
+        self.hist = []
+        self.hn = 0
+        self.hist_base = 0
+        self.out_start = 0
+        self.in_total = 0
+        self.consumed = 0
+        self.lit_tab = []
+        self.lit_count = []
+        self.lit_symbol = []
+        self.dist_tab = []
+        self.dist_count = []
+        self.dist_symbol = []
+        self.cl_count = []
+        self.cl_symbol = []
+
+    def feed(self, data: list[int]) -> list[int]:
+        """Consume a chunk of the stream and return the output it completes.
+
+        Raises ValueError for corrupt input or a breached limit. After the
+        final block, `finished()` is true and further bytes are only stored
+        as `unused()` trailing data.
+        """
+        if self.status == 4:
+            _raise_inflate(self.err)
+        if self.status == 3:
+            for b in data:
+                self.pend.append(b)
+            return []
+        self.in_total += len(data)
+        rc: int = 0
+        if len(self.pend) == 0:
+            rc = _inflate_run(self, data, 0)
+            self.pend = data[rc:]
+        else:
+            joined: list[int] = self.pend[:]
+            joined.extend(data)
+            rc = _inflate_run(self, joined, 0)
+            self.pend = joined[rc:]
+        if self.status == 4:
+            _raise_inflate(self.err)
+        out: list[int] = self.hist[self.out_start:self.hn]
+        self.out_start = self.hn
+        if self.keep_all == 0 and self.hn > 98304:
+            drop: int = self.hn - 32768
+            self.hist = self.hist[drop:self.hn]
+            self.hn = len(self.hist)
+            self.hist_base += drop
+            self.out_start = self.hn
+        return out
+
+    def finished(self) -> bool:
+        """True once the final block has been decoded completely."""
+        return self.status == 3
+
+    def unused(self) -> list[int]:
+        """Bytes received after the end of the DEFLATE stream."""
+        if self.status == 3:
+            return self.pend[:]
+        return []
+
+    def total_out(self) -> int:
+        """Number of output bytes produced so far."""
+        return self.hist_base + self.hn
+
+    def total_in(self) -> int:
+        """Number of stream bytes consumed so far (excludes unused trailing bytes)."""
+        return self.in_total - len(self.pend)
+
+    def set_dictionary(self, dictionary: list[int]) -> None:
+        """Preload up to 32768 bytes of history (zlib preset dictionary).
+
+        Must be called before the first feed. The dictionary bytes are not
+        part of the output and do not count against max_output.
+        """
+        if self.status != 0 or self.hist_base != 0 or self.hn != 0 or self.in_total != 0:
+            raise ValueError("tigr-deflate: dictionary must be set before decoding starts")
+        start: int = 0
+        if len(dictionary) > 32768:
+            start = len(dictionary) - 32768
+        for i in range(start, len(dictionary)):
+            self.hist.append(dictionary[i] & 255)
+        self.hn = len(self.hist)
+        self.out_start = self.hn
+        self.hist_base = -self.hn
+
+def _raise_inflate(err: int) -> None:
+    if err == 2:
+        raise ValueError("tigr-deflate: output limit exceeded")
+    if err == 3:
+        raise ValueError("tigr-deflate: expansion ratio limit exceeded")
+    raise ValueError("tigr-deflate: corrupt or truncated DEFLATE stream")
+
+def inflater(max_output: int) -> Inflater:
+    """Create a streaming decoder that refuses to produce more than max_output bytes."""
+    if max_output < 0:
+        raise ValueError("tigr-deflate: invalid output limit")
+    st: Inflater = Inflater()
+    st.max_output = max_output
+    st.cl_count.resize(16)
+    st.cl_symbol.resize(19)
+    return st
+
+def _refill(st: Inflater, buf: list[int], end: int) -> None:
+    pos: int = st.pos
+    bitbuf: int = st.bitbuf
+    bitcnt: int = st.bitcnt
+    while bitcnt <= 48 and pos < end:
+        bitbuf |= (buf[pos] & 255) << bitcnt
+        pos += 1
+        bitcnt += 8
+    st.pos = pos
+    st.bitbuf = bitbuf
+    st.bitcnt = bitcnt
+
+def _getbits(st: Inflater, buf: list[int], end: int, n: int) -> int:
+    if st.bitcnt < n:
+        _refill(st, buf, end)
+        if st.bitcnt < n:
+            st.need = 1
+            return 0
+    v: int = st.bitbuf & ((1 << n) - 1)
+    st.bitbuf >>= n
+    st.bitcnt -= n
+    return v
+
+def _code_length_symbol(st: Inflater, buf: list[int], end: int) -> int:
+    # canonical decode of one 0..18 code-length symbol (codes are at most 7 bits)
+    if st.bitcnt < 7:
+        _refill(st, buf, end)
+    code: int = 0
+    first: int = 0
+    index: int = 0
+    l: int = 1
+    while l <= 7:
+        if l > st.bitcnt:
+            st.need = 1
+            return -1
+        code |= (st.bitbuf >> (l - 1)) & 1
+        cnt: int = st.cl_count[l]
+        if code - cnt < first:
+            st.bitbuf >>= l
+            st.bitcnt -= l
+            return st.cl_symbol[index + (code - first)]
+        index += cnt
+        first = (first + cnt) << 1
+        code <<= 1
+        l += 1
+    return -2
+
+def _dynamic_header(st: Inflater, buf: list[int], end: int) -> int:
+    """Read a dynamic block header. Returns 0 ok, 1 need input, 2 corrupt."""
+    st.need = 0
+    nlen: int = _getbits(st, buf, end, 5) + 257
+    ndist: int = _getbits(st, buf, end, 5) + 1
+    ncode: int = _getbits(st, buf, end, 4) + 4
+    if st.need != 0:
+        return 1
+    if nlen > 286 or ndist > 30:
+        return 2
+    i: int = 0
+    while i < 19:
+        _LENS[i] = 0
+        i += 1
+    i = 0
+    while i < ncode:
+        _LENS[CLC_ORDER[i]] = _getbits(st, buf, end, 3)
+        i += 1
+    if st.need != 0:
+        return 1
+    if _build_table(_LENS, 0, 19, 7, 0) != 0:
+        # a lone code-length code is tolerated like zlib (incomplete, one symbol)
+        if _CNT[1] != 1 or _CNT[0] != 18:
+            return 2
+        _build_table(_LENS, 0, 19, 7, 1)
+    st.cl_count = _CNT[:]
+    st.cl_symbol = _SYM[:]
+    total: int = nlen + ndist
+    index: int = 0
+    while index < total:
+        sym: int = _code_length_symbol(st, buf, end)
+        if st.need != 0:
+            return 1
+        if sym < 0:
+            return 2
+        if sym < 16:
+            _LENS[index] = sym
+            index += 1
+        else:
+            rep: int = 0
+            val: int = 0
+            if sym == 16:
+                if index == 0:
+                    return 2
+                val = _LENS[index - 1]
+                rep = 3 + _getbits(st, buf, end, 2)
+            elif sym == 17:
+                rep = 3 + _getbits(st, buf, end, 3)
+            else:
+                rep = 11 + _getbits(st, buf, end, 7)
+            if st.need != 0:
+                return 1
+            if rep > total - index:
+                return 2
+            k: int = 0
+            while k < rep:
+                _LENS[index] = val
+                index += 1
+                k += 1
+    if _LENS[256] == 0:
+        return 2
+    if _build_table(_LENS, 0, nlen, 10, 0) != 0:
+        return 2
+    st.lit_tab = _TAB[:]
+    st.lit_count = _CNT[:]
+    st.lit_symbol = _SYM[:]
+    if _build_table(_LENS, nlen, ndist, 8, 1) != 0:
+        return 2
+    st.dist_tab = _TAB[:]
+    st.dist_count = _CNT[:]
+    st.dist_symbol = _SYM[:]
+    return 0
+
+def _fixed_tables(st: Inflater) -> None:
+    st.lit_tab = FAST_LIT_TAB[:]
+    st.lit_count = FAST_LIT_CNT[:]
+    st.lit_symbol = FAST_LIT_SYM[:]
+    st.dist_tab = FAST_DIST_TAB[:]
+    st.dist_count = FAST_DIST_CNT[:]
+    st.dist_symbol = FAST_DIST_SYM[:]
+
+_ok1: int = _build_table(FIXED_LIT_LENS, 0, 288, 10, 0)
+FAST_LIT_TAB: list[int] = _TAB[:]
+FAST_LIT_CNT: list[int] = _CNT[:]
+FAST_LIT_SYM: list[int] = _SYM[:]
+_ok2: int = _build_table(FIXED_DIST_LENS, 0, 30, 8, 1)
+FAST_DIST_TAB: list[int] = _TAB[:]
+FAST_DIST_CNT: list[int] = _CNT[:]
+FAST_DIST_SYM: list[int] = _SYM[:]
+
+def _inflate_run(st: Inflater, buf: list[int], start: int) -> int:
+    """Run the decoder over buf[start:] and return the first unconsumed index.
+
+    Stops when the stream is complete, the input is exhausted (a cut symbol
+    is rolled back) or an error is recorded in st.err.
+    """
+    end: int = len(buf)
+    pos: int = start
+    bitbuf: int = st.bitbuf
+    bitcnt: int = st.bitcnt
+    status: int = st.status
+    hn: int = st.hn
+    hlimit: int = st.max_output - st.hist_base
+    maxd: int = st.max_distance
+    final: int = st.final
+    spos: int = pos
+    sbuf: int = bitbuf
+    scnt: int = bitcnt
+    stop: int = 0
+    hist: list[int] = st.hist
+    hcap: int = len(hist)
+    grow: int = 2048
+    while stop == 0:
+        if status == 0:
+            spos = pos
+            sbuf = bitbuf
+            scnt = bitcnt
+            while bitcnt <= 48 and pos < end:
+                bitbuf |= (buf[pos] & 255) << bitcnt
+                pos += 1
+                bitcnt += 8
+            if bitcnt < 3:
+                pos = spos
+                bitbuf = sbuf
+                bitcnt = scnt
+                stop = 1
+            else:
+                final = bitbuf & 1
+                btype: int = (bitbuf >> 1) & 3
+                bitbuf >>= 3
+                bitcnt -= 3
+                if btype == 0:
+                    drop: int = bitcnt & 7
+                    bitbuf >>= drop
+                    bitcnt -= drop
+                    if bitcnt < 32:
+                        pos = spos
+                        bitbuf = sbuf
+                        bitcnt = scnt
+                        stop = 1
+                    else:
+                        slen: int = bitbuf & 65535
+                        nlen: int = (bitbuf >> 16) & 65535
+                        if slen + nlen != 65535:
+                            st.err = 1
+                            status = 4
+                            stop = 1
+                        else:
+                            bitbuf >>= 32
+                            bitcnt -= 32
+                            pos -= bitcnt >> 3
+                            bitbuf = 0
+                            bitcnt = 0
+                            st.stored_left = slen
+                            status = 1
+                elif btype == 1:
+                    _fixed_tables(st)
+                    status = 2
+                elif btype == 2:
+                    st.pos = pos
+                    st.bitbuf = bitbuf
+                    st.bitcnt = bitcnt
+                    # the header is re-read from its first bit if the input ends inside it
+                    rc: int = _dynamic_header(st, buf, end)
+                    if rc == 0:
+                        pos = st.pos
+                        bitbuf = st.bitbuf
+                        bitcnt = st.bitcnt
+                        status = 2
+                    elif rc == 1:
+                        pos = spos
+                        bitbuf = sbuf
+                        bitcnt = scnt
+                        stop = 1
+                    else:
+                        st.err = 1
+                        status = 4
+                        stop = 1
+                else:
+                    st.err = 1
+                    status = 4
+                    stop = 1
+        elif status == 1:
+            n: int = st.stored_left
+            if n > end - pos:
+                n = end - pos
+            if n > hlimit - hn:
+                if st.stored_left > hlimit - hn:
+                    st.err = 2
+                    status = 4
+                    stop = 1
+                    n = 0
+            if n > 0:
+                if hn + n > hcap:
+                    hist.resize(hcap + n + 4096)
+                    hcap = len(hist)
+                j0: int = 0
+                while j0 < n:
+                    hist[hn + j0] = buf[pos + j0] & 255
+                    j0 += 1
+                hn += n
+                pos += n
+                st.stored_left -= n
+            if status == 1:
+                if st.stored_left == 0:
+                    if final != 0:
+                        status = 3
+                    else:
+                        status = 0
+                else:
+                    stop = 1
+        elif status == 2:
+            lit_tab: list[int] = st.lit_tab
+            lit_count: list[int] = st.lit_count
+            lit_symbol: list[int] = st.lit_symbol
+            dist_tab: list[int] = st.dist_tab
+            dist_count: list[int] = st.dist_count
+            dist_symbol: list[int] = st.dist_symbol
+            while True:
+                spos = pos
+                sbuf = bitbuf
+                scnt = bitcnt
+                if hn + 260 > hcap:
+                    hist.resize(hcap + grow)
+                    hcap = len(hist)
+                    if grow < 4194304:
+                        grow = grow * 2
+                if bitcnt < 32:
+                    if pos + 4 <= end:
+                        bitbuf |= ((buf[pos] & 255) | ((buf[pos + 1] & 255) << 8) | ((buf[pos + 2] & 255) << 16) | ((buf[pos + 3] & 255) << 24)) << bitcnt
+                        pos += 4
+                        bitcnt += 32
+                    else:
+                        while bitcnt <= 48 and pos < end:
+                            bitbuf |= (buf[pos] & 255) << bitcnt
+                            pos += 1
+                            bitcnt += 8
+                e: int = lit_tab[bitbuf & 1023]
+                if e == 0:
+                    code: int = 0
+                    first: int = 0
+                    index: int = 0
+                    l: int = 1
+                    while l <= 15:
+                        code |= (bitbuf >> (l - 1)) & 1
+                        cnt: int = lit_count[l]
+                        if code - cnt < first:
+                            e = (lit_symbol[index + (code - first)] << 4) | l
+                            break
+                        index += cnt
+                        first = (first + cnt) << 1
+                        code <<= 1
+                        l += 1
+                    if e == 0:
+                        if bitcnt < 15:
+                            pos = spos
+                            bitbuf = sbuf
+                            bitcnt = scnt
+                        else:
+                            st.err = 1
+                            status = 4
+                        stop = 1
+                        break
+                sym: int = e >> 4
+                ln: int = e & 15
+                bitbuf >>= ln
+                bitcnt -= ln
+                if bitcnt < 0:
+                    pos = spos
+                    bitbuf = sbuf
+                    bitcnt = scnt
+                    stop = 1
+                    break
+                if sym < 256:
+                    if hn >= hlimit:
+                        st.err = 2
+                        status = 4
+                        stop = 1
+                        break
+                    hist[hn] = sym
+                    hn += 1
+                elif sym == 256:
+                    if final != 0:
+                        status = 3
+                    else:
+                        status = 0
+                    if st.max_ratio > 0 and st.hist_base + hn > st.max_ratio * (st.consumed + pos - start) + 4096:
+                        st.err = 3
+                        status = 4
+                        stop = 1
+                    break
+                else:
+                    li: int = sym - 257
+                    if li >= 29:
+                        st.err = 1
+                        status = 4
+                        stop = 1
+                        break
+                    mlen: int = LEN_BASE[li]
+                    xb: int = LEN_EXTRA[li]
+                    if xb > 0:
+                        mlen += bitbuf & ((1 << xb) - 1)
+                        bitbuf >>= xb
+                        bitcnt -= xb
+                    if bitcnt < 32:
+                        if pos + 4 <= end:
+                            bitbuf |= ((buf[pos] & 255) | ((buf[pos + 1] & 255) << 8) | ((buf[pos + 2] & 255) << 16) | ((buf[pos + 3] & 255) << 24)) << bitcnt
+                            pos += 4
+                            bitcnt += 32
+                        else:
+                            while bitcnt <= 48 and pos < end:
+                                bitbuf |= (buf[pos] & 255) << bitcnt
+                                pos += 1
+                                bitcnt += 8
+                    de: int = dist_tab[bitbuf & 255]
+                    if de == 0:
+                        code = 0
+                        first = 0
+                        index = 0
+                        l = 1
+                        while l <= 15:
+                            code |= (bitbuf >> (l - 1)) & 1
+                            cnt = dist_count[l]
+                            if code - cnt < first:
+                                de = (dist_symbol[index + (code - first)] << 4) | l
+                                break
+                            index += cnt
+                            first = (first + cnt) << 1
+                            code <<= 1
+                            l += 1
+                        if de == 0:
+                            if bitcnt < 15:
+                                pos = spos
+                                bitbuf = sbuf
+                                bitcnt = scnt
+                            else:
+                                st.err = 1
+                                status = 4
+                            stop = 1
+                            break
+                    ds: int = de >> 4
+                    bitbuf >>= de & 15
+                    bitcnt -= de & 15
+                    if bitcnt < 0:
+                        pos = spos
+                        bitbuf = sbuf
+                        bitcnt = scnt
+                        stop = 1
+                        break
+                    if ds >= 30:
+                        st.err = 1
+                        status = 4
+                        stop = 1
+                        break
+                    dist: int = DIST_BASE[ds]
+                    xb = DIST_EXTRA[ds]
+                    if xb > 0:
+                        dist += bitbuf & ((1 << xb) - 1)
+                        bitbuf >>= xb
+                        bitcnt -= xb
+                    if bitcnt < 0:
+                        pos = spos
+                        bitbuf = sbuf
+                        bitcnt = scnt
+                        stop = 1
+                        break
+                    if dist > hn or dist > maxd:
+                        st.err = 1
+                        status = 4
+                        stop = 1
+                        break
+                    if mlen > hlimit - hn:
+                        st.err = 2
+                        status = 4
+                        stop = 1
+                        break
+                    src: int = hn - dist
+                    j: int = 0
+                    while j < mlen:
+                        hist[hn + j] = hist[src + j]
+                        j += 1
+                    hn += mlen
+        else:
+            stop = 1
+        if status == 3 or status == 4:
+            stop = 1
+    # give back whole bytes still sitting in the bit buffer
+    if status == 3:
+        pos -= bitcnt >> 3
+        bitbuf = 0
+        bitcnt = 0
+    elif status != 4:
+        k: int = bitcnt >> 3
+        pos -= k
+        bitcnt -= k << 3
+        bitbuf &= (1 << bitcnt) - 1
+    st.bitbuf = bitbuf
+    st.bitcnt = bitcnt
+    st.hn = hn
+    st.status = status
+    st.final = final
+    st.consumed += pos - start
+    return pos
+
+
+# ---------------------------------------------------------------------
+# One-shot API (unchanged signatures)
+# ---------------------------------------------------------------------
+
+def _inflate_state(state: State) -> None:
+    """Decode state.data from state.pos with the state's limits (fast engine)."""
+    st: Inflater = inflater(state.max_output)
+    st.max_distance = state.max_distance
+    st.keep_all = 1
+    start: int = state.pos
+    end: int = _inflate_run(st, state.data, start)
+    state.error = st.err
+    if st.status != 3:
+        if st.err == 0:
+            st.err = 1
+            state.error = 1
+        _raise_inflate(st.err)
+    state.pos = end
+    state.out = st.hist[:st.hn]
+
+
+def inflate_bytes(data: list[int], start: int, max_output: int) -> State:
+    """Decode one raw DEFLATE stream from an offset with a byte limit.
+
+    On success the returned state holds the output in out and the next
+    byte boundary in pos. A malformed stream, invalid range or excessive
+    output raises ValueError.
+    """
+    state: State = inflate_source(data)
+    inflate_at(state, start, max_output)
+    return state
+
+
+def inflate_source(data: list[int]) -> State:
+    """Copy an input buffer once for decoding streams at multiple offsets."""
+    state: State = State()
+    state.data = data[:]
+    return state
+
+
+def inflate_at(state: State, start: int, max_output: int) -> None:
+    """Decode at an absolute offset and replace the previous output.
+
+    Raise ValueError for malformed input, an invalid offset or a limit breach.
+    """
+    inflate_at_window(state, start, max_output, 32768)
+
+
+def inflate_at_window(state: State, start: int, max_output: int, max_distance: int) -> None:
+    """Decode one stream with explicit output and backward-distance limits.
+
+    A wrapper can supply its advertised window size in bytes (1 to 32768).
+    Success replaces out and sets pos to the first unused byte. Invalid limits
+    or a stream exceeding either bound raise ValueError.
+    """
+    if start < 0 or start >= len(state.data) or max_output < 0 or max_distance < 1 or max_distance > 32768:
+        raise ValueError("tigr-deflate: invalid input offset or decode limits")
+    state.pos = start
+    state.bitbuf = 0
+    state.bitcnt = 0
+    state.out = []
+    state.error = 0
+    state.max_output = max_output
+    state.max_distance = max_distance
+    _inflate_state(state)
+
+
+def inflate_all(data: list[int], max_output: int) -> list[int]:
+    """Decode a whole raw DEFLATE buffer; trailing bytes after the stream are ignored."""
+    if max_output < 0:
+        raise ValueError("tigr-deflate: invalid input offset or decode limits")
+    st: Inflater = inflater(max_output)
+    st.keep_all = 1
+    _inflate_run(st, data, 0)
+    if st.status != 3:
+        if st.err == 0:
+            st.err = 1
+        _raise_inflate(st.err)
+    return st.hist[:st.hn]
+
+
+def inflate(hexdata: str) -> str:
+    """Decode raw DEFLATE bytes supplied as hex and return decoded bytes as hex."""
+    data: list[int] = []
+    idx: int = 0
+    while idx < len(hexdata):
+        b: int = hex_to_byte(hexdata, idx)
+        data.append(b)
+        idx = idx + 2
+    out: list[int] = inflate_all(data, UNLIMITED)
+    result: list[str] = []
+    for v in out:
+        result.append(byte_to_hex(v))
+    return "".join(result)
+
+# The self-test that used to run here at import time now lives in
+# test_deflate.tg (importing this module prints nothing).

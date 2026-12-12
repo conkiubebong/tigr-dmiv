@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import fs
-from dmiv import JpegImage, MediaInfo, MediaTrack, decode_image, probe_file
+from dmiv import MediaInfo, MediaTrack, probe_file
+from dmiv._image import _RasterOutput, _raster_output
 from dmiv._probe import _read_local_file
 
 _HELP: int = 0
@@ -23,9 +24,9 @@ def command(args: list[str], first: int) -> int:
         print("Usage: dmiv probe FILE")
         print("       dmiv faststart INPUT OUTPUT")
         print("       dmiv image-decode INPUT OUTPUT")
-        print("Inspect a JPEG, WAVE or ISO BMFF file and write JSON.")
+        print("Inspect a JPEG, PNG, WAVE or ISO BMFF file and write JSON.")
         print("Move an unfragmented MP4 movie box before its media data.")
-        print("Decode a baseline JPEG to binary PGM or PPM.")
+        print("Decode baseline JPEG or the default PNG raster to PGM, PPM or PAM.")
         return _HELP
     if len(args) == first + 2 and args[first] == "probe":
         return _PROBE
@@ -51,18 +52,20 @@ def probe(path: str) -> None:
         payload += '{"kind":"' + track.kind + '","timescale":' + str(track.timescale) + ',"duration_ticks":' + duration + "}"
         i += 1
     payload += "]"
-    if info.container == "jpeg":
+    if info.container == "jpeg" or info.container == "png":
         payload += ',"image":{"width":' + str(info.width) + ',"height":' + str(info.height)
         payload += ',"components":' + str(info.components) + ',"sample_depth":' + str(info.sample_depth)
-        payload += ',"frame_marker":' + str(info.frame_marker) + "}"
+        if info.container == "jpeg":
+            payload += ',"frame_marker":' + str(info.frame_marker)
+        payload += "}"
     print(payload + "}")
 
 
-def decode_file(path: str, target: str) -> JpegImage:
+def decode_file(path: str, target: str) -> _RasterOutput:
     if fs.exists(target):
         raise ValueError("output path already exists")
     data: list[int] = _read_local_file(path)
-    return decode_image(data)
+    return _raster_output(data)
 
 
 def run_cli(args: list[str], relocate: Callable[[str, str], None], export_image: Callable[[str, str], None]) -> int:

@@ -1,0 +1,45 @@
+"""Adler-32 over integer byte lists, with incremental and combine operations."""
+
+ADLER_MOD: int = 65521
+ADLER_BLOCK: int = 1048576
+
+
+def adler32(data: list[int]) -> int:
+    """Return the Adler-32 of a byte list. Empty input returns one."""
+    return adler32_update(1, data)
+
+
+def adler32_update(previous: int, data: list[int]) -> int:
+    """Extend an Adler-32 value using additional bytes in the range 0..255.
+
+    The two sums are reduced modulo 65521 once per block of ADLER_BLOCK bytes
+    instead of once per byte. A block cannot overflow a 64-bit Tigr int: after
+    n bytes b <= n * (65520 + 255 * n), about 2**48 for n = 2**20.
+    """
+    a: int = previous & 0xFFFF
+    b: int = (previous >> 16) & 0xFFFF
+    n: int = len(data)
+    pos: int = 0
+    while pos < n:
+        end: int = pos + ADLER_BLOCK
+        if end > n:
+            end = n
+        while pos < end:
+            a = a + data[pos]
+            b = b + a
+            pos = pos + 1
+        a = a % ADLER_MOD
+        b = b % ADLER_MOD
+    return (b << 16) | a
+
+def adler32_combine(left: int, right: int, right_length: int) -> int:
+    """Combine valid Adler-32 values using the right byte count.
+
+    Raise ValueError for a negative right-hand length.
+    """
+    if right_length < 0:
+        raise ValueError("Adler-32 right-hand length must be nonnegative")
+    left_delta: int = ((left & 0xFFFF) + ADLER_MOD - 1) % ADLER_MOD
+    a: int = (left_delta + (right & 0xFFFF)) % ADLER_MOD
+    b: int = ((left >> 16) + (right >> 16) + (right_length % ADLER_MOD) * left_delta) % ADLER_MOD
+    return (b << 16) | a

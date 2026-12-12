@@ -18,6 +18,7 @@ TARGETS = (
     "windows-x64", "linux-x64", "macos-x64", "macos-arm64",
     "android-arm64", "android-armv7",
 )
+PNG_DEPENDENCIES = ("tigr-image", "tigr-deflate", "tigr-checksums", "tigr-bytesutil")
 DOCUMENTS = {
     "README.md": "packaging/PORTABLE.md",
     "LICENSE-MIT": "LICENSE-MIT",
@@ -26,6 +27,13 @@ DOCUMENTS = {
     "licenses/tigr-jpeg/NOTICE.md": "dmiv/_vendor/README.md",
     "licenses/tigr-jpeg/LICENSE-MIT": "dmiv/_vendor/LICENSE-MIT",
     "licenses/tigr-jpeg/LICENSE-APACHE": "dmiv/_vendor/LICENSE-APACHE",
+    "licenses/PNG-DEPENDENCIES.md": "dmiv/_vendor/png/README.md",
+    "licenses/tigr-deflate/LICENSE-UPSTREAM": "dmiv/_vendor/png/licenses/tigr-deflate/LICENSE-UPSTREAM",
+    **{
+        f"licenses/{module}/{license_name}": f"dmiv/_vendor/png/licenses/{module}/{license_name}"
+        for module in PNG_DEPENDENCIES
+        for license_name in ("LICENSE-MIT", "LICENSE-APACHE")
+    },
 }
 
 
