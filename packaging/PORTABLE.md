@@ -12,6 +12,8 @@ Extract the entire bundle. Open a terminal in the extracted directory and use `.
 ./dmiv gif-frame animation.gif 2 frame.pam
 ./dmiv gif-encode 10 0 animation.gif first.ppm second.pam
 ./dmiv tiff-page document.tif 1 page.pgm
+./dmiv image-crop transparent.pam 0 0 64 64 crop.pam
+./dmiv image-resize crop.pam 32 32 preview.pam
 ./dmiv packets movie.mp4 0
 ./dmiv avc-extract movie.mp4 0 video.h264
 ./dmiv faststart movie.mp4 movie-web.mp4
@@ -26,5 +28,7 @@ PNG encoding accepts PGM, PPM or PAM with maxval 255 or 65535. Use `--stored` fo
 GIF export writes RGBA8 PAM. Use `image-decode` for the first frame or `gif-frame` with a zero-based index to select a frame and print its timing. Use `gif-encode` with a delay in centiseconds, a repeat count and equal-sized 8-bit PGM, PPM or PAM rasters to write an animation.
 
 TIFF export preserves 8-bit and 16-bit raster samples in PGM, PPM or PAM. Use `image-decode` for the first page or `tiff-page` with a zero-based page index. The output preserves the stored raster orientation.
+
+Crop and area resize write PGM, PPM or PAM at the original sample depth. The coordinates and dimensions are in pixels. The resize target must fit within the original image. Windows and Linux x64 crop binary Netpbm files by reading just the selected row spans when the header fits the buffered prefix.
 
 The package includes the DMIV and codec dependency license notices. `BUILD.json` identifies the target and source revisions. Match the archive against the SHA-256 provided with the bundles.

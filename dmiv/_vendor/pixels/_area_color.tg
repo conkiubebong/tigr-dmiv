@@ -1,0 +1,189 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._area import _area_spans, _gray8_area_write
+from ._interleaved import _copy_rows, _plane_row_bytes
+
+
+def _area_sample(data: bytearray, at: int, step: int) -> int:
+    value: int = int(data[at])
+    if step == 2:
+        value = (value << 8) | int(data[at + 1])
+    return value
+
+
+def _area_store(data: bytearray, at: int, step: int, value: int) -> None:
+    if step == 2:
+        data[at] = u8(value >> 8)
+        data[at + 1] = u8(value & 255)
+    else:
+        data[at] = u8(value)
+
+
+def _project_pixel(data: bytearray, at: int, step: int, channels: int, alpha: bool,
+                   totals: list[int], base: int, weight: int) -> None:
+    colors: int = channels
+    color_weight: int = weight
+    if alpha:
+        colors = channels - 1
+        color_weight = _area_sample(data, at + colors * step, step) * weight
+        totals[base + colors] += color_weight
+    for channel in range(colors):
+        totals[base + channel] += _area_sample(data, at + channel * step, step) * color_weight
+
+
+def _project_row(data: bytearray, offset: int, spans: list[int], totals: list[int],
+                 channels: int, step: int, alpha: bool) -> None:
+    pixels: int = len(spans) // 4
+    pixel_bytes: int = channels * step
+    for x in range(pixels):
+        tap: int = x * 4
+        start: int = offset + spans[tap] * pixel_bytes
+        end: int = offset + spans[tap + 1] * pixel_bytes
+        base: int = x * channels
+        for channel in range(channels):
+            totals[base + channel] = 0
+        _project_pixel(data, start, step, channels, alpha, totals, base, spans[tap + 2])
+        for at in range(start + pixel_bytes, end, pixel_bytes):
+            _project_pixel(data, at, step, channels, alpha, totals, base, pixels)
+        if spans[tap + 3] > 0:
+            _project_pixel(data, end, step, channels, alpha, totals, base, spans[tap + 3])
+
+
+def _finish_row(out: bytearray, offset: int, totals: list[int],
+                channels: int, step: int, alpha: bool, area: int) -> None:
+    for base in range(0, len(totals), channels):
+        weight: int = area
+        if alpha:
+            index: int = base + channels - 1
+            weight = totals[index]
+            _area_store(out, offset + index * step, step, (weight + (area >> 1)) // area)
+            totals[index] = 0
+        for channel in range(channels - int(alpha)):
+            at: int = base + channel
+            sample: int = 0
+            if weight != 0:
+                sample = (totals[at] + (weight >> 1)) // weight
+            _area_store(out, offset + at * step, step, sample)
+            totals[at] = 0
+
+
+def _check_area(data: bytearray, width: int, height: int, stride: int,
+                channels: int, depth: int, target_width: int, target_height: int) -> int:
+    if channels < 1 or channels > 4 or (depth != 8 and depth != 16):
+        raise ValueError("area resize requires one to four channels at 8 or 16 bits")
+    pixel_bytes: int = channels * (depth // 8)
+    _plane_row_bytes(len(data), width, height, stride, pixel_bytes)
+    if target_width < 1 or target_height < 1 or target_width > width or target_height > height:
+        raise ValueError("area resize requires a positive target no larger than its source")
+    # The largest intermediate is alpha * sample * area, plus rounding.
+    if width > 2147483647 // height:
+        raise ValueError("source area exceeds resize accumulator range")
+    return width * height
+
+
+def _resize_half(data: bytearray, out: bytearray, width: int, height: int, stride: int,
+                  channels: int, step: int) -> None:
+    pixel_bytes: int = channels * step
+    alpha: bool = channels == 2 or channels == 4
+    colors: int = channels - int(alpha)
+    target: int = 0
+    for y in range(0, height, 2):
+        upper: int = y * stride
+        lower: int = upper + stride
+        for x in range(0, width, 2):
+            offset: int = x * pixel_bytes
+            top: int = upper + offset
+            bottom: int = lower + offset
+            a: int = 1
+            b: int = 1
+            c: int = 1
+            d: int = 1
+            if alpha:
+                at: int = colors * step
+                a = _area_sample(data, top + at, step)
+                b = _area_sample(data, top + pixel_bytes + at, step)
+                c = _area_sample(data, bottom + at, step)
+                d = _area_sample(data, bottom + pixel_bytes + at, step)
+            coverage: int = a + b + c + d
+            for channel in range(colors):
+                offset_channel: int = channel * step
+                sample: int = 0
+                if coverage > 0:
+                    first: int = _area_sample(data, top + offset_channel, step)
+                    second: int = _area_sample(data, top + pixel_bytes + offset_channel, step)
+                    third: int = _area_sample(data, bottom + offset_channel, step)
+                    fourth: int = _area_sample(data, bottom + pixel_bytes + offset_channel, step)
+                    if a == b and a == c and a == d:
+                        sample = (first + second + third + fourth + 2) >> 2
+                    else:
+                        sum: int = first * a + second * b + third * c + fourth * d
+                        sample = (sum + (coverage >> 1)) // coverage
+                _area_store(out, target + offset_channel, step, sample)
+            if alpha:
+                _area_store(out, target + colors * step, step, (coverage + 2) >> 2)
+            target += pixel_bytes
+
+def _resize_area(data: bytearray, out: bytearray, width: int, height: int, stride: int,
+                  channels: int, depth: int, target_width: int, target_height: int, area: int) -> None:
+    step: int = depth // 8
+    if width == target_width and height == target_height:
+        _copy_rows(data, out, stride, 0, width * channels * step, height)
+        return
+    if channels == 1 and depth == 8:
+        _gray8_area_write(data, out, width, height, stride, target_width, target_height, area)
+        return
+    if target_width * 2 == width and target_height * 2 == height:
+        _resize_half(data, out, width, height, stride, channels, step)
+        return
+    spans: list[int] = _area_spans(width, target_width)
+    samples: int = target_width * channels
+    horizontal: list[int] = []
+    vertical: list[int] = []
+    horizontal.resize(samples)
+    vertical.resize(samples)
+    alpha: bool = channels == 2 or channels == 4
+    target_left: int = height
+    output_at: int = 0
+    for row in range(height):
+        _project_row(data, row * stride, spans, horizontal, channels, step, alpha)
+        source_left: int = target_height
+        while source_left > 0:
+            take: int = min(source_left, target_left)
+            for i in range(samples):
+                vertical[i] += horizontal[i] * take
+            source_left -= take
+            target_left -= take
+            if target_left == 0:
+                _finish_row(out, output_at, vertical, channels, step, alpha, area)
+                output_at += samples * step
+                target_left = height
+
+
+def resize_area(data: bytearray, width: int, height: int, stride_bytes: int, channels: int,
+                sample_depth: int, target_width: int, target_height: int) -> bytearray:
+    """Shrink a Gray, GrayAlpha, RGB or RGBA raster by exact box-area averaging.
+
+    The input uses 8-bit or big-endian 16-bit samples and includes row
+    padding. Two and four channels indicate straight alpha in the last
+    channel. Color is weighted by alpha and averaged in the input sample
+    space. Zero coverage emits zeros. Round once per channel, with ties up.
+    Identity dimensions preserve all sample bytes. Invalid input raises
+    ValueError. The output is tightly packed.
+    """
+    area: int = _check_area(data, width, height, stride_bytes, channels, sample_depth, target_width, target_height)
+    out: bytearray = bytearray(target_width * target_height * channels * (sample_depth // 8))
+    _resize_area(data, out, width, height, stride_bytes, channels, sample_depth, target_width, target_height, area)
+    return out
+
+
+def resize_area_into(data: bytearray, out: bytearray, width: int, height: int, stride_bytes: int,
+                     channels: int, sample_depth: int, target_width: int, target_height: int) -> None:
+    """Write the tightly packed area resize to a reusable byte buffer.
+
+    The destination can alias the input. Its suffix and length are preserved.
+    Invalid input and insufficient capacity raise ValueError before writing.
+    """
+    area: int = _check_area(data, width, height, stride_bytes, channels, sample_depth, target_width, target_height)
+    row_bytes: int = target_width * channels * (sample_depth // 8)
+    if target_height > len(out) // row_bytes:
+        raise ValueError("area resize destination storage is too short")
+    _resize_area(data, out, width, height, stride_bytes, channels, sample_depth, target_width, target_height, area)

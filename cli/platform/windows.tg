@@ -3,8 +3,9 @@ import mem
 from dmiv._image import _RasterOutput
 from dmiv._mp4 import Mp4PacketIndex
 from dmiv._stream import _COPY_BYTES, _Plan, _read_packet_index, _read_plan, _write_avc_track, _write_plan
-from _dispatch import decode_file, decode_gif_file, decode_tiff_file, encode_file, encode_gif_files, encode_png_file, print_gif_frame, print_tiff_page
-from ._pnm import write_byte_list, write_octets, write_pnm
+from _dispatch import CropRequest, crop_request, decode_file, decode_gif_file, decode_tiff_file, encode_file, encode_gif_files, encode_png_file, print_gif_frame, print_tiff_page, transform_file
+from ._pnm import CropPlan, read_crop_plan, write_byte_list, write_crop, write_octets, write_pnm, write_transformed
+from dmiv._transforms import ImageRaster
 
 @extern("C", dll="kernel32.dll", name="CreateFileW")
 def _open(path: list[u16], access: u32, share: u32, security: int, mode: u32, flags: u32, template: int) -> int:
@@ -55,16 +56,16 @@ _NORMAL: int = 128
 
 def _read_exact(source: int, buffer: int, offset: int, count: int) -> None:
     if _seek(source, offset, 0, u32(0)) == i32(0):
-        raise ValueError("error seeking in MP4 source")
+        raise ValueError("error seeking in media input")
     actual: int = mem.alloc(4)
     try:
         done: int = 0
         while done < count:
             if _read(source, buffer + done, u32(count - done), actual, 0) == i32(0):
-                raise ValueError("error reading MP4 source")
+                raise ValueError("error reading media input")
             got: int = mem.read_u32(actual)
             if got == 0:
-                raise ValueError("short read in MP4 source")
+                raise ValueError("short read in media input")
             done += got
     finally:
         mem.free(actual)
@@ -128,13 +129,13 @@ def _open_input(path: str) -> int:
     source_path: list[u16] = path.encode_utf16z()
     source: int = _open(source_path, u32(_GENERIC_READ), u32(_SHARE_READ), 0, u32(_OPEN_EXISTING), u32(_NORMAL), 0)
     if source == -1:
-        raise ValueError("could not open MP4 source")
+        raise ValueError("could not open media input")
     return source
 
 
 def _input_size(source: int, buffer: int) -> int:
     if _file_size(source, buffer) == i32(0):
-        raise ValueError("could not determine MP4 source size")
+        raise ValueError("could not determine media input size")
     return mem.read_i64(buffer)
 
 
@@ -212,6 +213,45 @@ def tiff_page_file(path: str, index: int, target: str) -> None:
     _publish_raster(image, target)
     print_tiff_page(image, index)
 
+
+def _crop_from_file(args: list[str], first: int) -> bool:
+    request: CropRequest = crop_request(args, first)
+    source: int = _open_input(args[first + 1])
+    try:
+        buffer: int = mem.alloc(_COPY_BYTES)
+        try:
+            size: int = _input_size(source, buffer)
+            plan: CropPlan = read_crop_plan(source, size, buffer, request, _read_exact)
+            if plan.row_bytes == 0:
+                return False
+            output: _Output = _Output(args[len(args) - 1])
+            try:
+                write_crop(source, output.handle, buffer, plan, _read_exact, _write_exact)
+                if _input_size(source, buffer) != size:
+                    raise ValueError("media input size changed during crop")
+                output.publish()
+            finally:
+                output.discard()
+            return True
+        finally:
+            mem.free(buffer)
+    finally:
+        _close(source)
+
+def image_transform_file(args: list[str], first: int, crop: bool) -> None:
+    if crop and _crop_from_file(args, first):
+        return
+    image: ImageRaster = transform_file(args, first, crop)
+    buffer: int = mem.alloc(_COPY_BYTES)
+    try:
+        output: _Output = _Output(args[len(args) - 1])
+        try:
+            write_transformed(output.handle, buffer, image, _write_exact)
+            output.publish()
+        finally:
+            output.discard()
+    finally:
+        mem.free(buffer)
 
 def _publish_octets(encoded: bytearray, target: str) -> None:
     buffer: int = mem.alloc(min(_COPY_BYTES, len(encoded)))

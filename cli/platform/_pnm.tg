@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import mem
-from dmiv._image import _RasterOutput
-from dmiv._stream import _COPY_BYTES
+from _dispatch import CropRequest
+from dmiv._image import _MAX_IMAGE_PIXELS, _RasterOutput, _pnm_header
+from dmiv._pnm import _RasterLayout, _netpbm_layout
+from dmiv._transforms import ImageRaster, _is_netpbm
+from dmiv._vendor.pixels._interleaved import _crop_row_bytes
+from dmiv._stream import _COPY_BYTES, _copy_range, _read_octets
 
 
 def write_octets(handle: int, buffer: int, octets: bytearray, write: Callable[[int, int, int], None]) -> None:
@@ -23,14 +27,23 @@ def write_byte_list(handle: int, buffer: int, octets: list[int], write: Callable
         write(handle, buffer, count)
         offset += count
 
-def write_pnm(handle: int, buffer: int, image: _RasterOutput, write: Callable[[int, int, int], None]) -> None:
-    header: str = image.header
+def _write_header(handle: int, buffer: int, header: str, write: Callable[[int, int, int], None]) -> None:
     for i in range(len(header)):
         mem.write_u8(buffer + i, ord(header[i]))
     write(handle, buffer, len(header))
 
-    if len(image.rgba) != 0:
-        write_octets(handle, buffer, image.rgba, write)
+
+def write_transformed(handle: int, buffer: int, image: ImageRaster, write: Callable[[int, int, int], None]) -> None:
+    header: str = _pnm_header(image.width, image.height, image.channels, image.sample_depth)
+    _write_header(handle, buffer, header, write)
+    write_octets(handle, buffer, image.pixels, write)
+
+
+def write_pnm(handle: int, buffer: int, image: _RasterOutput, write: Callable[[int, int, int], None]) -> None:
+    _write_header(handle, buffer, image.header, write)
+
+    if len(image.packed) != 0:
+        write_octets(handle, buffer, image.packed, write)
         return
 
     if len(image.tiff) > 0:
@@ -43,3 +56,57 @@ def write_pnm(handle: int, buffer: int, image: _RasterOutput, write: Callable[[i
         write_octets(handle, buffer, pixels, write)
         return
     write_byte_list(handle, buffer, png, write)
+
+class CropPlan:
+    header: str
+    start: int
+    stride: int
+    row_bytes: int
+    height: int
+
+    def __init__(self, header: str, start: int, stride: int, row_bytes: int, height: int) -> None:
+        self.header = header
+        self.start = start
+        self.stride = stride
+        self.row_bytes = row_bytes
+        self.height = height
+
+
+def read_crop_plan(source: int, size: int, buffer: int, request: CropRequest,
+                   read: Callable[[int, int, int, int], None]) -> CropPlan:
+    prefix: list[int] = []
+    count: int = min(4096, size)
+    prefix.resize(count)
+    _read_octets(source, 0, count, buffer, prefix, read)
+    if not _is_netpbm(prefix):
+        return CropPlan("", 0, 0, 0, 0)
+    # A Netpbm comment or PAM header can span the prefix. The full reader
+    # handles longer headers and provides the ordinary parse error.
+    layout: _RasterLayout = _parse_prefix(prefix, size)
+    if layout.width == 0:
+        return CropPlan("", 0, 0, 0, 0)
+    pixel_bytes: int = layout.channels * (layout.depth // 8)
+    stride: int = layout.width * pixel_bytes
+    row_bytes: int = _crop_row_bytes(size - layout.start, layout.width, layout.height, stride,
+                                    pixel_bytes, request.x, request.y, request.width, request.height)
+    header: str = _pnm_header(request.width, request.height, layout.channels, layout.depth)
+    start: int = layout.start + request.y * stride + request.x * pixel_bytes
+    return CropPlan(header, start, stride, row_bytes, request.height)
+
+
+def _parse_prefix(prefix: list[int], size: int) -> _RasterLayout:
+    try:
+        return _netpbm_layout(prefix, _MAX_IMAGE_PIXELS, True, size)
+    except ValueError:
+        return _RasterLayout(0, 0, 0, 0, 0)
+
+
+def write_crop(source: int, target: int, buffer: int, plan: CropPlan,
+               read: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
+    _write_header(target, buffer, plan.header, write)
+    if plan.row_bytes == plan.stride:
+        _copy_range(source, target, buffer, plan.start, plan.start + plan.row_bytes * plan.height, read, write)
+        return
+    for row in range(plan.height):
+        begin: int = plan.start + row * plan.stride
+        _copy_range(source, target, buffer, begin, begin + plan.row_bytes, read, write)

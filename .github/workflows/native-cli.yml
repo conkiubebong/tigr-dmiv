@@ -136,6 +136,7 @@ jobs:
               python "$tests/gif_smoke.py" "$executable" --exclusive
               python "$tests/gif_encode_smoke.py" "$executable" --exclusive
               python "$tests/png_encode_smoke.py" "$executable" --exclusive
+              python "$tests/transform_smoke.py" "$executable" --exclusive
               python "$tests/tiff_smoke.py" "$executable" --exclusive
               ;;
             *)
@@ -145,6 +146,7 @@ jobs:
               python "$tests/gif_smoke.py" "$executable"
               python "$tests/gif_encode_smoke.py" "$executable"
               python "$tests/png_encode_smoke.py" "$executable"
+              python "$tests/transform_smoke.py" "$executable"
               python "$tests/tiff_smoke.py" "$executable"
               ;;
           esac
@@ -157,3 +159,4 @@ jobs:
           ffmpeg="$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')"
           python tests/mp4_packets_ffmpeg.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg"
           python tests/png_encode_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --pillow
+          python tests/transform_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --pillow

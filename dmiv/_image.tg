@@ -37,18 +37,27 @@ def decode_png_image(data: list[int], max_pixels: int = 16777216) -> PngImage:
 
 class _RasterOutput:
     header: str
+    width: int
+    height: int
+    channels: int
+    depth: int
     jpeg: JpegImage
     png: PngImage
-    rgba: bytearray
+    packed: bytearray
     delay_cs: int
     repeat_count: int
     tiff: list[TiffImage]
 
-    def __init__(self, header: str, jpeg: JpegImage, png: PngImage, rgba_size: int = 0) -> None:
-        self.header = header
+    def __init__(self, width: int, height: int, channels: int, depth: int,
+                 jpeg: JpegImage, png: PngImage, packed_size: int = 0) -> None:
+        self.header = _pnm_header(width, height, channels, depth)
+        self.width = width
+        self.height = height
+        self.channels = channels
+        self.depth = depth
         self.jpeg = jpeg
         self.png = png
-        self.rgba = bytearray(rgba_size)
+        self.packed = bytearray(packed_size)
         self.delay_cs = 0
         self.repeat_count = -1
         self.tiff = []
@@ -63,8 +72,8 @@ def _pnm_header(width: int, height: int, channels: int, depth: int) -> str:
     return magic + "\n" + str(width) + " " + str(height) + "\n" + maxval + "\n"
 
 
-def _gif_output(data: list[int], index: int) -> _RasterOutput:
-    decoder: GifDecoder = GifDecoder(data, _MAX_IMAGE_PIXELS)
+def _gif_output(data: list[int], index: int, max_pixels: int = _MAX_IMAGE_PIXELS) -> _RasterOutput:
+    decoder: GifDecoder = GifDecoder(data, max_pixels)
     for prior in range(index):
         if not decoder.skip_frame(data):
             raise ValueError("GIF frame index is outside the animation")
@@ -72,39 +81,36 @@ def _gif_output(data: list[int], index: int) -> _RasterOutput:
     height: int = decoder.info.height
     empty_jpeg: JpegImage = JpegImage(0, 0, 0)
     empty_png: PngImage = PngImage()
-    raster: _RasterOutput = _RasterOutput(_pnm_header(width, height, 4, 8), empty_jpeg, empty_png, width * height * 4)
-    if not decoder.read_frame(data, raster.rgba):
+    raster: _RasterOutput = _RasterOutput(width, height, 4, 8, empty_jpeg, empty_png, width * height * 4)
+    if not decoder.read_frame(data, raster.packed):
         raise ValueError("GIF frame index is outside the animation")
     raster.delay_cs = decoder.delay_cs
     raster.repeat_count = decoder.repeat_count
     return raster
 
 
-def _tiff_output(data: list[int], page: int) -> _RasterOutput:
-    decoded: TiffImage = decode_tiff(data, page, _MAX_IMAGE_PIXELS)
-    header: str = _pnm_header(decoded.info.width, decoded.info.height, decoded.channels, decoded.sample_depth)
+def _tiff_output(data: list[int], page: int, max_pixels: int = _MAX_IMAGE_PIXELS) -> _RasterOutput:
+    decoded: TiffImage = decode_tiff(data, page, max_pixels)
     empty_jpeg: JpegImage = JpegImage(0, 0, 0)
     empty_png: PngImage = PngImage()
-    raster: _RasterOutput = _RasterOutput(header, empty_jpeg, empty_png)
+    raster: _RasterOutput = _RasterOutput(decoded.info.width, decoded.info.height, decoded.channels, decoded.sample_depth, empty_jpeg, empty_png)
     raster.tiff.append(decoded)
     return raster
 
 
-def _raster_output(data: list[int]) -> _RasterOutput:
+def _raster_output(data: list[int], max_pixels: int = _MAX_IMAGE_PIXELS) -> _RasterOutput:
     if _has_gif_signature(data):
-        return _gif_output(data, 0)
+        return _gif_output(data, 0, max_pixels)
     if _has_tiff_signature(data):
-        return _tiff_output(data, 0)
+        return _tiff_output(data, 0, max_pixels)
     if _has_png_signature(data):
-        png: PngImage = decode_png_image(data, _MAX_IMAGE_PIXELS)
+        png: PngImage = decode_png_image(data, max_pixels)
         channels: int = png.bpp // 2 if png.sample_depth == 16 else png.bpp
-        header: str = _pnm_header(png.width, png.height, channels, png.sample_depth)
         empty_jpeg: JpegImage = JpegImage(0, 0, 0)
-        return _RasterOutput(header, empty_jpeg, png)
-    jpeg: JpegImage = decode_image(data, _MAX_IMAGE_PIXELS)
-    jpeg_header: str = _pnm_header(jpeg.width, jpeg.height, jpeg.channels, 8)
+        return _RasterOutput(png.width, png.height, channels, png.sample_depth, empty_jpeg, png)
+    jpeg: JpegImage = decode_image(data, max_pixels)
     empty_png: PngImage = PngImage()
-    return _RasterOutput(jpeg_header, jpeg, empty_png)
+    return _RasterOutput(jpeg.width, jpeg.height, jpeg.channels, 8, jpeg, empty_png)
 
 
 def _pnm_bytes(image: _RasterOutput) -> list[int]:
@@ -114,14 +120,14 @@ def _pnm_bytes(image: _RasterOutput) -> list[int]:
     start: int = len(header)
     tiff_size: int = len(image.tiff[0].pixels) if len(image.tiff) > 0 else 0
     result: list[int] = []
-    result.resize(start + len(pixels) + len(png) + len(image.rgba) + tiff_size)
+    result.resize(start + len(pixels) + len(png) + len(image.packed) + tiff_size)
     for i in range(start):
         result[i] = ord(header[i])
     if len(png) > 0:
         result.copy_from(png, 0, start, len(png))
-    elif len(image.rgba) > 0:
-        for i in range(len(image.rgba)):
-            result[start + i] = int(image.rgba[i])
+    elif len(image.packed) > 0:
+        for i in range(len(image.packed)):
+            result[start + i] = int(image.packed[i])
     elif tiff_size > 0:
         for i in range(tiff_size):
             result[start + i] = int(image.tiff[0].pixels[i])

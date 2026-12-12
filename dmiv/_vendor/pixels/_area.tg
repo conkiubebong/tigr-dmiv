@@ -1,0 +1,130 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+def _gray8_half(data: bytearray, out: bytearray, width: int, height: int, stride: int) -> None:
+    """Average 2x2 blocks with one rounding step."""
+    target_height: int = height // 2
+    top: int = 0
+    at: int = 0
+    for y in range(target_height):
+        bottom: int = top + stride
+        for x in range(0, width, 2):
+            total: int = int(data[top + x]) + int(data[top + x + 1])
+            total += int(data[bottom + x]) + int(data[bottom + x + 1])
+            out[at] = u8((total + 2) >> 2)
+            at += 1
+        top = bottom + stride
+
+
+def _area_spans(width: int, target_width: int) -> list[int]:
+    """Store the first index, interior end and the two fractional weights."""
+    spans: list[int] = []
+    source: int = 0
+    fraction: int = 0
+    for x in range(target_width):
+        first: int = target_width - fraction
+        rest: int = width - first
+        end: int = source + 1 + rest // target_width
+        last: int = rest % target_width
+        spans.append(source)
+        spans.append(end)
+        spans.append(first)
+        spans.append(last)
+        source = end
+        fraction = last
+    return spans
+
+
+def _gray8_area_row(data: bytearray, offset: int, spans: list[int], sums: list[int]) -> None:
+    """Project one row using the shared horizontal overlap table."""
+    target_width: int = len(sums)
+    tap: int = 0
+    for x in range(target_width):
+        start: int = offset + spans[tap]
+        end: int = offset + spans[tap + 1]
+        total: int = int(data[start]) * spans[tap + 2]
+        last: int = spans[tap + 3]
+        if last > 0:
+            total += int(data[end]) * last
+        body: int = 0
+        for at in range(start + 1, end):
+            body += int(data[at])
+        sums[x] = total + body * target_width
+        tap += 4
+
+
+def _validate_area(data: bytearray, width: int, height: int, stride: int, target_width: int, target_height: int) -> int:
+    if width < 1 or height < 1 or stride < width:
+        raise ValueError("invalid Gray8 plane shape")
+    if height > len(data) // stride:
+        raise ValueError("Gray8 plane storage is too short")
+    if target_width < 1 or target_height < 1 or target_width > width or target_height > height:
+        raise ValueError("area resize requires a positive target no larger than its source")
+
+    source_area: int = width * height
+    # A weighted total plus its rounding offset needs at most 256 * area.
+    if source_area > 36028797018963967:
+        raise ValueError("Gray8 area exceeds accumulator range")
+    return source_area
+
+
+def _gray8_area_write(data: bytearray, out: bytearray, width: int, height: int, stride: int, target_width: int, target_height: int, source_area: int) -> None:
+    # A compact output row never crosses into an unread input row. The half-size
+    # path also consumes a complete pair of source pixels before writing each byte.
+    if target_width == width and target_height == height and stride == width:
+        out.copy_from(data, 0, 0, source_area)
+        return
+    if target_width * 2 == width and target_height * 2 == height:
+        _gray8_half(data, out, width, height, stride)
+        return
+
+    spans: list[int] = _area_spans(width, target_width)
+    horizontal: list[int] = []
+    vertical: list[int] = []
+    horizontal.resize(target_width)
+    vertical.resize(target_width)
+    output_offset: int = 0
+    target_left: int = height
+    round_up: int = source_area // 2
+    for y in range(height):
+        _gray8_area_row(data, y * stride, spans, horizontal)
+        source_left: int = target_height
+        while source_left > 0:
+            take: int = source_left
+            if take > target_left:
+                take = target_left
+            for x in range(target_width):
+                vertical[x] += horizontal[x] * take
+            source_left -= take
+            target_left -= take
+            if target_left == 0:
+                for x in range(target_width):
+                    out[output_offset + x] = u8((vertical[x] + round_up) // source_area)
+                    vertical[x] = 0
+                output_offset += target_width
+                target_left = height
+
+def gray8_resize_area(data: bytearray, width: int, height: int, stride: int, target_width: int, target_height: int) -> bytearray:
+    """Shrink a strided Gray8 plane by exact box-area averaging.
+
+    Width, height and stride are in samples. The buffer must contain all
+    padded source rows. The output is tightly packed and rounds half up
+    once per pixel, after both axes. Raises ValueError for invalid geometry
+    or a target larger than the source on either axis.
+    """
+    area: int = _validate_area(data, width, height, stride, target_width, target_height)
+    out: bytearray = bytearray(target_width * target_height)
+    _gray8_area_write(data, out, width, height, stride, target_width, target_height, area)
+    return out
+
+
+def gray8_resize_area_into(data: bytearray, out: bytearray, width: int, height: int, stride: int, target_width: int, target_height: int) -> None:
+    """Write the same tightly packed result into an existing buffer.
+
+    Only the first target_width * target_height samples are changed. The
+    destination may be the source itself. Invalid geometry or insufficient
+    destination capacity raises ValueError before any sample is changed.
+    """
+    area: int = _validate_area(data, width, height, stride, target_width, target_height)
+    if len(out) < target_width * target_height:
+        raise ValueError("Gray8 destination storage is too short")
+    _gray8_area_write(data, out, width, height, stride, target_width, target_height, area)

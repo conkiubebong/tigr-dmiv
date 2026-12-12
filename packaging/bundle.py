@@ -30,6 +30,9 @@ DOCUMENTS = {
     "licenses/PNG-DEPENDENCIES.md": "dmiv/_vendor/png/README.md",
     "licenses/tigr-image/GIF.md": "dmiv/_vendor/gif/README.md",
     "licenses/tigr-image/TIFF.md": "dmiv/_vendor/tiff/README.md",
+    "licenses/tigr-pixels/NOTICE.md": "dmiv/_vendor/pixels/README.md",
+    "licenses/tigr-pixels/LICENSE-MIT": "dmiv/_vendor/pixels/LICENSE-MIT",
+    "licenses/tigr-pixels/LICENSE-APACHE": "dmiv/_vendor/pixels/LICENSE-APACHE",
     "licenses/tigr-deflate/LICENSE-UPSTREAM": "dmiv/_vendor/png/licenses/tigr-deflate/LICENSE-UPSTREAM",
     **{
         f"licenses/{module}/{license_name}": f"dmiv/_vendor/png/licenses/{module}/{license_name}"

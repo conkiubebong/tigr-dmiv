@@ -3,8 +3,9 @@ import mem
 from dmiv._image import _RasterOutput
 from dmiv._mp4 import Mp4PacketIndex
 from dmiv._stream import _COPY_BYTES, _Plan, _read_packet_index, _read_plan, _write_avc_track, _write_plan
-from _dispatch import decode_file, decode_gif_file, decode_tiff_file, encode_file, encode_gif_files, encode_png_file, print_gif_frame, print_tiff_page
-from ._pnm import write_byte_list, write_octets, write_pnm
+from _dispatch import CropRequest, crop_request, decode_file, decode_gif_file, decode_tiff_file, encode_file, encode_gif_files, encode_png_file, print_gif_frame, print_tiff_page, transform_file
+from ._pnm import CropPlan, read_crop_plan, write_byte_list, write_crop, write_octets, write_pnm, write_transformed
+from dmiv._transforms import ImageRaster
 
 @extern("C", dll="libc.so.6", name="open")
 def _open(path: int, flags: i32, mode: u32) -> i32:
@@ -58,7 +59,7 @@ def _read_exact(source: int, buffer: int, offset: int, count: int) -> None:
         if got < 0 and _errno() == _EINTR:
             continue
         if got <= 0:
-            raise ValueError("short read or error reading MP4 source")
+            raise ValueError("short read or error reading media input")
         done += got
 
 
@@ -141,14 +142,14 @@ def _open_input(path: str) -> int:
     finally:
         mem.free(source_path)
     if source < 0:
-        raise ValueError("could not open MP4 source")
+        raise ValueError("could not open media input")
     return source
 
 
 def _input_size(source: int) -> int:
     size: int = _seek(i32(source), 0, i32(2))
     if size < 0:
-        raise ValueError("MP4 source is not seekable")
+        raise ValueError("media input is not seekable")
     return size
 
 
@@ -231,6 +232,45 @@ def tiff_page_file(path: str, index: int, target: str) -> None:
     _publish_raster(image, target)
     print_tiff_page(image, index)
 
+
+def _crop_from_file(args: list[str], first: int) -> bool:
+    request: CropRequest = crop_request(args, first)
+    source: int = _open_input(args[first + 1])
+    try:
+        buffer: int = mem.alloc(_COPY_BYTES)
+        try:
+            size: int = _input_size(source)
+            plan: CropPlan = read_crop_plan(source, size, buffer, request, _read_exact)
+            if plan.row_bytes == 0:
+                return False
+            output: _Output = _Output(args[len(args) - 1])
+            try:
+                write_crop(source, output.fd, buffer, plan, _read_exact, _write_exact)
+                if _input_size(source) != size:
+                    raise ValueError("media input size changed during crop")
+                output.publish()
+            finally:
+                output.discard()
+            return True
+        finally:
+            mem.free(buffer)
+    finally:
+        _close(i32(source))
+
+def image_transform_file(args: list[str], first: int, crop: bool) -> None:
+    if crop and _crop_from_file(args, first):
+        return
+    image: ImageRaster = transform_file(args, first, crop)
+    buffer: int = mem.alloc(_COPY_BYTES)
+    try:
+        output: _Output = _Output(args[len(args) - 1])
+        try:
+            write_transformed(output.fd, buffer, image, _write_exact)
+            output.publish()
+        finally:
+            output.discard()
+    finally:
+        mem.free(buffer)
 
 def _publish_octets(encoded: bytearray, target: str) -> None:
     buffer: int = mem.alloc(min(_COPY_BYTES, len(encoded)))

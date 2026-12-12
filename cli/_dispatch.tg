@@ -4,6 +4,7 @@ from dmiv import GifEncoder, MediaInfo, MediaTrack, Mp4Packet, Mp4PacketIndex, M
 from dmiv._image import _MAX_IMAGE_PIXELS, _RasterOutput, _gif_output, _raster_output, _tiff_output
 from dmiv._pnm import _PnmRaster, _read_gif_raster
 from dmiv._probe import _read_local_file
+from dmiv._transforms import ImageRaster, crop_image, resize_image_area
 
 _HELP: int = 0
 _PROBE: int = 1
@@ -17,6 +18,8 @@ _GIF_FRAME: int = 8
 _GIF_ENCODE: int = 9
 _TIFF_PAGE: int = 10
 _PNG_ENCODE: int = 11
+_IMAGE_CROP: int = 12
+_IMAGE_RESIZE: int = 13
 
 def first_argument(args: list[str]) -> int:
     # Source runs and native Windows builds include an executable slot.
@@ -37,6 +40,8 @@ def command(args: list[str], first: int) -> int:
         print("       dmiv gif-frame FILE INDEX OUTPUT")
         print("       dmiv gif-encode DELAY_CS REPEAT_COUNT OUTPUT INPUT [INPUT ...]")
         print("       dmiv tiff-page FILE INDEX OUTPUT")
+        print("       dmiv image-crop INPUT X Y WIDTH HEIGHT OUTPUT")
+        print("       dmiv image-resize INPUT WIDTH HEIGHT OUTPUT")
         print("       dmiv packets FILE TRACK")
         print("       dmiv avc-extract FILE TRACK OUTPUT")
         print("Inspect JPEG, PNG, GIF, TIFF, WAVE or ISO BMFF and write JSON.")
@@ -47,6 +52,7 @@ def command(args: list[str], first: int) -> int:
         print("Write a zero-based GIF display frame as RGBA PAM and print its timing.")
         print("Encode an animated GIF from equal-sized 8-bit Netpbm rasters.")
         print("Write a zero-based TIFF page and print its stored orientation.")
+        print("Crop a rectangle or shrink by area averaging and export PGM, PPM or PAM.")
         print("List an MP4 or MOV track's compressed samples as newline-delimited JSON.")
         print("Extract an MP4 or MOV AVC track as an Annex B elementary stream.")
         return _HELP
@@ -66,6 +72,10 @@ def command(args: list[str], first: int) -> int:
         return _GIF_ENCODE
     if len(args) == first + 4 and args[first] == "tiff-page":
         return _TIFF_PAGE
+    if len(args) == first + 7 and args[first] == "image-crop":
+        return _IMAGE_CROP
+    if len(args) == first + 5 and args[first] == "image-resize":
+        return _IMAGE_RESIZE
     if len(args) == first + 3 and args[first] == "packets":
         return _PACKETS
     if len(args) == first + 4 and args[first] == "avc-extract":
@@ -165,6 +175,7 @@ def encode_png_file(args: list[str], first: int) -> list[int]:
     data: list[int] = _read_local_file(args[first + 1])
     return encode_pnm_png(data, stored, adam7, _MAX_IMAGE_PIXELS)
 
+
 def _parse_index(value: str, kind: str) -> int:
     if len(value) == 0:
         raise ValueError("expected a nonnegative decimal " + kind)
@@ -175,6 +186,39 @@ def _parse_index(value: str, kind: str) -> int:
             raise ValueError("expected a nonnegative decimal " + kind)
         index = index * 10 + digit
     return index
+
+
+class CropRequest:
+    x: int
+    y: int
+    width: int
+    height: int
+
+    def __init__(self, x: int, y: int, width: int, height: int) -> None:
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+
+
+def crop_request(args: list[str], first: int) -> CropRequest:
+    x: int = _parse_index(args[first + 2], "crop x")
+    y: int = _parse_index(args[first + 3], "crop y")
+    width: int = _parse_index(args[first + 4], "crop width")
+    height: int = _parse_index(args[first + 5], "crop height")
+    return CropRequest(x, y, width, height)
+
+def transform_file(args: list[str], first: int, crop: bool) -> ImageRaster:
+    target: str = args[len(args) - 1]
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(args[first + 1])
+    if crop:
+        request: CropRequest = crop_request(args, first)
+        return crop_image(data, request.x, request.y, request.width, request.height)
+    width: int = _parse_index(args[first + 2], "resize width")
+    height: int = _parse_index(args[first + 3], "resize height")
+    return resize_image_area(data, width, height)
 
 
 def track_number(value: str) -> int:
@@ -241,7 +285,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             export_gif: Callable[[str, int, str], None],
             write_gif: Callable[[list[str], int], None],
             export_tiff: Callable[[str, int, str], None],
-            write_png: Callable[[list[str], int], None]) -> int:
+            write_png: Callable[[list[str], int], None],
+            export_transform: Callable[[list[str], int, bool], None]) -> int:
     first: int = first_argument(args)
     action: int = command(args, first)
     if action == _HELP:
@@ -263,6 +308,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             write_gif(args, first)
         elif action == _TIFF_PAGE:
             export_tiff(args[first + 1], tiff_page_number(args[first + 2]), args[first + 3])
+        elif action == _IMAGE_CROP or action == _IMAGE_RESIZE:
+            export_transform(args, first, action == _IMAGE_CROP)
         elif action == _PACKETS:
             track: int = track_number(args[first + 2])
             index: Mp4PacketIndex = packets(args[first + 1], track)

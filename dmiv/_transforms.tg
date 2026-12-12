@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._image import JpegImage, PngImage, _MAX_IMAGE_PIXELS, _RasterOutput, _raster_output
+from ._pnm import _RasterLayout, _netpbm_layout, _sample
+from ._vendor.pixels import crop_interleaved, resize_area
+from ._vendor.pixels._interleaved import _crop_row_bytes
+
+
+class ImageRaster:
+    """Tightly packed Gray, GrayAlpha, RGB or RGBA pixels.
+
+    Samples are unsigned and 16-bit samples use big-endian byte order.
+    Alpha, when present, is straight and occupies the last channel.
+    """
+    width: int
+    height: int
+    channels: int
+    sample_depth: int
+    pixels: bytearray
+
+    def __init__(self, width: int, height: int, channels: int, depth: int, pixels: bytearray) -> None:
+        self.width = width
+        self.height = height
+        self.channels = channels
+        self.sample_depth = depth
+        self.pixels = pixels
+
+
+def _is_netpbm(data: list[int]) -> bool:
+    return len(data) >= 2 and data[0] == 80 and (data[1] == 53 or data[1] == 54 or data[1] == 55)
+
+
+def _netpbm_input(data: list[int], max_pixels: int) -> _RasterOutput:
+    layout: _RasterLayout = _netpbm_layout(data, max_pixels, True)
+    count: int = len(data) - layout.start
+    empty_jpeg: JpegImage = JpegImage(0, 0, 0)
+    empty_png: PngImage = PngImage()
+    result: _RasterOutput = _RasterOutput(layout.width, layout.height, layout.channels, layout.depth, empty_jpeg, empty_png, count)
+    for i in range(count):
+        result.packed[i] = _sample(data, layout.start + i)
+    return result
+
+
+def _input(data: list[int], max_pixels: int) -> _RasterOutput:
+    if _is_netpbm(data):
+        return _netpbm_input(data, max_pixels)
+    return _raster_output(data, max_pixels)
+
+
+def _crop_png(source: PngImage, x: int, y: int, width: int, height: int) -> bytearray:
+    pixel_bytes: int = source.bpp
+    stride: int = source.width * pixel_bytes
+    row_bytes: int = _crop_row_bytes(len(source.pixels), source.width, source.height,
+                                    stride, pixel_bytes, x, y, width, height)
+    result: bytearray = bytearray(row_bytes * height)
+    for row in range(height):
+        start: int = (y + row) * stride + x * pixel_bytes
+        target: int = row * row_bytes
+        for col in range(row_bytes):
+            result[target + col] = u8(source.pixels[start + col])
+    return result
+
+
+def _crop(source: _RasterOutput, x: int, y: int, width: int, height: int) -> bytearray:
+    pixel_bytes: int = source.channels * (source.depth // 8)
+    stride: int = source.width * pixel_bytes
+    if len(source.packed) > 0:
+        return crop_interleaved(source.packed, source.width, source.height, stride, pixel_bytes, x, y, width, height)
+    if len(source.tiff) > 0:
+        return crop_interleaved(source.tiff[0].pixels, source.width, source.height, stride, pixel_bytes, x, y, width, height)
+    if len(source.png.pixels) > 0:
+        return _crop_png(source.png, x, y, width, height)
+    return crop_interleaved(source.jpeg.pixels, source.width, source.height, stride, pixel_bytes, x, y, width, height)
+
+
+def crop_image(data: list[int], x: int, y: int, width: int, height: int,
+               max_pixels: int = _MAX_IMAGE_PIXELS) -> ImageRaster:
+    """Decode a supported image and copy a rectangle in stored pixel order.
+
+    Accepts JPEG, PNG, GIF, TIFF and binary PGM, PPM or PAM. Selects the
+    default raster, GIF frame or TIFF page. Invalid input or a rectangle
+    outside the image raises ValueError.
+    """
+    source: _RasterOutput = _input(data, max_pixels)
+    pixels: bytearray = _crop(source, x, y, width, height)
+    return ImageRaster(width, height, source.channels, source.depth, pixels)
+
+
+def _resize(source: _RasterOutput, width: int, height: int) -> bytearray:
+    stride: int = source.width * source.channels * (source.depth // 8)
+    if len(source.packed) > 0:
+        return resize_area(source.packed, source.width, source.height, stride, source.channels, source.depth, width, height)
+    if len(source.tiff) > 0:
+        return resize_area(source.tiff[0].pixels, source.width, source.height, stride, source.channels, source.depth, width, height)
+    if len(source.png.pixels) > 0:
+        pixels: bytearray = _crop_png(source.png, 0, 0, source.width, source.height)
+        return resize_area(pixels, source.width, source.height, stride, source.channels, source.depth, width, height)
+    return resize_area(source.jpeg.pixels, source.width, source.height, stride, source.channels, source.depth, width, height)
+
+
+def resize_image_area(data: list[int], width: int, height: int,
+                      max_pixels: int = _MAX_IMAGE_PIXELS) -> ImageRaster:
+    """Shrink the default raster by exact area averaging with alpha weighting.
+
+    Supports the same image inputs as crop_image. Keeps sample depth and
+    channel count. Invalid input and enlargement raise ValueError.
+    """
+    source: _RasterOutput = _input(data, max_pixels)
+    pixels: bytearray = _resize(source, width, height)
+    return ImageRaster(width, height, source.channels, source.depth, pixels)

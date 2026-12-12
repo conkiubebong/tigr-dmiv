@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+def _plane_row_bytes(length: int, width: int, height: int, stride: int, pixel_bytes: int) -> int:
+    if width < 1 or height < 1 or pixel_bytes < 1 or stride < pixel_bytes or width > stride // pixel_bytes:
+        raise ValueError("invalid interleaved plane shape")
+    if height > length // stride:
+        raise ValueError("interleaved plane storage is too short")
+    return width * pixel_bytes
+
+
+def _crop_row_bytes(length: int, width: int, height: int, stride: int, pixel_bytes: int,
+                    x: int, y: int, crop_width: int, crop_height: int) -> int:
+    _plane_row_bytes(length, width, height, stride, pixel_bytes)
+    if x < 0 or y < 0 or crop_width < 1 or crop_height < 1:
+        raise ValueError("invalid crop rectangle")
+    if crop_width > width - x or crop_height > height - y:
+        raise ValueError("crop rectangle is outside the plane")
+    return crop_width * pixel_bytes
+
+
+def _copy_rows(data: bytearray, out: bytearray, stride: int, source: int,
+               row_bytes: int, height: int) -> None:
+    if row_bytes == stride:
+        out.copy_from(data, source, 0, row_bytes * height)
+        return
+    # A compact destination row ends before the next source row, even
+    # when the buffers alias. copy_from handles overlap inside one row.
+    for row in range(height):
+        out.copy_from(data, source + row * stride, row * row_bytes, row_bytes)
+
+
+def crop_interleaved(data: bytearray, width: int, height: int, stride_bytes: int, pixel_bytes: int,
+                     x: int, y: int, crop_width: int, crop_height: int) -> bytearray:
+    """Copy a rectangle to a tightly packed plane, preserving every pixel byte.
+
+    Geometry is measured in pixels. Stride and pixel_bytes are measured in
+    bytes. The input contains all padded rows. Invalid input raises ValueError.
+    """
+    row_bytes: int = _crop_row_bytes(len(data), width, height, stride_bytes, pixel_bytes, x, y, crop_width, crop_height)
+    out: bytearray = bytearray(row_bytes * crop_height)
+    _copy_rows(data, out, stride_bytes, y * stride_bytes + x * pixel_bytes, row_bytes, crop_height)
+    return out
+
+
+def crop_interleaved_into(data: bytearray, out: bytearray, width: int, height: int, stride_bytes: int,
+                          pixel_bytes: int, x: int, y: int, crop_width: int, crop_height: int) -> None:
+    """Write a tightly packed rectangle into a reusable buffer.
+
+    The destination can alias the input. Its suffix and length are preserved.
+    Invalid input and insufficient capacity raise ValueError before writing.
+    """
+    row_bytes: int = _crop_row_bytes(len(data), width, height, stride_bytes, pixel_bytes, x, y, crop_width, crop_height)
+    if crop_height > len(out) // row_bytes:
+        raise ValueError("crop destination storage is too short")
+    _copy_rows(data, out, stride_bytes, y * stride_bytes + x * pixel_bytes, row_bytes, crop_height)
