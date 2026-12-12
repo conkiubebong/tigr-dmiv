@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import fs
 import sys
-from dmiv import mp4_faststart
+from dmiv import Mp4PacketIndex, mp4_avc_annexb, mp4_faststart, mp4_track_packets
 from dmiv._image import _RasterOutput, _pnm_bytes
 from dmiv._probe import _read_local_file
-from _dispatch import _FASTSTART, _HELP, _IMAGE_DECODE, _INVALID, command, decode_file, first_argument, probe
+from _dispatch import _AVC_EXTRACT, _FASTSTART, _HELP, _IMAGE_DECODE, _INVALID, _PACKETS, command, decode_file, first_argument, print_packets, probe, track_number
 
 def faststart_file(path: str, target: str) -> None:
     if fs.exists(target):
@@ -16,6 +16,16 @@ def faststart_file(path: str, target: str) -> None:
 def image_decode_file(path: str, target: str) -> None:
     image: _RasterOutput = decode_file(path, target)
     output: list[int] = _pnm_bytes(image)
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    fs.write_bytes(target, output)
+
+
+def avc_extract_file(path: str, track: int, target: str) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    output: list[int] = mp4_avc_annexb(data, track)
     if fs.exists(target):
         raise ValueError("output path already exists")
     fs.write_bytes(target, output)
@@ -34,6 +44,13 @@ def main(args: list[str]) -> int:
             faststart_file(args[first + 1], args[first + 2])
         elif action == _IMAGE_DECODE:
             image_decode_file(args[first + 1], args[first + 2])
+        elif action == _PACKETS:
+            track: int = track_number(args[first + 2])
+            data: list[int] = _read_local_file(args[first + 1])
+            index: Mp4PacketIndex = mp4_track_packets(data, track)
+            print_packets(index)
+        elif action == _AVC_EXTRACT:
+            avc_extract_file(args[first + 1], track_number(args[first + 2]), args[first + 3])
         else:
             probe(args[first + 1])
     except ValueError as error:

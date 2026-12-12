@@ -1,0 +1,186 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._bmff import _Box, _Layout, _add_media_box, _box, _media_end, _read_box, _required_child, _u32, _u64_offset, _validate_dref, _validate_stsd
+from ._mp4_tables import _Entries, _Sizes, _SyncSamples, _TimeRuns, _chunk_map, _offset_table, _sample_sizes, _sync_samples, _time_runs
+from ._probe import MediaTrack, _read_clock, _read_handler
+
+_MAX_MP4_PACKETS: int = 1000000
+_MAX_CLOCK: int = 9223372036854775807
+
+
+class Mp4SampleDescription:
+    """An stsd entry's FourCC as a big-endian integer, with its file span."""
+    format: int
+    offset: int
+    size: int
+
+    def __init__(self, format: int, offset: int, size: int) -> None:
+        self.format = format
+        self.offset = offset
+        self.size = size
+
+
+class Mp4Packet:
+    """One compressed sample, with its span and timestamps in media ticks."""
+    offset: int
+    size: int
+    dts: int
+    pts: int
+    duration: int
+    description: int
+    sync: bool
+
+    def __init__(self, offset: int, size: int, dts: int, pts: int, duration: int, description: int, sync: bool) -> None:
+        self.offset = offset
+        self.size = size
+        self.dts = dts
+        self.pts = pts
+        self.duration = duration
+        self.description = description
+        self.sync = sync
+
+
+class Mp4PacketIndex:
+    """Track metadata and its decode-order packets. Offsets refer to the original file."""
+    track_index: int
+    kind: str
+    timescale: int
+    descriptions: list[Mp4SampleDescription]
+    packets: list[Mp4Packet]
+
+    def __init__(self, track_index: int, kind: str, timescale: int) -> None:
+        self.track_index = track_index
+        self.kind = kind
+        self.timescale = timescale
+        self.descriptions = []
+        self.packets = []
+
+
+def _add_demux_box(layout: _Layout, box: _Box) -> None:
+    if box.kind == 0x6d6f6f66: # moof
+        raise ValueError("fragmented MP4 is unsupported")
+    if box.kind == 0x66747970 and (box.end - box.body < 8 or (box.end - box.body) % 4 != 0):
+        raise ValueError("invalid ISO BMFF file type box")
+    _add_media_box(layout, box)
+
+
+def _require_demux_layout(layout: _Layout) -> None:
+    if layout.movie.kind == 0 or layout.insertion < 0:
+        raise ValueError("MP4 packet index requires moov and mdat")
+
+
+def _select_track(data: list[int], movie: _Box, track_index: int) -> _Box:
+    selected: _Box = _Box(0, 0, 0, 0)
+    child: _Box = _Box(0, 0, 0, 0)
+    at: int = movie.body
+    index: int = 0
+    while at < movie.end:
+        _read_box(data, at, movie.end, child)
+        if child.kind == 0x6d766578: # mvex
+            raise ValueError("fragmented MP4 is unsupported")
+        if child.kind == 0x7472616b: # trak
+            if index == track_index:
+                selected.set_from(child)
+            index += 1
+        at = child.end
+    if selected.kind == 0:
+        raise ValueError("MP4 track index out of range")
+    return selected
+
+
+def _describe(data: list[int], samples: _Box, refs: int, delta: int, result: Mp4PacketIndex) -> None:
+    table: _Box = _required_child(data, samples, 0x73747364) # stsd
+    entries: int = _validate_stsd(data, table, refs)
+    at: int = table.body + 8
+    box: _Box = _Box(0, 0, 0, 0)
+    for i in range(entries):
+        _read_box(data, at, table.end, box)
+        desc: Mp4SampleDescription = Mp4SampleDescription(box.kind, at + delta, box.end - at)
+        result.descriptions.append(desc)
+        at = box.end
+
+
+def _append_packet(result: Mp4PacketIndex, offset: int, size: int, dts: int, pts: int, duration: int, description: int, sync: bool) -> None:
+    # Keep ownership of each packet local while the table walker can raise.
+    packet: Mp4Packet = Mp4Packet(offset, size, dts, pts, duration, description, sync)
+    result.packets.append(packet)
+
+
+def _walk_chunks(data: list[int], samples: _Box, layout: _Layout, sizes: _Sizes, result: Mp4PacketIndex) -> None:
+    offsets: _Entries = _offset_table(data, samples)
+    mapping: _Entries = _chunk_map(data, samples, offsets.count, len(result.descriptions))
+    durations: _TimeRuns = _time_runs(data, samples, sizes.count, False)
+    composition: _TimeRuns = _time_runs(data, samples, sizes.count, True)
+    sync: _SyncSamples = _sync_samples(data, samples, sizes.count)
+    sample: int = 0
+    dts: int = 0
+    run_at: int = mapping.start
+    run_end: int = run_at + mapping.count * 12
+    for chunk in range(offsets.count):
+        if run_at + 12 < run_end and _u32(data, run_at + 12) == chunk + 1:
+            run_at += 12
+        size_count: int = _u32(data, run_at + 4)
+        if size_count > sizes.count - sample:
+            raise ValueError("MP4 chunks contain more samples than declared")
+        desc: int = _u32(data, run_at + 8)
+        at: int = offsets.start + chunk * offsets.width
+        position: int = _u64_offset(data, at) if offsets.width == 8 else _u32(data, at)
+        media_end: int = _media_end(layout.media_starts, layout.media_ends, position)
+        if position > media_end:
+            raise ValueError("MP4 chunk offset does not point into local mdat")
+        for j in range(size_count):
+            size: int = sizes.at(data, sample)
+            if size > media_end - position:
+                raise ValueError("MP4 sample extends outside its local mdat")
+            duration: int = durations.take(data)
+            shift: int = composition.take(data)
+            if duration > _MAX_CLOCK - dts or shift > _MAX_CLOCK - dts:
+                raise ValueError("MP4 sample timestamp exceeds supported range")
+            key: bool = sync.take(data, sample + 1)
+            _append_packet(result, position, size, dts, dts + shift, duration, desc, key)
+            sample += 1
+            dts += duration
+            position += size
+    if sample != sizes.count:
+        raise ValueError("MP4 chunks contain fewer samples than declared")
+
+
+def _index_movie(data: list[int], movie_at: int, movie_end: int, layout: _Layout, track_index: int, max_packets: int) -> Mp4PacketIndex:
+    if track_index < 0 or max_packets < 0:
+        raise ValueError("MP4 track index and packet budget must be nonnegative")
+    movie: _Box = _box(data, movie_at, movie_end)
+    track: _Box = _select_track(data, movie, track_index)
+    media: _Box = _required_child(data, track, 0x6d646961) # mdia
+    header: _Box = _required_child(data, media, 0x6d646864) # mdhd
+    handler: _Box = _required_child(data, media, 0x68646c72) # hdlr
+    info: MediaTrack = MediaTrack()
+    _read_clock(data, header, info)
+    _read_handler(data, handler, info)
+    minf: _Box = _required_child(data, media, 0x6d696e66) # minf
+    dinf: _Box = _required_child(data, minf, 0x64696e66) # dinf
+    dref: _Box = _required_child(data, dinf, 0x64726566) # dref
+    refs: int = _validate_dref(data, dref)
+    samples: _Box = _required_child(data, minf, 0x7374626c) # stbl
+    result: Mp4PacketIndex = Mp4PacketIndex(track_index, info.kind, info.timescale)
+    _describe(data, samples, refs, layout.movie.start - movie_at, result)
+    sizes: _Sizes = _sample_sizes(data, samples, max_packets)
+    _walk_chunks(data, samples, layout, sizes, result)
+    return result
+
+
+def mp4_track_packets(data: list[int], track_index: int = 0, max_packets: int = 1000000) -> Mp4PacketIndex:
+    """Index one zero-based track in a local unfragmented MP4 or MOV.
+
+    The result contains byte ranges into the original octets, with timestamps
+    in the track's native timescale before movie edits. Description numbers
+    start at one. Invalid or unsupported layouts and budget violations raise
+    ValueError.
+    """
+    layout: _Layout = _Layout()
+    at: int = 0
+    box: _Box = _Box(0, 0, 0, 0)
+    while at < len(data):
+        _read_box(data, at, len(data), box)
+        _add_demux_box(layout, box)
+        at = box.end
+    _require_demux_layout(layout)
+    return _index_movie(data, layout.movie.start, layout.movie.end, layout, track_index, max_packets)

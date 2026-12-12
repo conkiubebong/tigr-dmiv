@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import mem
-from ._bmff import _Box, _read_box_header
-from ._faststart import _Layout, _add_box, _finish_layout, _patch_movie
+from ._avc import _AvcConfig, _avc_configurations, _nal_size
+from ._bmff import _Box, _Layout, _read_box_header
+from ._faststart import _add_box, _finish_layout, _patch_movie
+from ._mp4 import Mp4Packet, Mp4PacketIndex, _MAX_MP4_PACKETS, _add_demux_box, _index_movie, _require_demux_layout
 
 _COPY_BYTES: int = 1048576
 
@@ -22,7 +24,7 @@ def _read_octets(source: int, at: int, count: int, buffer: int, octets: list[int
         octets[i] = mem.read_u8(buffer + i)
 
 
-def _read_plan(source: int, size: int, buffer: int, read_at: Callable[[int, int, int, int], None]) -> _Plan:
+def _scan_layout(source: int, size: int, buffer: int, read_at: Callable[[int, int, int, int], None], relocate: bool) -> _Layout:
     layout: _Layout = _Layout()
     header: list[int] = []
     header.resize(16)
@@ -35,16 +37,25 @@ def _read_plan(source: int, size: int, buffer: int, read_at: Callable[[int, int,
             count = 16
         _read_octets(source, at, count, buffer, header, read_at)
         _read_box_header(header, 0, at, size, box)
-        _add_box(layout, box)
+        if relocate:
+            _add_box(layout, box)
+        else:
+            _add_demux_box(layout, box)
         if box.kind == 0x6d6f6f76:
             implicit_movie = header[0] == 0 and header[1] == 0 and header[2] == 0 and header[3] == 0
         at = box.end
-    _finish_layout(layout, implicit_movie)
+    if relocate:
+        _finish_layout(layout, implicit_movie)
+    else:
+        _require_demux_layout(layout)
+    return layout
 
+
+def _read_movie_bytes(source: int, buffer: int, layout: _Layout, read_at: Callable[[int, int, int, int], None]) -> list[int]:
     movie: list[int] = []
     movie_size: int = layout.movie.end - layout.movie.start
     movie.resize(movie_size)
-    at = 0
+    at: int = 0
     while at < movie_size:
         count2: int = movie_size - at
         if count2 > _COPY_BYTES:
@@ -53,8 +64,26 @@ def _read_plan(source: int, size: int, buffer: int, read_at: Callable[[int, int,
         for i in range(count2):
             movie[at + i] = mem.read_u8(buffer + i)
         at += count2
+    return movie
+
+
+def _read_plan(source: int, size: int, buffer: int, read_at: Callable[[int, int, int, int], None]) -> _Plan:
+    layout: _Layout = _scan_layout(source, size, buffer, read_at, True)
+    movie: list[int] = _read_movie_bytes(source, buffer, layout, read_at)
     _patch_movie(movie, 0, layout)
     return _Plan(layout, movie, size)
+
+
+def _read_demux_movie(source: int, buffer: int, layout: _Layout, read_at: Callable[[int, int, int, int], None]) -> list[int]:
+    if layout.movie.end - layout.movie.start > 67108864:
+        raise ValueError("MP4 moov exceeds the 64 MiB metadata budget")
+    return _read_movie_bytes(source, buffer, layout, read_at)
+
+
+def _read_packet_index(source: int, size: int, buffer: int, read_at: Callable[[int, int, int, int], None], track: int) -> Mp4PacketIndex:
+    layout: _Layout = _scan_layout(source, size, buffer, read_at, False)
+    movie: list[int] = _read_demux_movie(source, buffer, layout, read_at)
+    return _index_movie(movie, 0, len(movie), layout, track, _MAX_MP4_PACKETS)
 
 
 def _copy_range(source: int, target: int, buffer: int, at: int, end: int, read_at: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
@@ -67,14 +96,14 @@ def _copy_range(source: int, target: int, buffer: int, at: int, end: int, read_a
         at += count
 
 
-def _write_movie(target: int, buffer: int, movie: list[int], write: Callable[[int, int, int], None]) -> None:
+def _write_octets(target: int, buffer: int, octets: list[int], write: Callable[[int, int, int], None]) -> None:
     at: int = 0
-    while at < len(movie):
-        count: int = len(movie) - at
+    while at < len(octets):
+        count: int = len(octets) - at
         if count > _COPY_BYTES:
             count = _COPY_BYTES
         for i in range(count):
-            mem.write_u8(buffer + i, movie[at + i])
+            mem.write_u8(buffer + i, octets[at + i])
         write(target, buffer, count)
         at += count
 
@@ -84,6 +113,38 @@ def _write_plan(source: int, target: int, buffer: int, plan: _Plan, read_at: Cal
         _copy_range(source, target, buffer, 0, plan.size, read_at, write)
         return
     _copy_range(source, target, buffer, 0, plan.layout.insertion, read_at, write)
-    _write_movie(target, buffer, plan.movie, write)
+    _write_octets(target, buffer, plan.movie, write)
     _copy_range(source, target, buffer, plan.layout.insertion, plan.layout.movie.start, read_at, write)
     _copy_range(source, target, buffer, plan.layout.movie.end, plan.size, read_at, write)
+
+
+def _write_avc_sample(source: int, target: int, buffer: int, packet: Mp4Packet, width: int, length: list[int], read_at: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
+    at: int = packet.offset
+    end: int = at + packet.size
+    while at < end:
+        if end - at < width:
+            raise ValueError("truncated AVC NAL length")
+        _read_octets(source, at, width, buffer, length, read_at)
+        size: int = _nal_size(length, 0, width, end - at - width)
+        at += width
+        mem.write_u32(buffer, 16777216) # 00 00 00 01 on the x64 hosts
+        write(target, buffer, 4)
+        _copy_range(source, target, buffer, at, at + size, read_at, write)
+        at += size
+
+
+def _write_avc_track(source: int, target: int, size: int, buffer: int, track: int, read_at: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
+    layout: _Layout = _scan_layout(source, size, buffer, read_at, False)
+    movie: list[int] = _read_demux_movie(source, buffer, layout, read_at)
+    index: Mp4PacketIndex = _index_movie(movie, 0, len(movie), layout, track, _MAX_MP4_PACKETS)
+    configs: list[_AvcConfig] = _avc_configurations(movie, index, layout.movie.start)
+    length: list[int] = [0, 0, 0, 0]
+    active: int = 0
+    for i in range(len(index.packets)):
+        packet: Mp4Packet = index.packets[i]
+        if packet.size != 0:
+            config: _AvcConfig = configs[packet.description - 1]
+            if packet.description != active:
+                _write_octets(target, buffer, config.parameter_sets, write)
+                active = packet.description
+            _write_avc_sample(source, target, buffer, packet, config.length_bytes, length, read_at, write)

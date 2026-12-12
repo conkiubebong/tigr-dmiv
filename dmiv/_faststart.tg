@@ -1,19 +1,5 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-from ._bmff import _Box, _box, _read_box, _u32
-
-class _Layout:
-    movie: _Box
-    media_starts: list[int]
-    media_ends: list[int]
-    insertion: int
-    shift: int
-
-    def __init__(self) -> None:
-        self.movie = _Box(0, 0, 0, 0)
-        self.media_starts = []
-        self.media_ends = []
-        self.insertion = -1
-        self.shift = 0
+from ._bmff import _Box, _Layout, _add_media_box, _box, _find_child, _media_end, _read_box, _required_child, _u32, _u64_offset, _validate_dref, _validate_stsd
 
 
 def _add_box(layout: _Layout, box: _Box) -> None:
@@ -22,16 +8,7 @@ def _add_box(layout: _Layout, box: _Box) -> None:
             raise ValueError("invalid ISO BMFF file type box")
     elif box.start == 0:
         raise ValueError("MP4 fast-start requires a leading ftyp box")
-    elif box.kind == 0x6d6f6f76: # moov
-        if layout.movie.kind != 0:
-            raise ValueError("duplicate ISO BMFF movie box")
-        layout.movie.set_from(box)
-    elif box.kind == 0x6d646174: # mdat
-        if layout.insertion < 0:
-            layout.insertion = box.start
-        layout.media_starts.append(box.body)
-        layout.media_ends.append(box.end)
-    elif box.kind != 0x66726565 and box.kind != 0x736b6970 and box.kind != 0x77696465: # free, skip, wide
+    elif not _add_media_box(layout, box) and box.kind != 0x66726565 and box.kind != 0x736b6970 and box.kind != 0x77696465: # free, skip, wide
         raise ValueError("unsupported top-level box for MP4 fast-start")
 
 
@@ -63,18 +40,6 @@ def _write_u32(data: list[int], at: int, n: int) -> None:
     data[at + 3] = n & 255
 
 
-def _media_contains(layout: _Layout, offset: int) -> bool:
-    low: int = 0
-    high: int = len(layout.media_starts)
-    while low < high:
-        mid: int = low + (high - low) // 2
-        if layout.media_starts[mid] <= offset:
-            low = mid + 1
-        else:
-            high = mid
-    return low > 0 and offset < layout.media_ends[low - 1]
-
-
 def _patch_offsets(out: list[int], table: _Box, layout: _Layout) -> None:
     at: int = table.body
     if table.end - at < 8 or _u32(out, at) != 0:
@@ -89,10 +54,8 @@ def _patch_offsets(out: list[int], table: _Box, layout: _Layout) -> None:
     while at < table.end:
         offset: int = _u32(out, at)
         if width == 8:
-            if offset > 2147483647:
-                raise ValueError("MP4 chunk offset exceeds supported range")
-            offset = (offset << 32) | _u32(out, at + 4)
-        if not _media_contains(layout, offset):
+            offset = _u64_offset(out, at)
+        if offset >= _media_end(layout.media_starts, layout.media_ends, offset):
             raise ValueError("MP4 chunk offset does not point into local mdat")
         if layout.shift > 0 and offset < layout.movie.start:
             offset += layout.shift
@@ -106,27 +69,6 @@ def _patch_offsets(out: list[int], table: _Box, layout: _Layout) -> None:
         at += width
 
 
-def _find_child(data: list[int], parent: _Box, kind: int) -> _Box:
-    result: _Box = _Box(0, 0, 0, 0)
-    at: int = parent.body
-    child: _Box = _Box(0, 0, 0, 0)
-    while at < parent.end:
-        _read_box(data, at, parent.end, child)
-        if child.kind == kind:
-            if result.kind != 0:
-                raise ValueError("duplicate MP4 box in track")
-            result.set_from(child)
-        at = child.end
-    return result
-
-
-def _required_child(data: list[int], parent: _Box, kind: int) -> _Box:
-    child: _Box = _find_child(data, parent, kind)
-    if child.kind == 0:
-        raise ValueError("required MP4 box missing from track")
-    return child
-
-
 def _require_children(data: list[int], parent: _Box, permitted: list[int]) -> None:
     at: int = parent.body
     child: _Box = _Box(0, 0, 0, 0)
@@ -135,44 +77,6 @@ def _require_children(data: list[int], parent: _Box, permitted: list[int]) -> No
         if child.kind not in permitted:
             raise ValueError("unsupported MP4 metadata box for fast-start")
         at = child.end
-
-
-def _validate_dref(data: list[int], dref: _Box) -> int:
-    if dref.end - dref.body < 8 or _u32(data, dref.body) != 0:
-        raise ValueError("invalid MP4 data-reference header")
-    at: int = dref.body + 8
-    count: int = 0
-    entry: _Box = _Box(0, 0, 0, 0)
-    while at < dref.end:
-        _read_box(data, at, dref.end, entry)
-        if entry.kind != 0x75726c20 or entry.end - entry.body != 4 or _u32(data, entry.body) != 1: # url
-            raise ValueError("external or unsupported MP4 data reference")
-        count += 1
-        at = entry.end
-    if count != _u32(data, dref.body + 4) or count == 0:
-        raise ValueError("invalid MP4 data-reference count")
-    return count
-
-
-def _validate_stsd(data: list[int], stsd: _Box, refs: int) -> None:
-    if stsd.end - stsd.body < 8 or _u32(data, stsd.body) != 0:
-        raise ValueError("invalid MP4 sample-description header")
-    at: int = stsd.body + 8
-    count: int = 0
-    entry: _Box = _Box(0, 0, 0, 0)
-    while at < stsd.end:
-        _read_box(data, at, stsd.end, entry)
-        if entry.kind == 0x656e6376 or entry.kind == 0x656e6361 or entry.kind == 0x656e6373 or entry.kind == 0x656e6374:
-            raise ValueError("encrypted MP4 sample entry")
-        if entry.end - entry.body < 8:
-            raise ValueError("invalid MP4 sample entry")
-        ref: int = (data[entry.body + 6] << 8) | data[entry.body + 7]
-        if ref <= 0 or ref > refs:
-            raise ValueError("invalid MP4 sample data reference")
-        count += 1
-        at = entry.end
-    if count != _u32(data, stsd.body + 4) or count == 0:
-        raise ValueError("invalid MP4 sample-description count")
 
 
 def _patch_track(out: list[int], track: _Box, layout: _Layout) -> None:

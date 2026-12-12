@@ -1,6 +1,6 @@
 # Tigr DMIV
 
-DaoMai Image & Video is an independently developed multimedia toolkit written in Tigr. The CLI and library share PNG and JPEG decoding, media inspection and unfragmented MP4 layout operations.
+DaoMai Image & Video is an independently developed multimedia toolkit written in Tigr. The CLI and library share PNG and JPEG decoding, media inspection, MP4 packet indexing and AVC extraction.
 
 ## Build and use
 
@@ -14,10 +14,14 @@ daomai build --release --strict --path . cli/linux.tg -o out/dmiv
 ./out/dmiv probe photo.jpg
 ./out/dmiv image-decode photo.jpg photo.ppm
 ./out/dmiv image-decode transparent.png transparent.pam
+./out/dmiv packets movie.mp4 0
+./out/dmiv avc-extract movie.mp4 0 video.h264
 daomai run --path . tests/probe.tg
 python3 tests/cli_smoke.py out/dmiv
 python3 tests/jpeg_smoke.py out/dmiv --exclusive
 python3 tests/png_smoke.py out/dmiv
+python3 tests/mp4_packets_smoke.py out/dmiv --sparse
+python3 tests/mp4_avc_smoke.py out/dmiv
 python3 tests/faststart_smoke.py out/dmiv --streaming
 python3 tests/faststart_ffmpeg.py out/dmiv /path/to/ffmpeg
 ```
@@ -30,7 +34,7 @@ The [Native CLI workflow](.github/workflows/native-cli.yml) packages all six tar
 
 ## Public API
 
-Use `from dmiv import MediaInfo, MediaTrack, JpegImage, PngImage, probe_bytes, probe_file, decode_image, decode_png_image`. Build with the checkout on the import path or place the complete `dmiv/` directory in the consumer's `modules/` directory.
+Build with the checkout on the import path or place the complete `dmiv/` directory in the consumer's `modules/` directory. Import public symbols from `dmiv`.
 
 - `probe_bytes(data)` inspects a borrowed list of octets. Invalid or unsupported container structure raises `ValueError`.
 - `probe_file(path)` loads the whole local file and calls the same parser. Large production inputs need a future seekable reader.
@@ -38,6 +42,8 @@ Use `from dmiv import MediaInfo, MediaTrack, JpegImage, PngImage, probe_bytes, p
 - `MediaTrack` contains `kind`, `timescale` and `duration_ticks`. A duration of -1 represents an unknown duration and is reported as JSON null.
 - `decode_image(data, max_pixels=16777216)` decodes a baseline JPEG into a `JpegImage`. Its `pixels` are tightly packed Gray8 or RGB8 octets in row order. A malformed image, unsupported coding mode or exceeded pixel budget raises `ValueError`.
 - `decode_png_image(data, max_pixels=16777216)` decodes the default PNG raster into a `PngImage`. Its `pixels` are tightly packed Gray, Gray+Alpha, RGB or RGBA octets in row order. `bpp` is bytes per pixel. `sample_depth` is 8 or 16, with big-endian bytes for each 16-bit sample. Invalid data or a nonpositive or exceeded pixel budget raises `ValueError`.
+- `mp4_track_packets(data, track_index=0, max_packets=1000000)` returns an `Mp4PacketIndex` with time base, `Mp4SampleDescription` records and `Mp4Packet` records in decode order. The file offsets refer to the input octets. Each packet's `description` is a one-based index into the descriptions table. Invalid layouts and exceeded budgets raise `ValueError`.
+- `mp4_avc_annexb(data, track_index=0)` returns an AVC elementary stream in a new list of octets. It preserves the NAL units in decode order. Invalid tracks and malformed NAL lengths raise `ValueError`.
 
 WAVE duration is derived for basic PCM and IEEE float. ISO BMFF reports media-clock duration from track headers. Reported track duration omits edit-list effects and fragment durations. JPEG and PNG probe output contains an `image` object with the fields above. PNG probing validates the signature and IHDR without decoding pixels. See the [capability matrix](CAPABILITIES.md) for supported operations and verification.
 
@@ -56,6 +62,16 @@ The Windows x64 and Linux x64 entry points publish the finished file from a temp
 `mp4_faststart(data)` returns a new octet list and leaves its input unchanged. It moves `moov` before the first `mdat`, repairs 32-bit and 64-bit chunk offsets to local media, and keeps sample data unchanged. A supported file already in that order is copied byte-for-byte. The CLI command requires a new output path.
 
 The implementation handles unfragmented MP4 with local URL data references and supported sample-table boxes. Fragmented, encrypted, external-reference and unsupported metadata layouts raise `ValueError`. Relocation that requires promoting a 32-bit offset table to 64 bits also raises `ValueError`. The Windows x64 and Linux x64 CLI entry points read the movie metadata and copy media through one 1 MiB I/O buffer. They write a temporary sibling and publish the result without replacing an existing target. Linux publication requires a destination filesystem that supports hard links. The source must stay stable during processing. The portable `cli/main.tg` uses whole-file I/O and the DaoMai file writer, which can leave a partial output after a write error.
+
+## MP4 and MOV packets
+
+`dmiv packets movie.mp4 0` selects the first track by its position in the movie. Stdout contains a newline-delimited JSON track record, followed by description records and decode-order packet records. Each description reports the sample entry's byte span and its FourCC as a big-endian integer. Each packet reports its zero-based index, offset, size, description number, DTS, PTS, duration and sync-sample flag. Clocks use native track ticks before edits, with seconds represented by ticks divided by the track timescale.
+
+The parser handles local unfragmented MP4 and MOV with `stco` or `co64`, fixed or variable `stsz` and compact `stz2`. It checks chunk and timing runs, signed composition offsets and sample spans inside `mdat`. Edit lists are outside this media-clock interface. The index rejects fragmented layouts, external references and encrypted sample entries. The CLI caps the index at one million packets. [QuickTime sample tables](https://developer.apple.com/documentation/quicktime-file-format/sample_atoms)
+
+`dmiv avc-extract movie.mp4 0 video.h264` writes Annex B from `avc1` and `avc3` tracks. It converts 1-, 2- and 4-byte NAL lengths and emits configuration parameter sets at the start and when the sample description changes. The output is still compressed AVC and can be passed into [Tigr H.264](https://github.com/conkiubebong/tigr-h264). [ISO AVC carriage specification](https://www.iso.org/standard/89118.html)
+
+The x64 Windows and Linux builds index only movie metadata and reuse one 1 MiB I/O buffer for extraction. They publish the output without replacing existing files. These builds cap `moov` at 64 MiB. The portable build on macOS and Android loads the whole input and output in memory. Use separate destinations for concurrent portable writers.
 
 ## License
 

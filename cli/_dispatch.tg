@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import fs
-from dmiv import MediaInfo, MediaTrack, probe_file
+from dmiv import MediaInfo, MediaTrack, Mp4Packet, Mp4PacketIndex, Mp4SampleDescription, probe_file
 from dmiv._image import _RasterOutput, _raster_output
 from dmiv._probe import _read_local_file
 
@@ -9,6 +9,8 @@ _PROBE: int = 1
 _FASTSTART: int = 2
 _INVALID: int = 3
 _IMAGE_DECODE: int = 4
+_PACKETS: int = 5
+_AVC_EXTRACT: int = 6
 
 def first_argument(args: list[str]) -> int:
     # Source runs and native Windows builds include an executable slot.
@@ -24,9 +26,13 @@ def command(args: list[str], first: int) -> int:
         print("Usage: dmiv probe FILE")
         print("       dmiv faststart INPUT OUTPUT")
         print("       dmiv image-decode INPUT OUTPUT")
+        print("       dmiv packets FILE TRACK")
+        print("       dmiv avc-extract FILE TRACK OUTPUT")
         print("Inspect a JPEG, PNG, WAVE or ISO BMFF file and write JSON.")
         print("Move an unfragmented MP4 movie box before its media data.")
         print("Decode baseline JPEG or the default PNG raster to PGM, PPM or PAM.")
+        print("List an MP4 or MOV track's compressed samples as newline-delimited JSON.")
+        print("Extract an MP4 or MOV AVC track as an Annex B elementary stream.")
         return _HELP
     if len(args) == first + 2 and args[first] == "probe":
         return _PROBE
@@ -34,7 +40,11 @@ def command(args: list[str], first: int) -> int:
         return _FASTSTART
     if len(args) == first + 3 and args[first] == "image-decode":
         return _IMAGE_DECODE
-    eprint("usage: dmiv probe FILE | dmiv faststart INPUT OUTPUT | dmiv image-decode INPUT OUTPUT")
+    if len(args) == first + 3 and args[first] == "packets":
+        return _PACKETS
+    if len(args) == first + 4 and args[first] == "avc-extract":
+        return _AVC_EXTRACT
+    eprint("invalid DMIV command or arguments. Use dmiv --help for usage.")
     return _INVALID
 
 
@@ -68,7 +78,35 @@ def decode_file(path: str, target: str) -> _RasterOutput:
     return _raster_output(data)
 
 
-def run_cli(args: list[str], relocate: Callable[[str, str], None], export_image: Callable[[str, str], None]) -> int:
+def track_number(value: str) -> int:
+    if len(value) == 0:
+        raise ValueError("expected a nonnegative decimal MP4 track index")
+    index: int = 0
+    for i in range(len(value)):
+        digit: int = ord(value[i]) - 48
+        if digit < 0 or digit > 9 or index > (2147483647 - digit) // 10:
+            raise ValueError("expected a nonnegative decimal MP4 track index")
+        index = index * 10 + digit
+    return index
+
+
+def print_packets(index: Mp4PacketIndex) -> None:
+    print('{"type":"track","index":' + str(index.track_index) + ',"kind":"' + index.kind
+          + '","timescale":' + str(index.timescale) + ',"packet_count":' + str(len(index.packets)) + "}")
+    for i in range(len(index.descriptions)):
+        desc: Mp4SampleDescription = index.descriptions[i]
+        print('{"type":"description","index":' + str(i + 1) + ',"format":' + str(desc.format)
+              + ',"offset":' + str(desc.offset) + ',"size":' + str(desc.size) + "}")
+    for j in range(len(index.packets)):
+        packet: Mp4Packet = index.packets[j]
+        sync: str = "true" if packet.sync else "false"
+        print('{"type":"packet","index":' + str(j) + ',"offset":' + str(packet.offset)
+              + ',"size":' + str(packet.size) + ',"dts":' + str(packet.dts) + ',"pts":' + str(packet.pts)
+              + ',"duration":' + str(packet.duration) + ',"description":' + str(packet.description)
+              + ',"sync":' + sync + "}")
+
+
+def run_cli(args: list[str], relocate: Callable[[str, str], None], export_image: Callable[[str, str], None], packets: Callable[[str, int], Mp4PacketIndex], export_avc: Callable[[str, int, str], None]) -> int:
     first: int = first_argument(args)
     action: int = command(args, first)
     if action == _HELP:
@@ -80,6 +118,12 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None], export_image:
             relocate(args[first + 1], args[first + 2])
         elif action == _IMAGE_DECODE:
             export_image(args[first + 1], args[first + 2])
+        elif action == _PACKETS:
+            track: int = track_number(args[first + 2])
+            index: Mp4PacketIndex = packets(args[first + 1], track)
+            print_packets(index)
+        elif action == _AVC_EXTRACT:
+            export_avc(args[first + 1], track_number(args[first + 2]), args[first + 3])
         else:
             probe(args[first + 1])
     except ValueError as error:

@@ -7,6 +7,8 @@ Extract the entire bundle. Open a terminal in the extracted directory and use `.
 ./dmiv probe photo.jpg
 ./dmiv image-decode photo.jpg photo.ppm
 ./dmiv image-decode transparent.png transparent.pam
+./dmiv packets movie.mp4 0
+./dmiv avc-extract movie.mp4 0 video.h264
 ./dmiv faststart movie.mp4 movie-web.mp4
 ```
 

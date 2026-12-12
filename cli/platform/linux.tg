@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import mem
 from dmiv._image import _RasterOutput
-from dmiv._stream import _COPY_BYTES, _Plan, _read_plan, _write_plan
+from dmiv._mp4 import Mp4PacketIndex
+from dmiv._stream import _COPY_BYTES, _Plan, _read_packet_index, _read_plan, _write_avc_track, _write_plan
 from _dispatch import decode_file
 from ._pnm import write_pnm
 
@@ -133,7 +134,7 @@ def _save_plan(source: int, target: str, buffer: int, plan: _Plan) -> None:
         output.discard()
 
 
-def faststart_file(path: str, target: str) -> None:
+def _open_input(path: str) -> int:
     source_path: int = _c_string(path)
     try:
         source: int = int(_open(source_path, i32(_O_RDONLY_NONBLOCK), u32(0)))
@@ -141,14 +142,60 @@ def faststart_file(path: str, target: str) -> None:
         mem.free(source_path)
     if source < 0:
         raise ValueError("could not open MP4 source")
+    return source
+
+
+def _input_size(source: int) -> int:
+    size: int = _seek(i32(source), 0, i32(2))
+    if size < 0:
+        raise ValueError("MP4 source is not seekable")
+    return size
+
+
+def faststart_file(path: str, target: str) -> None:
+    source: int = _open_input(path)
     try:
-        size: int = _seek(i32(source), 0, i32(2))
-        if size < 0:
-            raise ValueError("MP4 source is not seekable")
+        size: int = _input_size(source)
         buffer: int = mem.alloc(_COPY_BYTES)
         try:
             plan: _Plan = _read_plan(source, size, buffer, _read_exact)
             _save_plan(source, target, buffer, plan)
+        finally:
+            mem.free(buffer)
+    finally:
+        _close(i32(source))
+
+
+def packets_file(path: str, track: int) -> Mp4PacketIndex:
+    source: int = _open_input(path)
+    try:
+        size: int = _input_size(source)
+        buffer: int = mem.alloc(_COPY_BYTES)
+        try:
+            index: Mp4PacketIndex = _read_packet_index(source, size, buffer, _read_exact, track)
+            if _input_size(source) != size:
+                raise ValueError("MP4 source size changed during indexing")
+            return index
+        finally:
+            mem.free(buffer)
+    finally:
+        _close(i32(source))
+
+
+def avc_extract_file(path: str, track: int, target: str) -> None:
+    source: int = _open_input(path)
+    try:
+        size: int = _input_size(source)
+        buffer: int = mem.alloc(_COPY_BYTES)
+        try:
+            output: _Output = _Output(target)
+            try:
+                _write_avc_track(source, output.fd, size, buffer, track, _read_exact, _write_exact)
+                if _input_size(source) != size:
+                    raise ValueError("MP4 source size changed during AVC extraction")
+                output.publish()
+            finally:
+                output.discard()
         finally:
             mem.free(buffer)
     finally:

@@ -3,13 +3,15 @@
 | Path | Responsibility |
 | --- | --- |
 | `dmiv/__init__.tg` | Public import `dmiv` |
-| `dmiv/_bmff.tg` | Shared ISO BMFF box bounds and big-endian decoding |
+| `dmiv/_bmff.tg` | Shared ISO BMFF bounds, media spans and local sample descriptions |
 | `dmiv/_probe.tg` | JPEG, PNG, WAVE and ISO BMFF metadata parsing |
 | `dmiv/_image.tg` | Still-image decoding entry points and Netpbm headers |
 | `dmiv/_vendor/jpeg/` | Pinned Tigr JPEG codec and adjacent license notices |
 | `dmiv/_vendor/png/` | Pinned PNG decoder and DEFLATE, checksum and hex dependencies |
 | `dmiv/_faststart.tg` | MP4 movie box relocation and chunk offset repair |
-| `dmiv/_stream.tg` | Seekable layout reader and bounded file copy |
+| `dmiv/_mp4.tg`, `dmiv/_mp4_tables.tg` | Local packet indexing, chunk runs and media clocks |
+| `dmiv/_avc.tg` | AVC configuration records and Annex B framing |
+| `dmiv/_stream.tg` | Seekable metadata and bounded fast-start or AVC payload copy |
 | `cli/_dispatch.tg` | Command parsing, dispatch, help and probe output |
 | `cli/main.tg` | Portable CLI with whole-file I/O |
 | `cli/linux.tg`, `cli/windows.tg` | Streaming CLI entry points |
@@ -22,5 +24,7 @@
 | `tests/png_smoke.py` | PNG probe, 8-bit and 16-bit export, palette, transparency, Adam7 and limits |
 | `tests/faststart_smoke.py` | Binary layout, rejection, block boundaries and concurrent publication |
 | `tests/faststart_ffmpeg.py` | External packet, time-base and timestamp comparison |
+| `tests/mp4_packets_smoke.py`, `tests/mp4_avc_smoke.py` | Packet spans, tables, AVC framing and malformed input checks |
+| `tests/mp4_packets_ffmpeg.py` | External packet clocks, payload hashes and exact decoded frames |
 
 The CLI imports the core. FFmpeg is used by a comparison test.

@@ -1,0 +1,119 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._bmff import _Box, _box, _required_child
+from ._mp4 import Mp4Packet, Mp4PacketIndex, Mp4SampleDescription, mp4_track_packets
+
+
+class _AvcConfig:
+    length_bytes: int
+    parameter_sets: list[int]
+
+    def __init__(self, width: int, parameter_sets: list[int]) -> None:
+        self.length_bytes = width
+        self.parameter_sets = parameter_sets
+
+
+def _append_nal(data: list[int], start: int, size: int, output: list[int]) -> None:
+    at: int = len(output)
+    output.resize(at + 4 + size)
+    output[at + 3] = 1
+    output.copy_from(data, start, at + 4, size)
+
+
+def _parameter_sets(data: list[int], at: int, end: int, count: int, kind: int, output: list[int]) -> int:
+    for i in range(count):
+        if end - at < 2:
+            raise ValueError("truncated AVC parameter set length")
+        size: int = (data[at] << 8) | data[at + 1]
+        at += 2
+        if size == 0 or size > end - at or (data[at] & 159) != kind:
+            raise ValueError("invalid AVC parameter set")
+        _append_nal(data, at, size, output)
+        at += size
+    return at
+
+
+def _configuration(data: list[int], desc: Mp4SampleDescription, origin: int) -> _AvcConfig:
+    if desc.format != 0x61766331 and desc.format != 0x61766333: # avc1, avc3
+        raise ValueError("AVC export requires an avc1 or avc3 sample entry")
+    start: int = desc.offset - origin
+    entry: _Box = _box(data, start, start + desc.size)
+    if entry.end - entry.body < 78:
+        raise ValueError("truncated AVC visual sample entry")
+    children: _Box = _Box(entry.kind, entry.start, entry.body + 78, entry.end)
+    avcc: _Box = _required_child(data, children, 0x61766343) # avcC
+    at: int = avcc.body
+    if avcc.end - at < 7 or data[at] != 1 or (data[at + 4] & 252) != 252 or (data[at + 5] & 224) != 224:
+        raise ValueError("invalid AVC decoder configuration")
+    width: int = (data[at + 4] & 3) + 1
+    if width == 3:
+        raise ValueError("reserved AVC NAL length width")
+    sps: int = data[at + 5] & 31
+    output: list[int] = []
+    at = _parameter_sets(data, at + 6, avcc.end, sps, 7, output)
+    if at == avcc.end:
+        raise ValueError("missing AVC picture parameter set count")
+    pps: int = data[at]
+    at = _parameter_sets(data, at + 1, avcc.end, pps, 8, output)
+    if desc.format == 0x61766331 and (sps == 0 or pps == 0):
+        raise ValueError("avc1 requires out-of-band AVC parameter sets")
+    if at < avcc.end:
+        if avcc.end - at < 4 or (data[at] & 252) != 252 or (data[at + 1] & 248) != 248 or (data[at + 2] & 248) != 248:
+            raise ValueError("invalid AVC configuration extension")
+        extensions: int = data[at + 3]
+        at = _parameter_sets(data, at + 4, avcc.end, extensions, 13, output)
+        if at != avcc.end:
+            raise ValueError("bytes after AVC configuration extension")
+    return _AvcConfig(width, output)
+
+
+def _append_config(data: list[int], desc: Mp4SampleDescription, origin: int, result: list[_AvcConfig]) -> None:
+    config: _AvcConfig = _configuration(data, desc, origin)
+    result.append(config)
+
+
+def _avc_configurations(data: list[int], index: Mp4PacketIndex, origin: int) -> list[_AvcConfig]:
+    if index.kind != "video":
+        raise ValueError("AVC export requires a video track")
+    result: list[_AvcConfig] = []
+    for i in range(len(index.descriptions)):
+        _append_config(data, index.descriptions[i], origin, result)
+    return result
+
+
+def _nal_size(data: list[int], at: int, width: int, remaining: int) -> int:
+    size: int = 0
+    for i in range(width):
+        size = (size << 8) | data[at + i]
+    if size == 0 or size > remaining:
+        raise ValueError("AVC NAL length exceeds its sample or is zero")
+    return size
+
+
+def mp4_avc_annexb(data: list[int], track_index: int = 0) -> list[int]:
+    """Return the selected MP4/MOV AVC track as a start-code-prefixed stream.
+
+    Keeps NAL contents in decode order and emits the configuration parameter
+    sets before the first sample and after sample-description changes. Rejects
+    unsupported tracks and malformed NAL lengths with ValueError.
+    """
+    index: Mp4PacketIndex = mp4_track_packets(data, track_index)
+    configs: list[_AvcConfig] = _avc_configurations(data, index, 0)
+    output: list[int] = []
+    active: int = 0
+    for i in range(len(index.packets)):
+        packet: Mp4Packet = index.packets[i]
+        if packet.size != 0:
+            config: _AvcConfig = configs[packet.description - 1]
+            if packet.description != active:
+                output.extend(config.parameter_sets)
+                active = packet.description
+            at: int = packet.offset
+            end: int = at + packet.size
+            while at < end:
+                if end - at < config.length_bytes:
+                    raise ValueError("truncated AVC NAL length")
+                size: int = _nal_size(data, at, config.length_bytes, end - at - config.length_bytes)
+                at += config.length_bytes
+                _append_nal(data, at, size, output)
+                at += size
+    return output

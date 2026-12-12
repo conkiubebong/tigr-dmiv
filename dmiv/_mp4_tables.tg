@@ -1,0 +1,190 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._bmff import _Box, _find_child, _required_child, _u32
+
+
+class _Entries:
+    start: int
+    count: int
+    width: int
+    signed: bool
+
+    def __init__(self, start: int, count: int, width: int, signed: bool) -> None:
+        self.start = start
+        self.count = count
+        self.width = width
+        self.signed = signed
+
+
+def _entries(data: list[int], box: _Box, width: int, allow_signed: bool = False) -> _Entries:
+    if box.end - box.body < 8:
+        raise ValueError("truncated MP4 sample table")
+    flags: int = _u32(data, box.body)
+    signed: bool = allow_signed and flags == 0x01000000
+    if flags != 0 and not signed:
+        raise ValueError("unsupported MP4 sample table version or flags")
+    count: int = _u32(data, box.body + 4)
+    if box.end - box.body - 8 != count * width:
+        raise ValueError("invalid MP4 sample table count")
+    return _Entries(box.body + 8, count, width, signed)
+
+
+def _offset_table(data: list[int], samples: _Box) -> _Entries:
+    short: _Box = _find_child(data, samples, 0x7374636f) # stco
+    wide: _Box = _find_child(data, samples, 0x636f3634) # co64
+    if short.kind != 0 and wide.kind == 0:
+        return _entries(data, short, 4)
+    if wide.kind != 0 and short.kind == 0:
+        return _entries(data, wide, 8)
+    raise ValueError("MP4 sample table needs one chunk-offset table")
+
+
+class _Sizes:
+    count: int
+    start: int
+    bits: int
+    fixed: int
+
+    def __init__(self, count: int, start: int, bits: int, fixed: int) -> None:
+        self.count = count
+        self.start = start
+        self.bits = bits
+        self.fixed = fixed
+
+    def at(self, data: list[int], index: int) -> int:
+        if self.fixed != 0:
+            return self.fixed
+        if self.bits == 32:
+            return _u32(data, self.start + 4 * index)
+        if self.bits == 16:
+            return (data[self.start + 2 * index] << 8) | data[self.start + 2 * index + 1]
+        if self.bits == 8:
+            return data[self.start + index]
+        packed: int = data[self.start + index // 2]
+        return (packed >> 4) if index % 2 == 0 else (packed & 15)
+
+
+def _sample_sizes(data: list[int], samples: _Box, max_packets: int) -> _Sizes:
+    regular: _Box = _find_child(data, samples, 0x7374737a) # stsz
+    compact: _Box = _find_child(data, samples, 0x73747a32) # stz2
+    if (regular.kind == 0) == (compact.kind == 0):
+        raise ValueError("MP4 sample table needs one sample-size table")
+    if regular.kind != 0:
+        return _read_sizes(data, regular, max_packets)
+    return _read_sizes(data, compact, max_packets)
+
+
+def _read_sizes(data: list[int], sizes: _Box, max_packets: int) -> _Sizes:
+    if sizes.end - sizes.body < 12 or _u32(data, sizes.body) != 0:
+        raise ValueError("invalid MP4 sample-size header")
+    count: int = _u32(data, sizes.body + 8)
+    if count > max_packets:
+        raise ValueError("MP4 packet budget exceeded")
+    fixed: int = 0
+    bits: int = 32
+    if sizes.kind == 0x7374737a:
+        fixed = _u32(data, sizes.body + 4)
+    else:
+        bits = _u32(data, sizes.body + 4) # reserved 24 bits must be zero
+        if bits != 4 and bits != 8 and bits != 16:
+            raise ValueError("invalid compact MP4 sample-size width")
+    expected: int = 0 if fixed != 0 else (count * bits + 7) // 8
+    start: int = sizes.body + 12
+    if sizes.end - start != expected:
+        raise ValueError("invalid MP4 sample-size count")
+    return _Sizes(count, start, bits, fixed)
+
+
+def _chunk_map(data: list[int], samples: _Box, chunks: int, descriptions: int) -> _Entries:
+    box: _Box = _required_child(data, samples, 0x73747363) # stsc
+    table: _Entries = _entries(data, box, 12)
+    if (chunks == 0) != (table.count == 0):
+        raise ValueError("MP4 chunk map and offset count disagree")
+    previous: int = 0
+    for i in range(table.count):
+        at: int = table.start + 12 * i
+        first: int = _u32(data, at)
+        count: int = _u32(data, at + 4)
+        desc: int = _u32(data, at + 8)
+        if first <= previous or first > chunks or (i == 0 and first != 1) or count == 0 or desc == 0 or desc > descriptions:
+            raise ValueError("invalid MP4 sample-to-chunk entry")
+        previous = first
+    return table
+
+
+class _TimeRuns:
+    at: int
+    signed: bool
+    left: int
+    value: int
+    present: bool
+
+    def __init__(self, at: int, signed: bool, present: bool) -> None:
+        self.at = at
+        self.signed = signed
+        self.left = 0
+        self.value = 0
+        self.present = present
+
+    def take(self, data: list[int]) -> int:
+        if not self.present:
+            return 0
+        if self.left == 0:
+            self.left = _u32(data, self.at)
+            self.value = _u32(data, self.at + 4)
+            if self.signed and self.value > 2147483647:
+                self.value -= 4294967296
+            self.at += 8
+        self.left -= 1
+        return self.value
+
+
+def _time_runs(data: list[int], samples: _Box, count: int, composition: bool) -> _TimeRuns:
+    kind: int = 0x63747473 if composition else 0x73747473 # ctts, stts
+    box: _Box = _find_child(data, samples, kind)
+    if box.kind == 0:
+        if not composition:
+            raise ValueError("missing MP4 decode-time table")
+        return _TimeRuns(0, False, False)
+    table: _Entries = _entries(data, box, 8, composition)
+    remaining: int = count
+    for i in range(table.count):
+        repeat: int = _u32(data, table.start + 8 * i)
+        if repeat == 0 or repeat > remaining:
+            raise ValueError("invalid MP4 sample timing run")
+        remaining -= repeat
+    if remaining != 0:
+        raise ValueError("MP4 timing and sample counts disagree")
+    return _TimeRuns(table.start, table.signed, True)
+
+
+class _SyncSamples:
+    at: int
+    end: int
+    all: bool
+
+    def __init__(self, at: int, end: int, all_samples: bool) -> None:
+        self.at = at
+        self.end = end
+        self.all = all_samples
+
+    def take(self, data: list[int], number: int) -> bool:
+        if self.all:
+            return True
+        if self.at < self.end and _u32(data, self.at) == number:
+            self.at += 4
+            return True
+        return False
+
+
+def _sync_samples(data: list[int], samples: _Box, count: int) -> _SyncSamples:
+    box: _Box = _find_child(data, samples, 0x73747373) # stss
+    if box.kind == 0:
+        return _SyncSamples(0, 0, True)
+    table: _Entries = _entries(data, box, 4)
+    previous: int = 0
+    for i in range(table.count):
+        number: int = _u32(data, table.start + 4 * i)
+        if number <= previous or number > count:
+            raise ValueError("invalid MP4 sync sample number")
+        previous = number
+    return _SyncSamples(table.start, box.end, False)
