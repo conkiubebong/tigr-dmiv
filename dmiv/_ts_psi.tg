@@ -1,0 +1,212 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._media_input import _MediaInput
+from ._ts_packets import _TS_PACKET, _TS_PID_MASK, _TS_PUSI, _TsContinuity, _ts_discontinuity, _ts_header, _ts_payload_at, _ts_pid_bits, _ts_stride, _ts_sync_offset, _valid_ts_pid
+
+
+class MpegTsTrack:
+    """Elementary stream advertised in an MPEG-TS program map."""
+    program: int
+    pid: int
+    stream_type: int
+
+    def __init__(self, program: int, pid: int, stream_type: int) -> None:
+        self.program = program
+        self.pid = pid
+        self.stream_type = stream_type
+
+    def codec(self) -> str:
+        """Return the standard codec name when the stream type identifies it."""
+        if self.stream_type == 1:
+            return "mpeg1video"
+        if self.stream_type == 2:
+            return "mpeg2video"
+        if self.stream_type == 3 or self.stream_type == 4:
+            return "mpeg-audio"
+        if self.stream_type == 15:
+            return "aac-adts"
+        if self.stream_type == 17:
+            return "aac-latm"
+        if self.stream_type == 27:
+            return "h264"
+        if self.stream_type == 36:
+            return "hevc"
+        return "unknown"
+
+
+class MpegTsProgram:
+    """A program number and its ordered elementary stream table."""
+    program: int
+    _entries: list[int]
+
+    def __init__(self, program: int) -> None:
+        self.program = program
+        self._entries = []
+
+    def track_count(self) -> int:
+        """Return the number of streams in the program map."""
+        return len(self._entries) // 2
+
+    def track(self, index: int) -> MpegTsTrack:
+        """Read one stream by its zero-based program-map index."""
+        if index < 0 or index >= self.track_count():
+            raise ValueError("MPEG-TS track index is out of range")
+        return MpegTsTrack(self.program, self._entries[index * 2], self._entries[index * 2 + 1])
+
+
+def _check_crc(section: list[int], count: int) -> None:
+    crc: int = 0xffffffff
+    for i in range(count):
+        crc ^= section[i] << 24
+        for bit in range(8):
+            top: int = crc >> 31
+            crc = (crc << 1) & 0xffffffff
+            if top != 0:
+                crc ^= 0x04c11db7
+    if crc != 0:
+        raise ValueError("MPEG-TS program table CRC mismatch")
+
+
+class _TsSection:
+    buffer: list[int]
+    used: int
+    total: int
+    table: int
+
+    def __init__(self, table: int) -> None:
+        self.buffer = []
+        self.buffer.resize(4096)
+        self.used = 0
+        self.total = 0
+        self.table = table
+
+    def byte(self, value: int) -> bool:
+        self.buffer[self.used] = value
+        self.used += 1
+        if self.used == 3:
+            length: int = ((self.buffer[1] & 15) << 8) | self.buffer[2]
+            if self.buffer[0] == self.table:
+                if self.buffer[1] & 0xf0 != 0xb0 or length < 9 or length > 1021:
+                    raise ValueError("invalid MPEG-TS program section header or length")
+            elif self.table != 2 or length > 4093:
+                raise ValueError("invalid table on MPEG-TS program PID")
+            self.total = length + 3
+        return self.used == self.total
+
+    def match(self, program: int) -> int:
+        # Private sections may share the PMT PID. Their length still
+        # determines where the next program section begins.
+        if self.buffer[0] != self.table:
+            return -1
+        _check_crc(self.buffer, self.total)
+        if self.buffer[5] & 1 == 0:
+            return -1
+        if self.buffer[6] > self.buffer[7]:
+            raise ValueError("invalid MPEG-TS section numbering")
+        if self.table == 2:
+            if self.buffer[6] != 0 or self.buffer[7] != 0 or self.total < 16:
+                raise ValueError("invalid MPEG-TS program map")
+            if (self.buffer[3] << 8) | self.buffer[4] == program:
+                return 0
+            return -1
+        if (self.total - 12) % 4 != 0:
+            raise ValueError("invalid MPEG-TS program association entries")
+        for i in range(8, self.total - 4, 4):
+            number: int = (self.buffer[i] << 8) | self.buffer[i + 1]
+            if number != 0 and (program == 0 or number == program):
+                pid: int = ((self.buffer[i + 2] & 31) << 8) | self.buffer[i + 3]
+                if not _valid_ts_pid(pid):
+                    raise ValueError("invalid MPEG-TS program map PID")
+                return number * 8192 + pid
+        return -1
+
+
+def _section_bytes(source: _MediaInput, data: list[int], sec: _TsSection, at: int,
+                   end: int, new_section: bool, program: int) -> int:
+    while at < end:
+        value: int = source.octet(data, at)
+        if sec.used == 0 and (not new_section or value == 255):
+            break
+        if sec.byte(value):
+            match: int = sec.match(program)
+            if match >= 0:
+                return match
+            sec.used = 0
+            sec.total = 0
+        at += 1
+    return -1
+
+
+def _find_table(source: _MediaInput, data: list[int], stride: int, pid: int, sec: _TsSection, program: int) -> int:
+    sequence: _TsContinuity = _TsContinuity()
+    selected: int = _ts_pid_bits(pid)
+    for at in range(_ts_sync_offset(stride), source.size, stride):
+        head: int = _ts_header(source, data, at)
+        if head & _TS_PID_MASK != selected:
+            continue
+        end: int = at + _TS_PACKET
+        start: int = _ts_payload_at(source, data, at, head)
+        if not sequence.accept(source, data, head, start, end - start,
+                               _ts_discontinuity(source, data, at, start)):
+            continue
+        if head & _TS_PUSI != 0:
+            position: int = start + 1 + source.octet(data, start)
+            if position >= end:
+                raise ValueError("invalid MPEG-TS program section pointer")
+            if sec.used != 0:
+                prefix: int = _section_bytes(source, data, sec, start + 1, position, False, program)
+                if prefix >= 0:
+                    return prefix
+                if sec.used != 0:
+                    raise ValueError("MPEG-TS section was interrupted before its declared end")
+            result: int = _section_bytes(source, data, sec, position, end, True, program)
+            if result >= 0:
+                return result
+        elif sec.used != 0:
+            continued: int = _section_bytes(source, data, sec, start, end, False, program)
+            if continued >= 0:
+                return continued
+    raise ValueError("MPEG-TS program table or requested program was not found")
+
+
+def _read_es(entries: list[int], table: list[int], size: int) -> None:
+    end: int = size - 4
+    at: int = 12 + (((table[10] & 15) << 8) | table[11])
+    if at > end:
+        raise ValueError("MPEG-TS program descriptors exceed the table")
+    seen: list[int] = []
+    seen.resize(8192)
+    while at < end:
+        if end - at < 5:
+            raise ValueError("truncated MPEG-TS elementary stream entry")
+        length: int = ((table[at + 3] & 15) << 8) | table[at + 4]
+        pid: int = ((table[at + 1] & 31) << 8) | table[at + 2]
+        if length > end - (at + 5) or not _valid_ts_pid(pid) or seen[pid] != 0:
+            raise ValueError("invalid MPEG-TS elementary stream descriptors or PID")
+        seen[pid] = 1
+        entries.append(pid)
+        entries.append(table[at])
+        at += 5 + length
+
+
+def _ts_tracks(source: _MediaInput, data: list[int], program: int) -> MpegTsProgram:
+    stride: int = _ts_stride(source, data)
+    if program < 0 or program > 65535:
+        raise ValueError("MPEG-TS program must be 0..65535")
+    pat: _TsSection = _TsSection(0)
+    entry: int = _find_table(source, data, stride, 0, pat, program)
+    number: int = entry // 8192
+    pmt: _TsSection = _TsSection(2)
+    _find_table(source, data, stride, entry & 8191, pmt, number)
+    result: MpegTsProgram = MpegTsProgram(number)
+    _read_es(result._entries, pmt.buffer, pmt.total)
+    return result
+
+
+def mpegts_tracks(data: list[int], program: int = 0) -> MpegTsProgram:
+    """Read the initial current program map from MPEG-TS packets.
+
+    Pass a program number from 1 through 65535 or 0 for the first signaled
+    program. Tracks follow program-map order. Invalid PSI raises ValueError.
+    """
+    source: _MediaInput = _MediaInput(len(data))
+    return _ts_tracks(source, data, program)

@@ -8,6 +8,7 @@ class _Y4mSink:
     storage: list[list[int]]
     limit: int
     limit_error: str
+    used: int
 
     def __init__(self, limit: int, limit_error: str = "buffered Y4M exceeds its output budget") -> None:
         self.storage = []
@@ -15,23 +16,30 @@ class _Y4mSink:
         self.storage.append(output)
         self.limit = limit
         self.limit_error = limit_error
+        self.used = 0
 
     def append(self, octets: list[int], start: int, count: int) -> None:
         output: list[int] = self.storage[0]
-        at: int = len(output)
+        at: int = self.used
         if count > self.limit - at:
             raise ValueError(self.limit_error)
-        output.resize(at + count)
+        needed: int = at + count
+        if needed > len(output):
+            growth: int = len(output) + len(output) // 2
+            output.resize(max(needed, min(self.limit, max(4096, growth))))
         output.copy_from(octets, start, at, count)
+        self.used = needed
 
     def take(self) -> list[int]:
-        return self.storage.pop()
+        output: list[int] = self.storage.pop()
+        output.resize(self.used)
+        return output
 
     def span(self, source: _MediaInput, data: list[int], start: int, count: int) -> None:
         for i in range(start, start + count):
             octet: int = data[i]
             if octet < 0 or octet > 255:
-                raise ValueError("Y4M input contains a value outside the byte range")
+                raise ValueError("media input contains a value outside the byte range")
         self.append(data, start, count)
 
     def line(self, value: str) -> None:

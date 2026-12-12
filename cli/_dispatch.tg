@@ -10,6 +10,8 @@ from dmiv._screencap import decode_android_screencap
 from dmiv._search import ImageMatch, ImageSearchOptions, find_image_template, grayscale_image
 from dmiv._transforms import ImageRaster, crop_image, resize_image_area
 from dmiv._y4m_edit import Y4mEdit
+from dmiv._ts_pes import MpegTsPesIndex, MpegTsPesPacket
+from dmiv._ts_psi import MpegTsProgram, MpegTsTrack
 
 _HELP: int = 0
 _PROBE: int = 1
@@ -37,6 +39,9 @@ _AVC_DECODE: int = 22
 _Y4M_EDIT: int = 23
 _FLAC_DECODE: int = 24
 _H264_ENCODE: int = 25
+_TS_TRACKS: int = 26
+_TS_EXTRACT: int = 27
+_TS_PES: int = 28
 
 def first_argument(args: list[str]) -> int:
     # Source runs and native Windows builds include an executable slot.
@@ -68,6 +73,9 @@ def command(args: list[str], first: int) -> int:
         print("       dmiv image-over BACKGROUND FOREGROUND X Y OUTPUT")
         print("       dmiv packets FILE TRACK")
         print("       dmiv avc-extract FILE TRACK OUTPUT")
+        print("       dmiv ts-tracks INPUT.ts [PROGRAM]")
+        print("       dmiv ts-pes INPUT.ts PID")
+        print("       dmiv ts-extract INPUT.ts PID OUTPUT")
         print("       dmiv h264-decode INPUT OUTPUT FPS_NUM FPS_DEN")
         print("       dmiv h264-encode INPUT.y4m OUTPUT.h264 [--keyint FRAMES]")
         print("       dmiv avc-decode INPUT TRACK OUTPUT FPS_NUM FPS_DEN")
@@ -132,6 +140,12 @@ def command(args: list[str], first: int) -> int:
         return _PACKETS
     if len(args) == first + 4 and args[first] == "avc-extract":
         return _AVC_EXTRACT
+    if (len(args) == first + 2 or len(args) == first + 3) and args[first] == "ts-tracks":
+        return _TS_TRACKS
+    if len(args) == first + 3 and args[first] == "ts-pes":
+        return _TS_PES
+    if len(args) == first + 4 and args[first] == "ts-extract":
+        return _TS_EXTRACT
     if len(args) == first + 5 and args[first] == "h264-decode":
         return _H264_DECODE
     if len(args) == first + 6 and args[first] == "avc-decode":
@@ -415,6 +429,32 @@ def track_number(value: str) -> int:
     return _parse_index(value, "MP4 track index")
 
 
+def ts_program_number(args: list[str], first: int) -> int:
+    if len(args) == first + 2:
+        return 0
+    return _parse_index(args[first + 2], "MPEG-TS program")
+
+
+def ts_pid_number(value: str) -> int:
+    return _parse_index(value, "MPEG-TS PID")
+
+
+def print_ts_tracks(program: MpegTsProgram) -> None:
+    for i in range(program.track_count()):
+        track: MpegTsTrack = program.track(i)
+        codec: str = track.codec()
+        print('{"program":' + str(track.program) + ',"pid":' + str(track.pid)
+              + ',"stream_type":' + str(track.stream_type) + ',"codec":"' + codec + '"}')
+
+
+def print_ts_pes(index: MpegTsPesIndex) -> None:
+    for i in range(index.packet_count()):
+        packet: MpegTsPesPacket = index.packet(i)
+        print('{"pid":' + str(index.pid) + ',"offset":' + str(packet.offset)
+              + ',"size":' + str(packet.size) + ',"pts_90k":' + _optional_unsigned(packet.pts)
+              + ',"dts_90k":' + _optional_unsigned(packet.dts) + '}')
+
+
 def gif_frame_number(value: str) -> int:
     return _parse_index(value, "GIF frame index")
 
@@ -562,7 +602,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             remux: Callable[[str, str, bool], None], write_bmp: Callable[[str, str], None],
             store_raster: Callable[[ImageRaster, str], None], decode_h264: Callable[[str, int, str, int, int], None],
             edit_y4m: Callable[[str, str, Y4mEdit], None], decode_flac: Callable[[str, str], None],
-            encode_h264: Callable[[str, str, int], None]) -> int:
+            encode_h264: Callable[[str, str, int], None], inspect_ts: Callable[[str, int, bool], None],
+            export_ts: Callable[[str, int, str], None]) -> int:
     first: int = first_argument(args)
     action: int = command(args, first)
     if action == _HELP:
@@ -597,6 +638,12 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             packets(args[first + 1], track)
         elif action == _AVC_EXTRACT:
             export_avc(args[first + 1], track_number(args[first + 2]), args[first + 3])
+        elif action == _TS_TRACKS:
+            inspect_ts(args[first + 1], ts_program_number(args, first), False)
+        elif action == _TS_PES:
+            inspect_ts(args[first + 1], ts_pid_number(args[first + 2]), True)
+        elif action == _TS_EXTRACT:
+            export_ts(args[first + 1], ts_pid_number(args[first + 2]), args[first + 3])
         elif action == _H264_DECODE or action == _AVC_DECODE:
             _decode_h264(args, first, action, decode_h264)
         elif action == _Y4M_EDIT:

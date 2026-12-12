@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._media_stream import _PagedMediaInput
+from ._stream import _COPY_BYTES
+from ._ts_packets import _TS_PACKET
+from ._ts_pes import MpegTsPesIndex, _TS_PES_BUDGET, _extract_ts, _ts_pes_packets
+from ._ts_psi import MpegTsProgram, _ts_tracks
+from ._y4m_stream import _FileY4mSink
+
+
+_TS_PAGE: int = _TS_PACKET * 4096
+_TS_EXTRACT_BUFFER: int = _TS_PAGE + _COPY_BYTES
+
+
+def _read_ts_tracks(file: int, size: int, buffer: int, program: int,
+                    read: Callable[[int, int, int, int], None]) -> MpegTsProgram:
+    source: _PagedMediaInput = _PagedMediaInput(file, size, buffer, read, _TS_PAGE)
+    empty: list[int] = []
+    return _ts_tracks(source, empty, program)
+
+
+def _write_ts_es(file: int, output: int, size: int, buffer: int, pid: int,
+                 read: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
+    source: _PagedMediaInput = _PagedMediaInput(file, size, buffer, read, _TS_PAGE)
+    sink: _FileY4mSink = _FileY4mSink(output, buffer + _TS_PAGE, write)
+    empty: list[int] = []
+    _extract_ts(source, empty, pid, sink)
+    sink.flush()
+
+
+def _read_ts_pes(file: int, size: int, buffer: int, pid: int,
+                 read: Callable[[int, int, int, int], None]) -> MpegTsPesIndex:
+    source: _PagedMediaInput = _PagedMediaInput(file, size, buffer, read, _TS_PAGE)
+    empty: list[int] = []
+    return _ts_pes_packets(source, empty, pid, _TS_PES_BUDGET)

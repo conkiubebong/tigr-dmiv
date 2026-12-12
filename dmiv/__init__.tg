@@ -21,6 +21,8 @@ from ._vendor.tiff import TiffImage, TiffInfo, decode_tiff, probe_tiff
 
 from ._h264_frames import h264_annexb_y4m, mp4_avc_y4m
 from ._h264_encode import y4m_h264_annexb
+from ._ts_pes import MpegTsPesIndex, MpegTsPesPacket, mpegts_extract, mpegts_pes_packets
+from ._ts_psi import MpegTsProgram, MpegTsTrack, mpegts_tracks
 from ._y4m_edit import Y4mEdit, y4m_edit
 from ._flac_meta import FlacInfo, probe_flac
 from ._flac_wave import flac_to_wave

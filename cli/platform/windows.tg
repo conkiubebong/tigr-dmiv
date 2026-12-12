@@ -3,6 +3,10 @@ import mem
 from dmiv._flac_stream import _seekable_flac_probe, _write_flac_wave
 from dmiv._h264_stream import _write_h264_y4m
 from dmiv._h264_encode_stream import _H264_ENCODE_BUFFER_BYTES, _write_y4m_avc
+from dmiv._ts_stream import _TS_EXTRACT_BUFFER, _TS_PAGE, _read_ts_pes, _read_ts_tracks, _write_ts_es
+from dmiv._ts_pes import MpegTsPesIndex
+from dmiv._ts_psi import MpegTsProgram
+from _dispatch import print_ts_pes, print_ts_tracks
 from dmiv._y4m_edit import Y4mEdit
 from dmiv._y4m_stream import _Y4M_EDIT_BUFFER_BYTES, _write_y4m_edit
 from dmiv._image import _RasterOutput
@@ -247,6 +251,48 @@ def h264_decode_file(path: str, track: int, target: str, numerator: int, denomin
                 _write_h264_y4m(source, output.handle, size, buffer, track, numerator, denominator, _read_exact, _write_exact)
                 if _input_size(source, buffer) != size:
                     raise ValueError("source size changed during H.264 decoding")
+                output.publish()
+            finally:
+                output.discard()
+        finally:
+            mem.free(buffer)
+    finally:
+        _close(source)
+
+
+def inspect_ts_file(path: str, number: int, pes: bool) -> None:
+    source: int = _open_input(path)
+    try:
+        buffer: int = mem.alloc(_TS_PAGE)
+        try:
+            size: int = _input_size(source, buffer)
+            if pes:
+                index: MpegTsPesIndex = _read_ts_pes(source, size, buffer, number, _read_exact)
+                if _input_size(source, buffer) != size:
+                    raise ValueError("source size changed during MPEG-TS indexing")
+                print_ts_pes(index)
+            else:
+                table: MpegTsProgram = _read_ts_tracks(source, size, buffer, number, _read_exact)
+                if _input_size(source, buffer) != size:
+                    raise ValueError("source size changed during MPEG-TS probe")
+                print_ts_tracks(table)
+        finally:
+            mem.free(buffer)
+    finally:
+        _close(source)
+
+
+def ts_extract_file(path: str, pid: int, target: str) -> None:
+    source: int = _open_input(path)
+    try:
+        buffer: int = mem.alloc(_TS_EXTRACT_BUFFER)
+        try:
+            size: int = _input_size(source, buffer)
+            output: _Output = _Output(target)
+            try:
+                _write_ts_es(source, output.handle, size, buffer, pid, _read_exact, _write_exact)
+                if _input_size(source, buffer) != size:
+                    raise ValueError("source size changed during MPEG-TS extraction")
                 output.publish()
             finally:
                 output.discard()

@@ -5,6 +5,8 @@ from dmiv import matroska_track_packets, mp4_avc_annexb, mp4_faststart, mp4_to_m
 from dmiv._flac_wave import flac_to_wave
 from dmiv._h264_frames import h264_annexb_y4m, mp4_avc_y4m
 from dmiv._h264_encode import y4m_h264_annexb
+from dmiv._ts_pes import MpegTsPesIndex, mpegts_extract, mpegts_pes_packets
+from dmiv._ts_psi import MpegTsProgram, mpegts_tracks
 from dmiv._y4m_edit import Y4mEdit, y4m_edit
 from dmiv._ebml import _has_ebml_signature
 from dmiv._image import _RasterOutput, _pnm_bytes, _pnm_header
@@ -13,6 +15,7 @@ from dmiv._probe import _read_local_file
 from _dispatch import _AVC_EXTRACT, _FASTSTART, _GIF_ENCODE, _GIF_FRAME, _HELP, _IMAGE_DECODE, _IMAGE_ENCODE, _IMAGE_FIND, _IMAGE_MATCH, _INVALID, _PACKETS, _PNG_ENCODE, _TIFF_PAGE, command, decode_file, decode_gif_file, decode_tiff_file, encode_file, encode_gif_files, encode_png_file, first_argument, gif_frame_number, print_gif_frame, print_matroska_packets, print_packets, print_tiff_page, probe, tiff_page_number, track_number, transform_file
 from _dispatch import _AVC_DECODE, _H264_DECODE, _BMP_ENCODE, H264DecodeRequest, h264_decode_request, _REMUX_MKV, encode_bmp_file, image_find_file, uses_image_transform
 from _dispatch import _FLAC_DECODE, _H264_ENCODE, _Y4M_EDIT, h264_keyint, y4m_edit_options
+from _dispatch import _TS_EXTRACT, _TS_PES, _TS_TRACKS, print_ts_pes, print_ts_tracks, ts_pid_number, ts_program_number
 
 def faststart_file(path: str, target: str) -> None:
     if fs.exists(target):
@@ -110,6 +113,26 @@ def remux_mkv_file(path: str, target: str, media_clock: bool) -> None:
     fs.write_bytes(target, output)
 
 
+def _ts_tracks_file(path: str, program: int) -> None:
+    data: list[int] = _read_local_file(path)
+    table: MpegTsProgram = mpegts_tracks(data, program)
+    print_ts_tracks(table)
+
+
+def _ts_pes_file(path: str, pid: int) -> None:
+    data: list[int] = _read_local_file(path)
+    index: MpegTsPesIndex = mpegts_pes_packets(data, pid)
+    print_ts_pes(index)
+
+
+def _ts_extract_file(path: str, pid: int, target: str) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    result: list[int] = mpegts_extract(data, pid)
+    _publish_bytes(target, result)
+
+
 def _publish_octets(encoded: bytearray, target: str) -> None:
     output: list[int] = []
     output.resize(len(encoded))
@@ -195,6 +218,12 @@ def main(args: list[str]) -> int:
                 print_packets(mp4_track_packets(data, track))
         elif action == _AVC_EXTRACT:
             avc_extract_file(args[first + 1], track_number(args[first + 2]), args[first + 3])
+        elif action == _TS_TRACKS:
+            _ts_tracks_file(args[first + 1], ts_program_number(args, first))
+        elif action == _TS_PES:
+            _ts_pes_file(args[first + 1], ts_pid_number(args[first + 2]))
+        elif action == _TS_EXTRACT:
+            _ts_extract_file(args[first + 1], ts_pid_number(args[first + 2]), args[first + 3])
         elif action == _H264_DECODE or action == _AVC_DECODE:
             _decode_h264(args, first, action)
         elif action == _Y4M_EDIT:

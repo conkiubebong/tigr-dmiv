@@ -23,6 +23,9 @@ daomai build --release --strict --path . cli/linux.tg -o out/dmiv
 ./out/dmiv packets video.webm 0
 ./out/dmiv remux-mkv movie.mp4 movie.mkv
 ./out/dmiv avc-extract movie.mp4 0 video.h264
+./out/dmiv ts-tracks broadcast.ts
+./out/dmiv ts-pes broadcast.ts 512
+./out/dmiv ts-extract broadcast.ts 512 video.h264
 ./out/dmiv avc-decode movie.mp4 0 video.y4m 30000 1001
 ./out/dmiv flac-decode recording.flac recording.wav
 ./out/dmiv y4m-edit video.y4m clip.y4m --trim 24 48 --crop 32 16 640 360 --flip-v
@@ -80,6 +83,9 @@ Build with the checkout on the import path or place the complete `dmiv/` directo
 - `mp4_avc_annexb(data, track_index=0)` returns an AVC elementary stream in a new list of octets. It preserves the NAL units in decode order. Invalid tracks and malformed NAL lengths raise `ValueError`.
 - `probe_matroska(data)` returns `MatroskaInfo` and its `MatroskaTrack` entries in container order. Track metadata includes the EBML track number, codec ID, codec private byte span, coded width and height, audio sample rate rounded to Hz, channel count, codec delay and default frame duration.
 - `matroska_track_packets(data, track_index, max_packets=2000000)` returns a `MatroskaPacketIndex` with byte spans and presentation metadata in storage order. Each `MatroskaPacket` has `has_pts`, `pts_ns`, `duration_ns` and `discard_padding_ns`; a missing frame duration is −1. Malformed selected blocks and exceeded budgets raise `ValueError`.
+- `mpegts_tracks(data, program=0)` returns a `MpegTsProgram` with the initial program map. Use its `track_count()` and `track(index)` methods to read PID, stream type and codec label in map order.
+- `mpegts_pes_packets(data, pid, max_packets=1048576)` returns a `MpegTsPesIndex` with `packet_count()` and `packet(index)`. Each `MpegTsPesPacket` records the packet's transport sync offset, elementary byte count and raw 33-bit PTS and DTS at 90 kHz. Absent timestamps are −1.
+- `mpegts_extract(data, pid, max_output=67108864)` returns compressed elementary bytes for one PID. All MPEG-TS functions accept 188-, 192- and 204-byte packets and reject malformed selected structures or exceeded budgets with `ValueError`.
 - `mp4_to_matroska(data, media_clock=False, max_output=134217728)` returns a new Matroska byte list from supported video, AAC-LC, Opus and FLAC tracks. It borrows the MP4/MOV input and raises `ValueError` on unsupported structures or exhausted budgets.
 
 WAVE duration is derived for basic PCM, extensible integer PCM and IEEE float. Native FLAC probing reads sample rate, channels, bit depth and the declared sample count. ISO BMFF reports media-clock duration from track headers. Reported track duration omits edit-list effects and fragment durations. JPEG and PNG probe output contains an `image` object with the fields above. PNG probing validates the signature and IHDR without decoding pixels. See the [capability matrix](CAPABILITIES.md) for supported operations and verification.
@@ -157,6 +163,30 @@ The x64 Windows and Linux builds index movie and fragment metadata and reuse one
 `dmiv probe video.webm` reports the document type, segment clock scale, stored segment duration, and video, audio or subtitle track metadata. `dmiv packets video.webm 0` selects a track by zero-based entry position. It emits newline-delimited JSON with a track record, an optional `codec_private` span, and one packet per stored frame. Packet offsets address the original compressed payload. Presentation timestamps and durations are integer nanoseconds, with `timescale` set to 1,000,000,000. DTS is null. A laced frame after the first has a timestamp when the track declares a default frame duration. Unknown clocks use null. The index includes keyframe, invisible, discardable and signed discard padding fields.
 
 The reader handles the first Segment, including unknown-size Segments and Clusters, SimpleBlock and BlockGroup, and unlaced, Xiph, fixed-size and EBML lacing. TrackTimestampScale and CodecDelay contribute to the presentation clock. A BlockGroup supplies explicit duration for a single-frame block. The parser caps the index at two million packets and rejects packet indexing for tracks with content compression or encryption. The Windows and Linux x64 CLI reads metadata and headers using a 16 KiB page and seeks across payloads. The portable entry loads the file into memory. Cue-based seeking, muxing and codec-specific side data are outside this packet interface. [EBML specification](https://www.rfc-editor.org/rfc/rfc8794.html) · [Matroska specification](https://www.rfc-editor.org/rfc/rfc9559.html)
+
+## MPEG transport streams
+
+`dmiv ts-tracks broadcast.ts [PROGRAM]` lists the initial current PAT/PMT
+mapping as newline-delimited JSON. A program of zero or an omitted argument
+selects the first signaled program. Use the decimal PID from that output with
+`ts-pes` to inspect its PES units or with `ts-extract` to copy its compressed
+payload. The same commands accept M2TS framing and 204-byte packets with a
+parity trailer. The parser strips M2TS arrival stamps and parity trailers
+while preserving the elementary bitstream.
+
+`ts-pes` reports the sync-byte position of the packet that starts each PES
+unit, the byte count and raw `pts_90k` and `dts_90k` fields. Missing clocks
+are null and signaled values wrap at 2³³. Each record describes a PES unit,
+which can contain several compressed frames. The output index is capped at
+1,048,576 records.
+
+Windows and Linux x64 scan buffered packet pages and write elementary output
+in blocks with exclusive publication. The portable CLI reads the local file
+into memory and caps extracted output at 64 MiB. The supported inputs are
+aligned, unscrambled local files. The parser rejects unexplained continuity
+gaps on the selected PID and honors signaled restarts at PES boundaries.
+Network ingest, forward-error correction and program-map changes over time
+are outside this path. [MPEG-2 Systems](https://www.itu.int/rec/T-REC-H.222.0/)
 
 ## Remux MP4 or MOV to Matroska
 

@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._media_input import _MediaInput
+
+_TS_PACKET: int = 188
+_TS_PUSI: int = 0x4000
+_TS_PID_MASK: int = 0x00ff1f00
+
+
+def _ts_sync_offset(stride: int) -> int:
+    return 4 if stride == 192 else 0
+
+
+def _has_ts_stride(source: _MediaInput, data: list[int], stride: int) -> bool:
+    if source.size < stride or source.size % stride != 0:
+        return False
+    sync: int = _ts_sync_offset(stride)
+    for i in range(min(8, source.size // stride)):
+        if source.octet(data, sync + i * stride) != 0x47:
+            return False
+    return True
+
+
+def _ts_stride(source: _MediaInput, data: list[int]) -> int:
+    if _has_ts_stride(source, data, _TS_PACKET):
+        return _TS_PACKET
+    if _has_ts_stride(source, data, 192):
+        return 192
+    if _has_ts_stride(source, data, 204):
+        return 204
+    raise ValueError("expected complete 188-, 192- or 204-byte MPEG-TS packets")
+
+
+def _valid_ts_pid(pid: int) -> bool:
+    return 16 <= pid and pid < 8191
+
+
+def _ts_header(source: _MediaInput, data: list[int], at: int) -> int:
+    head: int = source.le32(data, at)
+    if head & 255 != 0x47:
+        raise ValueError("MPEG-TS packet sync was lost")
+    return head
+
+
+def _ts_pid_bits(pid: int) -> int:
+    return ((pid & 255) << 16) | ((pid >> 8) << 8)
+
+
+def _ts_payload_at(source: _MediaInput, data: list[int], at: int, head: int) -> int:
+    if head & 0xc0008000 != 0:
+        raise ValueError("selected MPEG-TS packet is scrambled or marked damaged")
+    mode: int = (head >> 28) & 3
+    if mode == 1:
+        return at + 4
+    if mode == 0:
+        raise ValueError("reserved MPEG-TS adaptation mode")
+    length: int = source.octet(data, at + 4)
+    if (mode == 2 and (length != 183 or head & _TS_PUSI != 0)) or (mode == 3 and length > 182):
+        raise ValueError("invalid MPEG-TS adaptation field length")
+    return at + 5 + length
+
+
+def _ts_discontinuity(source: _MediaInput, data: list[int], at: int, payload: int) -> bool:
+    return payload > at + 5 and (source.octet(data, at + 5) & 128) != 0
+
+
+class _TsContinuity:
+    last: int
+    previous_payload: int
+    previous_count: int
+    previous_start: bool
+    duplicated: bool
+    restart: bool
+
+    def __init__(self) -> None:
+        self.last = -1
+        self.previous_payload = 0
+        self.previous_count = 0
+        self.previous_start = False
+        self.duplicated = False
+        self.restart = False
+
+    def accept(self, source: _MediaInput, data: list[int], head: int, payload: int,
+               count: int, discontinuity: bool) -> bool:
+        """Accept a new payload, ignore one repeated copy, or reject damaged order."""
+        if count == 0:
+            if discontinuity:
+                self.restart = True
+            return False
+        cc: int = (head >> 24) & 15
+        start: bool = head & _TS_PUSI != 0
+        if self.last >= 0 and not self.restart and cc == self.last and start == self.previous_start and count == self.previous_count:
+            # Stage the earlier payload once. Alternating loads can reload
+            # two input pages for every byte when the duplicate straddles them.
+            previous: list[int] = []
+            source.copy_chunk(data, self.previous_payload, count, previous)
+            equal: bool = True
+            for i in range(count):
+                if source.octet(data, payload + i) != previous[i]:
+                    equal = False
+                    break
+            if equal:
+                if self.duplicated:
+                    raise ValueError("MPEG-TS payload was repeated more than once")
+                self.duplicated = True
+                return False
+        if discontinuity:
+            self.restart = True
+        if self.last >= 0 and not self.restart and cc != (self.last + 1) & 15:
+            raise ValueError("MPEG-TS continuity counter gap on selected PID")
+        if self.restart and not start:
+            raise ValueError("MPEG-TS discontinuity inside selected payload unit")
+        self.restart = False
+        self.last = cc
+        self.previous_payload = payload
+        self.previous_count = count
+        self.previous_start = start
+        self.duplicated = False
+        return True

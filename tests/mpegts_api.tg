@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from dmiv import MpegTsPesIndex, MpegTsPesPacket, mpegts_extract, mpegts_pes_packets
+
+
+def _packet(data: list[int], start: int, counter: int, sample: int) -> None:
+    # Adaptation stuffing leaves room for a 9-byte PES header and one byte.
+    data[start] = 0x47
+    data[start + 1] = 0x41
+    data[start + 2] = 0
+    data[start + 3] = 0x30 | counter
+    data[start + 4] = 173
+    for i in range(start + 6, start + 178):
+        data[i] = 255
+    data[start + 180] = 1
+    data[start + 181] = 0xe0
+    data[start + 183] = 4
+    data[start + 184] = 0x80
+    data[start + 187] = sample
+
+
+def _checks() -> None:
+    multiplex: list[int] = []
+    multiplex.resize(376)
+    _packet(multiplex, 0, 15, 219)
+    _packet(multiplex, 188, 0, 37)
+    exact: list[int] = mpegts_extract(multiplex, 256, 2)
+    assert len(exact) == 2 and exact[0] == 219 and exact[1] == 37
+    index: MpegTsPesIndex = mpegts_pes_packets(multiplex, 256, 2)
+    assert index.pid == 256 and index.packet_count() == 2
+    second: MpegTsPesPacket = index.packet(1)
+    assert second.offset == 188 and second.size == 1 and second.pts == -1 and second.dts == -1
+    errors: int = 0
+    try:
+        too_short: list[int] = mpegts_extract(multiplex, 256, 1)
+    except ValueError:
+        errors += 1
+    try:
+        limited: MpegTsPesIndex = mpegts_pes_packets(multiplex, 256, 1)
+    except ValueError:
+        errors += 1
+    try:
+        out_of_range: MpegTsPesPacket = index.packet(2)
+    except ValueError:
+        errors += 1
+    multiplex[375] = 256
+    try:
+        malformed: list[int] = mpegts_extract(multiplex, 256)
+    except ValueError:
+        errors += 1
+    assert errors == 4
+    print("PASS MPEG-TS public API and output budgets")
+
+
+_checks()
