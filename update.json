@@ -1,6 +1,6 @@
 {
   "name": "tigr-dmiv",
-  "description": "Optimized bit-exact mono WAVE resampling on x64, with portable Tigr DMIV module and CLI archives.",
+  "description": "Bit-exact G.711 A-law and mu-law WAVE conversion, RF64 and reusable packed byte buffers, with Tigr module and portable CLI archives.",
   "imports": [
     "dmiv"
   ],
@@ -24,7 +24,13 @@
       "sha256": "5ce8166c738d18cb5e3221d678e00d0e8d38fdf8c7f755ec0f7efe5b4271291e",
       "date": "2026-12-13",
       "dependencies": {}
+    },
+    "v0.1.2": {
+      "url": "https://github.com/conkiubebong/tigr-dmiv/releases/download/v0.1.2/tigr-dmiv-v0.1.2.zip",
+      "sha256": "ef4f7e16930c21e02e214f6d76f81fb76ae76f00ae76d7c055d96c4acb7ef176",
+      "date": "2026-12-13",
+      "dependencies": {}
     }
   },
-  "latest": "v0.1.1"
+  "latest": "v0.1.2"
 }
