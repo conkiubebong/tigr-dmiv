@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from ._g711 import _G711_ENCODE_SIZE, _g711_decoder_table, _g711_encoder_table
+from ._g711_wave import _G711_MAX_OUTPUT, _G711Job, _g711_wav_job, _g711_wave_error
+from ._wave_input import _WaveChunks, _read_wave_chunks
+from ._media_stream import _PagedMediaInput
+
+
+_G711_BLOCK: int = 65536
+_G711_BUFFER: int = 2 * _G711_BLOCK + _G711_ENCODE_SIZE
+
+
+def _decode_g711_block(buffer: int, table: int, count: int) -> None:
+    # Input sits in the upper half of the output span. A forward expansion
+    # cannot reach an unread codeword. All offsets are within the arena.
+    source: i64 = i64(buffer).wrapping_add(i64(count))
+    output: i64 = i64(buffer)
+    lookup: i64 = i64(table)
+    groups: int = count // 4
+    for _ in range(groups):
+        codes: int = mem.read_u32(int(source))
+        a: int = mem.read_u16(int(lookup.wrapping_add(i64(2 * (codes & 255)))))
+        b: int = mem.read_u16(int(lookup.wrapping_add(i64(2 * ((codes >> 8) & 255)))))
+        c: int = mem.read_u16(int(lookup.wrapping_add(i64(2 * ((codes >> 16) & 255)))))
+        d: int = mem.read_u16(int(lookup.wrapping_add(i64(2 * (codes >> 24)))))
+        mem.write_u32(int(output), a | (b << 16))
+        mem.write_u32(int(output.wrapping_add(i64(4))), c | (d << 16))
+        source = source.wrapping_add(i64(4))
+        output = output.wrapping_add(i64(8))
+    for _2 in range(count & 3):
+        index: int = mem.read_u8(int(source))
+        word: int = mem.read_u16(int(lookup.wrapping_add(i64(2 * index))))
+        mem.write_u16(int(output), word)
+        source = source.wrapping_add(i64(1))
+        output = output.wrapping_add(i64(2))
+
+
+def _encode_g711_block(buffer: int, table: int, count: int) -> None:
+    # Shrink in place, reading all four PCM words before each store.
+    source: i64 = i64(buffer)
+    output: i64 = i64(buffer)
+    lookup: i64 = i64(table)
+    groups: int = count // 4
+    for _ in range(groups):
+        first: int = mem.read_u32(int(source))
+        second: int = mem.read_u32(int(source.wrapping_add(i64(4))))
+        a: int = mem.read_u8(int(lookup.wrapping_add(i64(((first >> 2) & 0x3fff) ^ 8192))))
+        b: int = mem.read_u8(int(lookup.wrapping_add(i64((first >> 18) ^ 8192))))
+        c: int = mem.read_u8(int(lookup.wrapping_add(i64(((second >> 2) & 0x3fff) ^ 8192))))
+        d: int = mem.read_u8(int(lookup.wrapping_add(i64((second >> 18) ^ 8192))))
+        mem.write_u32(int(output), a | (b << 8) | (c << 16) | (d << 24))
+        source = source.wrapping_add(i64(8))
+        output = output.wrapping_add(i64(4))
+    for _2 in range(count & 3):
+        rank: int = (mem.read_u16(int(source)) >> 2) ^ 8192
+        mem.write_u8(int(output), mem.read_u8(int(lookup.wrapping_add(i64(rank)))))
+        source = source.wrapping_add(i64(2))
+        output = output.wrapping_add(i64(1))
+
+
+def _write_wave_g711(source: int, target: int, size: int, buffer: int, encode_law: int,
+                     read: Callable[[int, int, int, int], None],
+                     write: Callable[[int, int, int], None]) -> None:
+    parser: _PagedMediaInput = _PagedMediaInput(source, size, buffer, read, 8192)
+    empty: list[int] = []
+    chunks: _WaveChunks = _read_wave_chunks(parser, empty)
+    job: _G711Job = _g711_wav_job(parser, empty, chunks, encode_law, _G711_MAX_OUTPUT)
+    if job.output_bytes < 0:
+        _g711_wave_error(-job.output_bytes)
+    mem.write_u8s(buffer, job.header, 0, len(job.header))
+    write(target, buffer, len(job.header))
+    table: int = buffer + 2 * _G711_BLOCK
+    first: int = job.payload_at
+    samples: int = job.samples
+    if encode_law == 0:
+        decode: list[int] = _g711_decoder_table(job.law)
+        for word in range(256):
+            mem.write_u16(table + 2 * word, decode[word])
+        for at in range(0, samples, _G711_BLOCK):
+            count: int = min(_G711_BLOCK, samples - at)
+            read(source, buffer + count, first + at, count)
+            _decode_g711_block(buffer, table, count)
+            write(target, buffer, 2 * count)
+    else:
+        encode: bytearray = _g711_encoder_table(job.law)
+        for index in range(_G711_ENCODE_SIZE):
+            mem.write_u8(table + index, int(encode[index]))
+        for index2 in range(0, samples, _G711_BLOCK):
+            size2: int = min(_G711_BLOCK, samples - index2)
+            read(source, buffer, first + 2 * index2, 2 * size2)
+            _encode_g711_block(buffer, table, size2)
+            write(target, buffer, size2)
+        if job.padding != 0:
+            mem.write_u8(buffer, 0)
+            write(target, buffer, 1)

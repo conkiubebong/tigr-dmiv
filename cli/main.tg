@@ -4,7 +4,8 @@ import sys
 from dmiv import matroska_track_packets, mp4_avc_annexb, mp4_faststart, mp4_to_matroska, mp4_track_packets
 from dmiv._flac_wave import flac_to_wave
 from dmiv._flac_encode import wave_to_flac
-from dmiv import wav_resample
+from dmiv import g711_to_wave, wav_resample, wave_to_g711
+from dmiv._g711 import _g711_law
 from dmiv._h264_frames import h264_annexb_y4m, mp4_avc_y4m
 from dmiv._h264_encode import y4m_h264_annexb
 from dmiv._ts_pes import MpegTsPesIndex, mpegts_extract, mpegts_pes_packets
@@ -23,7 +24,7 @@ from dmiv._probe import _read_local_file
 from _dispatch import _AVC_EXTRACT, _FASTSTART, _GIF_ENCODE, _GIF_FRAME, _HELP, _IMAGE_DECODE, _IMAGE_ENCODE, _IMAGE_FIND, _IMAGE_MATCH, _INVALID, _PACKETS, _PNG_ENCODE, _TIFF_PAGE, command, decode_file, decode_gif_file, decode_tiff_file, encode_file, encode_gif_files, encode_png_file, first_argument, gif_frame_number, print_gif_frame, print_matroska_packets, print_packets, print_tiff_page, probe, tiff_page_number, track_number, transform_file
 from _dispatch import _AVC_DECODE, _H264_DECODE, _BMP_ENCODE, H264DecodeRequest, h264_decode_request, _REMUX_MKV, encode_bmp_file, image_find_file, uses_image_transform
 from _dispatch import _FLAC_DECODE, _FLAC_ENCODE, _H264_ENCODE, _Y4M_EDIT, h264_keyint, y4m_edit_options
-from _dispatch import _Y4M_TRANSITION, y4m_transition_options
+from _dispatch import _G711_DECODE, _G711_ENCODE, _Y4M_TRANSITION, y4m_transition_options
 from _dispatch import _MUX_MKV, _WAV_TRANSITION, _WAV_RESAMPLE, wav_transition_options, wav_resample_rate
 from _dispatch import _HLS_VOD, _REMUX_TS, _TS_EXTRACT, _TS_PES, _TS_TRACKS, hls_media_name, hls_require_new, hls_segment_ms, print_ts_pes, print_ts_tracks, ts_pid_number, ts_program_number
 from _dispatch import _REMUX_MP4, remux_mp4_program
@@ -142,6 +143,23 @@ def _encode_flac_file(path: str, target: str) -> None:
     data: list[int] = _read_local_file(path)
     output: list[int] = wave_to_flac(data)
     _publish_bytes(target, output)
+
+def _encode_g711_file(path: str, target: str, law: str) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    _g711_law(law)
+    data: list[int] = _read_local_file(path)
+    output: list[int] = wave_to_g711(data, law)
+    _publish_bytes(target, output)
+
+
+def _decode_g711_file(path: str, target: str) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    output: list[int] = g711_to_wave(data)
+    _publish_bytes(target, output)
+
 
 def _resample_wave_file(path: str, target: str, rate: int) -> None:
     if fs.exists(target):
@@ -320,6 +338,10 @@ def main(args: list[str]) -> int:
             _decode_flac_file(args[first + 1], args[first + 2])
         elif action == _FLAC_ENCODE:
             _encode_flac_file(args[first + 1], args[first + 2])
+        elif action == _G711_ENCODE:
+            _encode_g711_file(args[first + 1], args[first + 2], args[first + 4])
+        elif action == _G711_DECODE:
+            _decode_g711_file(args[first + 1], args[first + 2])
         elif action == _WAV_RESAMPLE:
             _resample_wave_file(args[first + 1], args[first + 2], wav_resample_rate(args[first + 4]))
         elif action == _H264_ENCODE:

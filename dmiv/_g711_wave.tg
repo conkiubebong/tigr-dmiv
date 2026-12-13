@@ -1,0 +1,245 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._g711 import _ALAW, _MULAW, _g711_decoder_table, _g711_encoder_table, _g711_law, _g711_pcm_bucket
+from ._media_input import _MediaInput
+from ._pcm_wave import _MAX_BUFFERED_WAVE_BYTES, _PCM_GUID, _WaveLayout, _le, _wave_header, _write_wave_container
+from ._wave_input import _WaveChunks, _WaveClip, _pcm_clip, _read_wave_chunks, _speaker_count, _wave_u16
+
+
+_G711_MAX_OUTPUT: int = 0x7ffffffffffff000
+_G711_BAD_FORMAT: int = 1
+_G711_BAD_BUDGET: int = 2
+_G711_BAD_PCM: int = 3
+
+
+class _G711Wave:
+    layout: _WaveLayout
+    law: int
+    frames: int
+
+    def __init__(self, layout: _WaveLayout, law: int, frames: int) -> None:
+        self.layout = layout
+        self.law = law
+        self.frames = frames
+
+
+def _g711_wave_tag(source: _MediaInput, data: list[int], at: int, size: int) -> int:
+    if size < 16:
+        return 0
+    tag: int = _wave_u16(source, data, at)
+    if tag == _ALAW or tag == _MULAW:
+        return tag
+    if tag != 0xfffe or size < 40:
+        return 0
+    subtype: int = _wave_u16(source, data, at + 24)
+    if subtype != _ALAW and subtype != _MULAW:
+        return 0
+    for index in range(2, 16):
+        if source.octet(data, at + 24 + index) != _PCM_GUID[index]:
+            return 0
+    return subtype
+
+
+def _g711_wave_pcm(source: _MediaInput, data: list[int], chunks: _WaveChunks) -> _G711Wave:
+    at: int = chunks.format_at
+    size: int = chunks.format_size
+    law: int = _g711_wave_tag(source, data, at, size)
+    if law == 0:
+        raise ValueError("expected G.711 A-law or mu-law WAVE")
+    channels: int = _wave_u16(source, data, at + 2)
+    rate: int = source.le32(data, at + 4)
+    byte_rate: int = source.le32(data, at + 8)
+    stride: int = _wave_u16(source, data, at + 12)
+    bits: int = _wave_u16(source, data, at + 14)
+    if channels < 1 or rate < 1 or bits != 8 or stride != channels or byte_rate != rate * stride:
+        raise ValueError("invalid G.711 WAVE format")
+    if chunks.payload_size % stride != 0:
+        raise ValueError("incomplete G.711 sample frame")
+    frames: int = chunks.payload_size // stride
+    if chunks.rf_frames != 0 and chunks.rf_frames != frames:
+        raise ValueError("RF64 G.711 sample count disagrees with ds64")
+    if chunks.fact_at < 0 or (chunks.fact_at > 0 and chunks.fact_size < 4):
+        raise ValueError("invalid G.711 fact chunk")
+    if chunks.fact_at > 0:
+        declared: int = source.le32(data, chunks.fact_at)
+        if declared != min(frames, 0xffffffff):
+            raise ValueError("G.711 fact sample count disagrees with data")
+    extension: int = 0
+    if size != 16:
+        if size < 18:
+            raise ValueError("truncated G.711 WAVE format extension")
+        extension = _wave_u16(source, data, at + 16)
+        if extension > size - 18:
+            raise ValueError("invalid G.711 WAVE format extension length")
+    extended: bool = _wave_u16(source, data, at) == 0xfffe
+    mask: int = 4 if channels == 1 else (3 if channels == 2 else 0)
+    if extended:
+        valid: int = _wave_u16(source, data, at + 18)
+        mask = source.le32(data, at + 20)
+        if extension < 22 or (valid != 0 and valid != 8) or (mask != 0 and _speaker_count(mask) != channels):
+            raise ValueError("invalid G.711 WAVE extensible fields")
+    layout: _WaveLayout = _WaveLayout(rate, channels, 16, mask, extended)
+    return _G711Wave(layout, law, frames)
+
+
+def _g711_wave_header(pcm: _WaveLayout, frames: int, law: int, rf64: bool) -> list[int]:
+    samples: int = pcm.channels * frames
+    fmt_bytes: int = 40 if pcm.extended else 18
+    riff_size: int = 32 + fmt_bytes + samples + (samples & 1)
+    out: list[int] = []
+    _write_wave_container(out, riff_size, samples, frames, rf64)
+    _le(out, 0x20746d66, 4)
+    _le(out, fmt_bytes, 4)
+    _le(out, 0xfffe if pcm.extended else law, 2)
+    _le(out, pcm.channels, 2)
+    _le(out, pcm.rate, 4)
+    _le(out, pcm.rate * pcm.channels, 4)
+    _le(out, pcm.channels, 2)
+    _le(out, 8, 2)
+    _le(out, 22 if pcm.extended else 0, 2)
+    if pcm.extended:
+        _le(out, 8, 2)
+        _le(out, pcm.mask, 4)
+        _le(out, law, 2)
+        for index in range(2, 16):
+            out.append(_PCM_GUID[index])
+    _le(out, 0x74636166, 4)
+    _le(out, 4, 4)
+    _le(out, min(frames, 0xffffffff), 4)
+    _le(out, 0x61746164, 4)
+    _le(out, 0xffffffff if rf64 else samples, 4)
+    return out
+
+
+class _G711Job:
+    law: int
+    payload_at: int
+    samples: int
+    output_bytes: int
+    padding: int
+    header: list[int]
+
+    def __init__(self, law: int, payload_at: int, samples: int, output_bytes: int,
+                 padding: int, header: list[int]) -> None:
+        self.law = law
+        self.payload_at = payload_at
+        self.samples = samples
+        self.output_bytes = output_bytes
+        self.padding = padding
+        self.header = header
+
+
+def _failed_g711_job(issue: int) -> _G711Job:
+    empty: list[int] = []
+    return _G711Job(0, 0, 0, -issue, 0, empty)
+
+
+def _g711_wav_job(source: _MediaInput, data: list[int], chunks: _WaveChunks,
+                   encode_law: int, max_output: int) -> _G711Job:
+    if encode_law == 0:
+        compressed: _G711Wave = _g711_wave_pcm(source, data, chunks)
+        if compressed.layout.stride > 65535 or compressed.layout.rate * compressed.layout.stride > 0xffffffff:
+            return _failed_g711_job(_G711_BAD_FORMAT)
+        if chunks.payload_size > max_output // 2:
+            return _failed_g711_job(_G711_BAD_BUDGET)
+        pcm_size: int = 2 * chunks.payload_size
+        base: int = compressed.layout.header_size
+        rf64: bool = pcm_size > 0xffffffff - (base - 8)
+        header_bytes: int = base + 36 * int(rf64)
+        if pcm_size > max_output - header_bytes:
+            return _failed_g711_job(_G711_BAD_BUDGET)
+        header: list[int] = _wave_header(compressed.layout, compressed.frames, rf64)
+        return _G711Job(compressed.law, chunks.payload, chunks.payload_size, header_bytes + pcm_size, 0, header)
+    input: _WaveClip = _pcm_clip(source, data, chunks)
+    if input.layout.width != 2 or input.layout.depth != 16:
+        return _failed_g711_job(_G711_BAD_PCM)
+    samples: int = chunks.payload_size // 2
+    padding: int = samples & 1
+    base2: int = 80 if input.layout.extended else 58
+    rf64_out: bool = samples + padding > 0xffffffff - (base2 - 8)
+    output_header: int = base2 + 36 * int(rf64_out)
+    if samples > max_output - output_header - padding:
+        return _failed_g711_job(_G711_BAD_BUDGET)
+    header2: list[int] = _g711_wave_header(input.layout, input.frames, encode_law, rf64_out)
+    return _G711Job(encode_law, chunks.payload, samples, output_header + samples + padding, padding, header2)
+
+
+def _append_g711_job(source: _MediaInput, data: list[int], chunks: _WaveChunks,
+                     encode_law: int, max_output: int, jobs: list[_G711Job]) -> bool:
+    try:
+        job: _G711Job = _g711_wav_job(source, data, chunks, encode_law, max_output)
+        jobs.append(job)
+        return True
+    except ValueError:
+        return False
+
+
+def _stage_g711_job(source: _MediaInput, data: list[int], encode_law: int,
+                    max_output: int, jobs: list[_G711Job]) -> bool:
+    try:
+        chunks: _WaveChunks = _read_wave_chunks(source, data)
+        return _append_g711_job(source, data, chunks, encode_law, max_output, jobs)
+    except ValueError:
+        return False
+
+
+def _g711_wave_buffered(data: list[int], encode_law: int, max_output: int) -> list[int]:
+    # Return a single status byte on errors, letting each owner exit normally.
+    if max_output < 1 or max_output > _G711_MAX_OUTPUT:
+        return [_G711_BAD_BUDGET]
+    for octet in data:
+        if octet < 0 or octet > 255:
+            return [_G711_BAD_FORMAT]
+    source: _MediaInput = _MediaInput(len(data))
+    jobs: list[_G711Job] = []
+    if not _stage_g711_job(source, data, encode_law, max_output, jobs):
+        return [_G711_BAD_FORMAT]
+    job: _G711Job = jobs.pop()
+    if job.output_bytes < 0:
+        return [-job.output_bytes]
+    at: int = job.payload_at
+    count: int = job.samples
+    out: list[int] = []
+    out.extend(job.header)
+    cursor: int = len(out)
+    out.resize(job.output_bytes)
+    if encode_law == 0:
+        decode: list[int] = _g711_decoder_table(job.law)
+        for i in range(at, at + count):
+            word: int = decode[data[i]]
+            out[cursor] = word & 255
+            out[cursor + 1] = word >> 8
+            cursor += 2
+    else:
+        encode: bytearray = _g711_encoder_table(job.law)
+        for i2 in range(cursor, cursor + count):
+            bucket: int = _g711_pcm_bucket(data[at], data[at + 1])
+            out[i2] = int(encode[bucket])
+            at += 2
+    return out
+
+
+def _g711_wave_error(issue: int) -> list[int]:
+    if issue == _G711_BAD_BUDGET:
+        raise ValueError("G.711 WAVE exceeds output budget")
+    if issue == _G711_BAD_PCM:
+        raise ValueError("G.711 encode requires full-depth PCM16 WAVE")
+    raise ValueError("invalid or unsupported G.711 WAVE input")
+
+
+def _convert_g711_wave(data: list[int], encode_law: int, max_output: int) -> list[int]:
+    result: list[int] = _g711_wave_buffered(data, encode_law, max_output)
+    if len(result) == 1:
+        issue: int = result[0]
+        del result
+        return _g711_wave_error(issue)
+    return result
+
+
+def wave_to_g711(data: list[int], law: str, max_output: int = _MAX_BUFFERED_WAVE_BYTES) -> list[int]:
+    """Encode PCM16 RIFF or RF64 WAVE as A-law or μ-law WAVE."""
+    return _convert_g711_wave(data, _g711_law(law), max_output)
+
+
+def g711_to_wave(data: list[int], max_output: int = _MAX_BUFFERED_WAVE_BYTES) -> list[int]:
+    """Decode A-law or μ-law RIFF or RF64 WAVE to PCM16LE WAVE."""
+    return _convert_g711_wave(data, 0, max_output)

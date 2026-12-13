@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  TIGR_REVISION: c3ab3b321e2b3c69a393f5aeec960bdd77c1e61f
+  TIGR_REVISION: c791860144c0c83062117c0988ad66ae15a694ad
 
 jobs:
   build:
@@ -78,23 +78,26 @@ jobs:
               & $compiler run --strict --path $stdlib "$check.tg"
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
-            & $compiler run --strict --path $stdlib wav_resample_api.tg -- 8
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & $compiler build wav_resample_api.tg --strict --release --path $stdlib --mem-stats -o resample-memory.exe
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $live = foreach ($repetitions in @(0, 10, 1000)) {
-              $run = & ./resample-memory.exe $repetitions 2>&1
-              if ($LASTEXITCODE -ne 0) { throw ($run | Out-String) }
-              $summary = $run | Out-String
-              if ($summary -notmatch 'mem: alloc=\d+ free=\d+ live=(\d+)') {
-                throw "Missing resampler memory statistics"
+            foreach ($audioCheck in ('wav_resample_api', 'g711_api')) {
+              & $compiler run --strict --path $stdlib "$audioCheck.tg" -- 8
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $driver = Join-Path $PWD "$audioCheck.exe"
+              & $compiler build "$audioCheck.tg" --strict --release --path $stdlib --mem-stats -o $driver
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $live = foreach ($repetitions in @(0, 10, 1000)) {
+                $run = & $driver $repetitions 2>&1
+                if ($LASTEXITCODE -ne 0) { throw ($run | Out-String) }
+                $summary = $run | Out-String
+                if ($summary -notmatch 'mem: alloc=\d+ free=\d+ live=(\d+)') {
+                  throw "Missing $audioCheck memory statistics"
+                }
+                Write-Host "$audioCheck repetitions $repetitions"
+                Write-Host $summary.Trim()
+                [int]$Matches[1]
               }
-              Write-Host "Resample repetitions $repetitions"
-              Write-Host $summary.Trim()
-              [int]$Matches[1]
-            }
-            if (@($live | Select-Object -Unique).Count -ne 1) {
-              throw "Resampler retained allocations after repeated calls"
+              if (@($live | Select-Object -Unique).Count -ne 1) {
+                throw "$audioCheck retained allocations after repeated calls"
+              }
             }
           } finally {
             Pop-Location
@@ -214,6 +217,7 @@ jobs:
               python "$tests/y4m_transition_smoke.py" "$executable" --exclusive
               python "$tests/wav_transition_smoke.py" "$executable" --native
               python "$tests/wav_resample_smoke.py" "$executable" --exclusive
+              python "$tests/g711_smoke.py" "$executable" --exclusive
               python "$tests/raw_mkv_smoke.py" "$executable"
               python "$tests/hls_vod_smoke.py" "$executable" --exclusive
               if [[ "$TARGET" == linux-x64 ]]; then
@@ -244,6 +248,7 @@ jobs:
               python "$tests/y4m_transition_smoke.py" "$executable"
               python "$tests/wav_transition_smoke.py" "$executable"
               python "$tests/wav_resample_smoke.py" "$executable"
+              python "$tests/g711_smoke.py" "$executable"
               python "$tests/raw_mkv_smoke.py" "$executable" --portable
               python "$tests/flac_decode_smoke.py" "$executable"
               python "$tests/remux_mkv_smoke.py" "$executable"
@@ -287,6 +292,7 @@ jobs:
           python tests/y4m_transition_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg" --exclusive
           python tests/wav_transition_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg" --sparse
           python tests/wav_resample_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg"
+          python tests/g711_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg" --exclusive
           python tests/raw_mkv_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg" --ffprobe "$ffprobe" --sparse
           python tests/flac_decode_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --exclusive
           python tests/flac_encode_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg"

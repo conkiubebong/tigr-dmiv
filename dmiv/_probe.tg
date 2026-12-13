@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import fs
 from ._media_input import _MediaInput
-from ._wave_input import _WaveClip, _read_wave_clip
+from ._wave_input import _WaveChunks, _WaveClip, _pcm_clip, _read_wave_chunks
+from ._g711 import _ALAW, _MULAW
+from ._g711_wave import _G711Wave, _g711_wave_pcm, _g711_wave_tag
 from ._bmff import _Box, _read_box, _u32
 from ._ebml import _has_ebml_signature
 from ._flac_meta import FlacInfo, probe_flac
@@ -162,6 +164,7 @@ def _probe_wave(data: list[int]) -> MediaInfo:
     end: int = 8 + _le32(data, 4)
     if end < 12 or end > len(data):
         raise ValueError("invalid RIFF WAVE size")
+    input: _MediaInput = _MediaInput(len(data))
     track: MediaTrack = MediaTrack()
     track.kind = "audio"
     at: int = 12
@@ -182,6 +185,9 @@ def _probe_wave(data: list[int]) -> MediaInfo:
             if track.timescale == 0:
                 raise ValueError("invalid WAVE sample rate")
             tag: int = data[body] | (data[body + 1] << 8)
+            if tag == _ALAW or tag == _MULAW or tag == 0xfffe:
+                if _g711_wave_tag(input, data, body, size) != 0:
+                    return _probe_g711_input(input, data)
             extensible_pcm: bool = tag == 0xfffe and _wave_extensible_pcm(data, body, size)
             if tag == 1 or tag == 3 or extensible_pcm:
                 alignment = data[body + 12] | (data[body + 13] << 8)
@@ -199,6 +205,35 @@ def _probe_wave(data: list[int]) -> MediaInfo:
     info: MediaInfo = MediaInfo("wave", len(data))
     info.tracks.append(track)
     return info
+
+
+def _g711_wave_info(source: _MediaInput, data: list[int], chunks: _WaveChunks) -> MediaInfo:
+    description: _G711Wave = _g711_wave_pcm(source, data, chunks)
+    track: MediaTrack = MediaTrack()
+    track.kind = "audio"
+    track.codec = "pcm_alaw" if description.law == _ALAW else "pcm_mulaw"
+    track.number = 1
+    track.channels = description.layout.channels
+    track.sample_rate = description.layout.rate
+    track.sample_depth = 8
+    track.timescale = description.layout.rate
+    track.duration_ticks = description.frames
+    info: MediaInfo = MediaInfo("wave", source.size)
+    info.tracks.append(track)
+    return info
+
+
+def _probe_g711_input(source: _MediaInput, data: list[int]) -> MediaInfo:
+    chunks: _WaveChunks = _read_wave_chunks(source, data)
+    return _g711_wave_info(source, data, chunks)
+
+
+def _probe_rf64_wave(source: _MediaInput, data: list[int]) -> MediaInfo:
+    chunks: _WaveChunks = _read_wave_chunks(source, data)
+    if _g711_wave_tag(source, data, chunks.format_at, chunks.format_size) != 0:
+        return _g711_wave_info(source, data, chunks)
+    clip: _WaveClip = _pcm_clip(source, data, chunks)
+    return _pcm_wave_info(clip, source.size)
 
 
 def _pcm_wave_info(clip: _WaveClip, size: int) -> MediaInfo:
@@ -315,8 +350,7 @@ def probe_bytes(data: list[int]) -> MediaInfo:
         return _probe_wave(data)
     if len(data) >= 12 and _u32(data, 0) == 0x52463634 and _u32(data, 8) == 0x57415645:
         source: _MediaInput = _MediaInput(len(data))
-        pcm: _WaveClip = _read_wave_clip(source, data)
-        return _pcm_wave_info(pcm, len(data))
+        return _probe_rf64_wave(source, data)
     if _has_ebml_signature(data):
         return _matroska_media_info(probe_matroska(data))
     if len(data) >= 8:

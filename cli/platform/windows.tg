@@ -11,6 +11,7 @@ from dmiv._ts_mp4_stream import _write_ts_mp4
 from dmiv._y4m_transition import Y4mTransition
 from dmiv._y4m_transition_stream import _Y4M_TRANSITION_BUFFER, _write_y4m_transition
 from dmiv._wav_transition import WavTransition
+from dmiv._g711_stream import _G711_BUFFER, _write_wave_g711
 from dmiv._wave_stream import _WAV_TRANSITION_BUFFER, _seekable_rf64_probe, _write_wav_transition
 from dmiv._raw_mkv_stream import _RAW_MKV_BUFFER, _write_raw_mkv
 from _dispatch import hls_media_name, hls_require_new
@@ -489,6 +490,26 @@ def wav_resample_file(path: str, target: str, rate: int) -> None:
                 _write_wave_resample(source, output.handle, size, buffer, rate, _read_exact, _write_exact)
                 if _input_size(source, buffer) != size:
                     raise ValueError("WAVE source size changed during resampling")
+                output.publish()
+            finally:
+                output.discard()
+        finally:
+            mem.free(buffer)
+    finally:
+        _close(source)
+
+
+def g711_wave_file(path: str, target: str, encode_law: int) -> None:
+    source: int = _open_input(path)
+    try:
+        buffer: int = mem.alloc(_G711_BUFFER)
+        try:
+            size: int = _input_size(source, buffer)
+            output: _Output = _Output(target)
+            try:
+                _write_wave_g711(source, output.handle, size, buffer, encode_law, _read_exact, _write_exact)
+                if _input_size(source, buffer) != size:
+                    raise ValueError("WAVE source size changed during G.711 conversion")
                 output.publish()
             finally:
                 output.discard()

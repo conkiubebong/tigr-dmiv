@@ -70,6 +70,8 @@ daomai build --release --strict --path . cli/linux.tg -o out/dmiv
 ./out/dmiv avc-decode movie.mp4 0 video.y4m 30000 1001
 ./out/dmiv flac-decode recording.flac recording.wav
 ./out/dmiv flac-encode recording.wav archive.flac
+./out/dmiv g711-encode recording.wav call.wav --law mulaw
+./out/dmiv g711-decode call.wav decoded.wav
 ./out/dmiv wav-transition first.wav second.wav joined.wav --samples 48000
 ./out/dmiv wav-resample original.wav converted.wav --rate 48000
 ./out/dmiv y4m-edit video.y4m clip.y4m --trim 24 48 --crop 32 16 640 360 --flip-v
@@ -184,6 +186,29 @@ Fragmented input may contain an initialization movie and multiple `moof` boxes, 
 `dmiv h264-decode INPUT OUTPUT FPS_NUM FPS_DEN` reads Annex B. `dmiv avc-decode INPUT TRACK OUTPUT FPS_NUM FPS_DEN` reads an `avc1` or `avc3` track from conventional or fragmented MP4/MOV directly. Both write progressive YUV4MPEG2 with cropped 8-bit I420 planes. The caller specifies a constant output rate. The Y4M header uses MPEG-2 chroma siting and leaves the sample aspect ratio unspecified. Container edits, presentation clocks and color metadata are outside this output path. [H.264 specification](https://www.itu.int/rec/T-REC-H.264)
 
 The vendored Tigr decoder accepts the progressive 4:2:0 CAVLC subset with I and P slices. It rejects unsupported tools such as CABAC, B slices and interlacing. Y4M requires consistent cropped dimensions. The desktop decode path uses 1 MiB input and output buffers with exclusive publication. The portable CLI uses buffered output with a 64 MiB limit. The public `h264_annexb_y4m` and `mp4_avc_y4m` APIs accept a caller-selected byte budget for their owned result. [Source snapshot](dmiv/_vendor/h264/README.md)
+
+### G.711 A-law and μ-law audio
+
+`dmiv g711-encode INPUT.wav OUTPUT.wav --law alaw|mulaw` accepts full-depth
+signed 16-bit PCM in RIFF or RF64 WAVE and writes G.711 WAVE.
+`dmiv g711-decode INPUT.wav OUTPUT.wav` selects the law from the source
+format tag and writes PCM16LE WAVE. Both commands preserve the sample rate,
+channel count, interleaved channel order and an extensible speaker mask.
+G.711 output includes a per-channel sample count in the fact chunk.
+The decoder also accepts legacy 16-byte format chunks and input without a
+fact chunk. The Windows and Linux x64 commands convert in bounded blocks and
+publish output exclusively. Portable hosts use a 64 MiB output budget.
+
+Import `wave_to_g711(data, law, max_output=67108864)` and
+`g711_to_wave(data, max_output=67108864)` from `dmiv` for owned WAVE byte
+lists. Use `G711Codec("alaw")` or `G711Codec("mulaw")` for raw packed
+buffers. `encode_into(pcm, out)` takes a bytearray with two bytes per
+sample, and `decode_into(codes, out)` writes two little-endian PCM bytes
+per codeword. Both methods reuse the codec tables and preserve the unused
+output suffix. Buffer validation precedes writes. The PCM16 decision grid
+matches the pinned FFmpeg encoder on all 65,536 signed samples.
+[ITU-T G.711](https://www.itu.int/ITU-T/recommendations/rec.aspx?rec=g.711) ·
+[WAVEFORMATEX](https://learn.microsoft.com/windows/win32/api/mmreg/ns-mmreg-waveformatex)
 
 ### Lossless FLAC audio
 

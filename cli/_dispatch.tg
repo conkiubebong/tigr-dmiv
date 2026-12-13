@@ -2,6 +2,7 @@
 import fs
 from _match_cli import image_match_file
 from dmiv import GifEncoder, MatroskaPacket, MatroskaPacketIndex, MediaInfo, MediaTrack, Mp4Packet, Mp4PacketIndex, Mp4SampleDescription, encode_pnm_bmp, encode_pnm_jpeg, encode_pnm_png, probe_file
+from dmiv._g711 import _g711_law
 from dmiv._image import _MAX_IMAGE_PIXELS, _RasterOutput, _gif_output, _raster_output, _tiff_output
 from dmiv._pnm import _PnmRaster, _read_gif_raster
 from dmiv._probe import _read_local_file
@@ -52,6 +53,8 @@ _WAV_TRANSITION: int = 33
 _MUX_MKV: int = 34
 _FLAC_ENCODE: int = 35
 _WAV_RESAMPLE: int = 36
+_G711_ENCODE: int = 37
+_G711_DECODE: int = 38
 
 def first_argument(args: list[str]) -> int:
     # Source runs and native Windows builds include an executable slot.
@@ -95,6 +98,8 @@ def command(args: list[str], first: int) -> int:
         print("       dmiv flac-decode INPUT OUTPUT")
         print("       dmiv flac-encode INPUT OUTPUT")
         print("       dmiv wav-resample INPUT OUTPUT --rate HZ")
+        print("       dmiv g711-encode INPUT.wav OUTPUT.wav --law alaw|mulaw")
+        print("       dmiv g711-decode INPUT.wav OUTPUT.wav")
         print("       dmiv y4m-edit INPUT OUTPUT [--crop X Y WIDTH HEIGHT] [--trim START COUNT] [--flip-v]")
         print("       dmiv y4m-transition FIRST SECOND OUTPUT --frames COUNT [--start FRAME]")
         print("                           [--type fade|wipe-left|wipe-right|wipe-up|wipe-down]")
@@ -188,6 +193,10 @@ def command(args: list[str], first: int) -> int:
         return _FLAC_DECODE
     if len(args) == first + 3 and args[first] == "flac-encode":
         return _FLAC_ENCODE
+    if len(args) == first + 5 and args[first] == "g711-encode" and args[first + 3] == "--law":
+        return _G711_ENCODE
+    if len(args) == first + 3 and args[first] == "g711-decode":
+        return _G711_DECODE
     if len(args) == first + 5 and args[first] == "wav-resample" and args[first + 3] == "--rate":
         return _WAV_RESAMPLE
     if args[first] == "h264-encode" and (len(args) == first + 3 or len(args) == first + 5):
@@ -743,7 +752,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             join_y4m: Callable[[str, str, str, Y4mTransition], None],
             join_wave: Callable[[str, str, str, WavTransition], None],
             mux_raw_mkv: Callable[[str, str, str], None], encode_flac: Callable[[str, str], None],
-            resample_wave: Callable[[str, str, int], None]) -> int:
+            resample_wave: Callable[[str, str, int], None],
+            g711_wave: Callable[[str, str, int], None]) -> int:
     first: int = first_argument(args)
     action: int = command(args, first)
     if action == _HELP:
@@ -807,6 +817,10 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             decode_flac(args[first + 1], args[first + 2])
         elif action == _FLAC_ENCODE:
             encode_flac(args[first + 1], args[first + 2])
+        elif action == _G711_ENCODE:
+            g711_wave(args[first + 1], args[first + 2], _g711_law(args[first + 4]))
+        elif action == _G711_DECODE:
+            g711_wave(args[first + 1], args[first + 2], 0)
         elif action == _WAV_RESAMPLE:
             resample_wave(args[first + 1], args[first + 2], wav_resample_rate(args[first + 4]))
         elif action == _H264_ENCODE:

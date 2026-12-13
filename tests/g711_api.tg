@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import sys
+from dmiv import G711Codec, g711_to_wave, wave_to_g711
+from dmiv._pcm_wave import _WaveLayout, _wave_header
+from dmiv._g711_wave import _g711_wave_header
+
+
+def _raw_buffers(repetitions: int) -> None:
+    pcm: bytearray = bytearray(8)
+    pcm[2] = u8(255)
+    pcm[3] = u8(255)
+    pcm[4] = u8(255)
+    pcm[5] = u8(127)
+    pcm[7] = u8(128)
+
+    a: G711Codec = G711Codec("alaw")
+    mu: G711Codec = G711Codec("mulaw")
+    encoded: bytearray = bytearray(5)
+    encoded[4] = u8(42)
+    expanded: bytearray = bytearray(11)
+    expanded[10] = u8(42)
+    for _ in range(repetitions):
+        a.encode_into(pcm, encoded)
+        assert encoded[0] == u8(0xd5) and encoded[1] == u8(0x55)
+        assert encoded[2] == u8(0xaa) and encoded[3] == u8(0x2a)
+        a.decode_into(encoded, expanded)
+        assert expanded[0] == u8(8) and expanded[1] == u8(0)
+        assert expanded[2] == u8(248) and expanded[3] == u8(255)
+        mu.encode_into(pcm, encoded)
+        assert encoded[0] == u8(0xff) and encoded[1] == u8(0x7e)
+        assert encoded[2] == u8(0x80) and encoded[3] == u8(0)
+        mu.decode_into(encoded, expanded)
+        assert expanded[0] == u8(0) and expanded[1] == u8(0)
+        assert expanded[2] == u8(248) and expanded[3] == u8(255)
+    assert encoded[4] == u8(42) and expanded[10] == u8(42)
+
+
+def _reject(data: list[int], budget: int) -> bool:
+    try:
+        value: list[int] = wave_to_g711(data, "alaw", budget)
+        return False
+    except ValueError:
+        return True
+
+
+def _roundtrip(data: list[int]) -> None:
+    encoded: list[int] = wave_to_g711(data, "alaw", 60)
+    assert len(encoded) == 60 and encoded[58] == 0xfa and encoded[59] == 0
+    result: list[int] = g711_to_wave(encoded, 46)
+    assert len(result) == 46 and result[44] == 240 and result[45] == 3
+
+
+def _verify(args: list[str]) -> None:
+    text: str = args[-1]
+    count: int = int(text) if text == "0" or text == "10" or text == "1000" else 8
+    _raw_buffers(count)
+    layout: _WaveLayout = _WaveLayout(8000, 1, 16, 4)
+    pcm: list[int] = _wave_header(layout, 1)
+    pcm.append(232)
+    pcm.append(3)
+    invalid: list[int] = []
+    invalid.resize(len(pcm))
+    invalid.copy_from(pcm)
+    invalid[45] = 256
+    _roundtrip(pcm)
+    assert _reject(pcm, 59)
+    assert _reject(invalid, 60)
+    large: list[int] = _g711_wave_header(layout, 4294967297, 6, True)
+    assert len(large) == 94 and large[0] == 82 and large[1] == 70
+    assert large[28] == 1 and large[32] == 1  # ds64 payload size
+    assert large[82] == 255 and large[85] == 255  # saturated fact
+    for iteration in range(count):
+        _roundtrip(pcm)
+        assert _reject(pcm, 59)
+        assert _reject(invalid, 60)
+    print("PASS G.711 raw buffers, WAVE output budget, RF64 header and repeated calls")
+
+
+_verify(sys.argv)

@@ -13,6 +13,8 @@
 | `dmiv/_wave_resample.tg`, `dmiv/_resample_filter.tg` | Integer PCM sample clocks, windowed-sinc coefficients, FIR convolution and WAVE output |
 | `dmiv/_resample_stream.tg` | Seekable PCM loading and block publication |
 | `dmiv/_pcm_wave.tg`, `dmiv/_wave_input.tg` | Shared PCM layout and RIFF/RF64 header writing, bounded PCM format and chunk parsing |
+| `dmiv/_g711.tg` | A-law and μ-law quantization, reconstruction and reusable packed buffers |
+| `dmiv/_g711_wave.tg`, `dmiv/_g711_stream.tg` | G.711 WAVE validation, bounded conversion and paged native I/O |
 | `dmiv/_wav_transition.tg`, `dmiv/_wave_stream.tg` | PCM cut and overlap planning, native RF64 probe and buffered or packed crossfade kernels |
 | `dmiv/_raw_mkv_format.tg`, `dmiv/_raw_mkv_mux.tg`, `dmiv/_raw_mkv_stream.tg` | Raw Y4M and PCM Matroska track mapping, rational packet clocks, cues and buffered or paged output |
 | `dmiv/_ebml.tg` | EBML integers, bounded element headers and exact binary clock conversion |

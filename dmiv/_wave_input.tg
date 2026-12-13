@@ -14,6 +14,26 @@ class _WaveClip:
         self.frames = frames
 
 
+class _WaveChunks:
+    format_at: int
+    format_size: int
+    payload: int
+    payload_size: int
+    rf_frames: int
+    fact_at: int
+    fact_size: int
+
+    def __init__(self, format_at: int, format_size: int, payload: int, payload_size: int,
+                 rf_frames: int, fact_at: int, fact_size: int) -> None:
+        self.format_at = format_at
+        self.format_size = format_size
+        self.payload = payload
+        self.payload_size = payload_size
+        self.rf_frames = rf_frames
+        self.fact_at = fact_at
+        self.fact_size = fact_size
+
+
 def _wave_u16(source: _MediaInput, data: list[int], at: int) -> int:
     return source.octet(data, at) | (source.octet(data, at + 1) << 8)
 
@@ -76,7 +96,7 @@ def _wave_format(source: _MediaInput, data: list[int], at: int, size: int,
     return _WaveLayout(rate, channels, depth, mask, tag == 0xfffe, width)
 
 
-def _read_wave_clip(source: _MediaInput, data: list[int]) -> _WaveClip:
+def _read_wave_chunks(source: _MediaInput, data: list[int]) -> _WaveChunks:
     if source.size < 12 or source.le32(data, 8) != 0x45564157:
         raise ValueError("expected a RIFF or RF64 WAVE input")
     kind: int = source.le32(data, 0)
@@ -108,6 +128,8 @@ def _read_wave_clip(source: _MediaInput, data: list[int]) -> _WaveClip:
     fmt_size: int = 0
     payload: int = 0
     payload_size: int = 0
+    fact_at: int = 0
+    fact_size: int = 0
     while at < end:
         if end - at < 8:
             raise ValueError("truncated WAVE chunk header")
@@ -136,18 +158,43 @@ def _read_wave_clip(source: _MediaInput, data: list[int]) -> _WaveClip:
                 raise ValueError("duplicate WAVE data chunk")
             payload = body
             payload_size = length
+        elif chunk == 0x74636166:
+            if fact_at == 0:
+                fact_at = body
+                fact_size = length
+            else:
+                fact_at = -1
         at = body + length + (length & 1)
     if fmt_at == 0 or payload == 0 or table != table_end:
         raise ValueError("missing WAVE format, data or RF64 table chunk")
-    layout: _WaveLayout = _wave_format(source, data, fmt_at, fmt_size, payload_size, rf_frames)
-    frames: int = payload_size // layout.stride
-    return _WaveClip(layout, payload, frames)
+    return _WaveChunks(fmt_at, fmt_size, payload, payload_size, rf_frames, fact_at, fact_size)
+
+
+def _pcm_clip(source: _MediaInput, data: list[int], chunks: _WaveChunks) -> _WaveClip:
+    layout: _WaveLayout = _wave_format(source, data, chunks.format_at, chunks.format_size,
+                                       chunks.payload_size, chunks.rf_frames)
+    frames: int = chunks.payload_size // layout.stride
+    return _WaveClip(layout, chunks.payload, frames)
+
+
+def _read_wave_clip(source: _MediaInput, data: list[int]) -> _WaveClip:
+    chunks: _WaveChunks = _read_wave_chunks(source, data)
+    return _pcm_clip(source, data, chunks)
+
+
+def _stage_pcm_clip(source: _MediaInput, data: list[int], chunks: _WaveChunks,
+                    clips: list[_WaveClip]) -> bool:
+    try:
+        clip: _WaveClip = _pcm_clip(source, data, chunks)
+        clips.append(clip)
+        return True
+    except ValueError:
+        return False
 
 
 def _stage_wave_clip(source: _MediaInput, data: list[int], clips: list[_WaveClip]) -> bool:
     try:
-        clip: _WaveClip = _read_wave_clip(source, data)
-        clips.append(clip)
-        return True
+        chunks: _WaveChunks = _read_wave_chunks(source, data)
+        return _stage_pcm_clip(source, data, chunks, clips)
     except ValueError:
         return False

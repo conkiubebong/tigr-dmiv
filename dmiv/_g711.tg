@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+_ALAW: int = 6
+_MULAW: int = 7
+_G711_ENCODE_SIZE: int = 16384
+
+
+def _g711_law(law: str) -> int:
+    if law == "alaw":
+        return _ALAW
+    if law == "mulaw":
+        return _MULAW
+    raise ValueError("G.711 law must be alaw or mulaw")
+
+
+def _g711_level(rank: int, law: int) -> int:
+    # Uniform PCM reconstruction levels from ITU-T G.711, scaled to PCM16.
+    segment: int = rank >> 4
+    cell: int = rank & 15
+    if law == _ALAW:
+        base: int = (cell << 4) + 8
+        if segment == 0:
+            return base
+        return (256 + base) << (segment - 1)
+    return (((cell << 3) + 132) << segment) - 132
+
+
+def _g711_decode_value(code: int, law: int) -> int:
+    if law == _ALAW:
+        rank: int = code ^ 0x55
+        level: int = _g711_level(rank & 127, law)
+        return level if rank >= 128 else -level
+    rank2: int = code ^ 0xff
+    level2: int = _g711_level(rank2 & 127, law)
+    return -level2 if rank2 >= 128 else level2
+
+
+def _g711_decoder_table(law: int) -> list[int]:
+    table: list[int] = []
+    table.resize(256)
+    for code in range(256):
+        table[code] = _g711_decode_value(code, law) & 0xffff
+    return table
+
+
+def _g711_encoder_table(law: int) -> bytearray:
+    """Quantize PCM16 buckets at the midpoints between reconstruction levels."""
+    table: bytearray = bytearray(_G711_ENCODE_SIZE)
+    positive: int = 0xd5 if law == _ALAW else 0xff
+    negative: int = positive ^ 128
+    start: int = 0
+    level: int = _g711_level(0, law)
+    for rank in range(128):
+        after: int = 8193
+        if rank < 127:
+            higher: int = _g711_level(rank + 1, law)
+            after = (level + higher + 4) >> 3
+            level = higher
+        low_byte: u8 = u8(negative ^ rank)
+        high_byte: u8 = u8(positive ^ rank)
+        for magnitude in range(start, after):
+            if magnitude > 0:
+                table[8192 - magnitude] = low_byte
+            if magnitude < 8192:
+                table[8192 + magnitude] = high_byte
+        start = after
+    return table
+
+
+def _g711_pcm_bucket(low: int, high: int) -> int:
+    return ((low >> 2) | (high << 6)) ^ 8192
+
+
+class G711Codec:
+    """Prepared A-law or μ-law codec for byte buffers of interleaved samples."""
+
+    _encode: bytearray
+    _decode: list[int]
+
+    def __init__(self, law: str) -> None:
+        tag: int = _g711_law(law)
+        self._encode = _g711_encoder_table(tag)
+        self._decode = _g711_decoder_table(tag)
+
+    def encode_into(self, pcm: bytearray, out: bytearray) -> None:
+        """Encode the complete PCM16LE input into the output prefix."""
+        size: int = len(pcm)
+        if (size & 1) != 0 or len(out) < size // 2:
+            raise ValueError("G.711 requires complete PCM16 samples and enough output space")
+        read_at: int = 0
+        for at in range(size // 2):
+            bucket: int = _g711_pcm_bucket(int(pcm[read_at]), int(pcm[read_at + 1]))
+            out[at] = self._encode[bucket]
+            read_at += 2
+
+    def decode_into(self, codes: bytearray, out: bytearray) -> None:
+        """Decode all codewords to PCM16LE in the output prefix."""
+        if len(codes) > len(out) // 2:
+            raise ValueError("G.711 PCM output storage is too short")
+        offset: int = 0
+        for code in codes:
+            word: int = self._decode[int(code)]
+            out[offset] = u8(word & 255)
+            out[offset + 1] = u8(word >> 8)
+            offset += 2

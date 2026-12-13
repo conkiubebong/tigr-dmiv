@@ -35,10 +35,7 @@ def _le(out: list[int], word: int, width: int) -> None:
         out.append((word >> (8 * i)) & 255)
 
 
-def _wave_header(layout: _WaveLayout, frames: int, rf64: bool = False) -> list[int]:
-    payload: int = frames * layout.stride
-    riff_size: int = layout.header_size - 8 + payload + (payload & 1)
-    out: list[int] = []
+def _write_wave_container(out: list[int], riff_size: int, payload: int, frames: int, rf64: bool) -> None:
     if rf64:
         _le(out, 0x34364652, 4)  # RF64
         _le(out, 0xffffffff, 4)
@@ -53,6 +50,13 @@ def _wave_header(layout: _WaveLayout, frames: int, rf64: bool = False) -> list[i
         _le(out, 0x46464952, 4)  # RIFF
         _le(out, riff_size, 4)
         _le(out, 0x45564157, 4)  # WAVE
+
+
+def _wave_header(layout: _WaveLayout, frames: int, rf64: bool = False) -> list[int]:
+    payload: int = frames * layout.stride
+    riff_size: int = layout.header_size - 8 + payload + (payload & 1)
+    out: list[int] = []
+    _write_wave_container(out, riff_size, payload, frames, rf64)
     _le(out, 0x20746d66, 4)  # fmt
     _le(out, layout.header_size - 28, 4)
     _write_wave_format(out, layout)

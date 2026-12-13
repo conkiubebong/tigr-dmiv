@@ -2,7 +2,7 @@
 import mem
 from ._media_stream import _PagedMediaInput
 from ._pcm_wave import _WaveLayout, _wave_header
-from ._probe import MediaInfo, _pcm_wave_info
+from ._probe import MediaInfo, _probe_rf64_wave
 from ._stream import _COPY_BYTES
 from ._wav_transition import WavTransition, _WaveJoin, _wave_join_issue
 from ._wave_input import _WaveClip, _read_wave_clip
@@ -19,8 +19,7 @@ def _seekable_rf64_probe(source: int, size: int, buffer: int,
         if mem.read_u32(buffer) == 0x34364652 and mem.read_u32(buffer + 8) == 0x45564157:
             input: _PagedMediaInput = _PagedMediaInput(source, size, buffer, read, _WAVE_PARSE_PAGE)
             empty: list[int] = []
-            clip: _WaveClip = _read_wave_clip(input, empty)
-            return _pcm_wave_info(clip, size)
+            return _probe_rf64_wave(input, empty)
     return MediaInfo("", size)
 
 
