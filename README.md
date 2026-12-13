@@ -41,7 +41,7 @@ from a terminal. Use `.\dmiv.exe --help` from PowerShell. See the
 ## Build and use
 
 The native build workflow bootstraps the cross-compiler with DaoMai 0.2.6
-and pins the compiler source at `587fb32`. From the checkout, run:
+and pins the compiler source at `bcbd23c`. From the checkout, run:
 
 ```sh
 daomai run --path . cli/main.tg -- probe sample.mp4

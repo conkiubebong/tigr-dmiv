@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  TIGR_REVISION: 587fb32b46559c7ed259037cf9bd41b2edfacb0e
+  TIGR_REVISION: bcbd23ca0c2b2e5cfebd414265d4e2b57bbd9fc6
 
 jobs:
   build:
@@ -80,6 +80,22 @@ jobs:
             }
             & $compiler run --strict --path $stdlib wav_resample_api.tg -- 8
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $compiler build wav_resample_api.tg --strict --release --path $stdlib --mem-stats -o resample-memory.exe
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $live = foreach ($repetitions in @(0, 10, 1000)) {
+              $run = & ./resample-memory.exe $repetitions 2>&1
+              if ($LASTEXITCODE -ne 0) { throw ($run | Out-String) }
+              $summary = $run | Out-String
+              if ($summary -notmatch 'mem: alloc=\d+ free=\d+ live=(\d+)') {
+                throw "Missing resampler memory statistics"
+              }
+              Write-Host "Resample repetitions $repetitions"
+              Write-Host $summary.Trim()
+              [int]$Matches[1]
+            }
+            if (@($live | Select-Object -Unique).Count -ne 1) {
+              throw "Resampler retained allocations after repeated calls"
+            }
           } finally {
             Pop-Location
           }
