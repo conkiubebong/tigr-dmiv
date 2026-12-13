@@ -4,13 +4,19 @@
 from ._media_input import _MediaInput
 from ._pcm_wave import _MAX_BUFFERED_WAVE_BYTES, _WaveLayout, _wave_header
 from ._resample_filter import _ResampleFilter, _resample_frame
-from ._wave_input import _WaveClip, _read_wave_clip
+from ._wave_input import _WaveClip, _stage_wave_clip
 
 _RESAMPLE_BLOCK: int = 512
 _COPY_UNITY_BYTES: int = 16384
 _MAX_RATE: int = 768000
 _MAX_RATIO: int = 16
 _MAX_OFFSET: int = 0x7fffffffffffffff - 2048
+_BAD_FORMAT: int = 1
+_BAD_RATE: int = 2
+_BAD_RATIO: int = 3
+_BAD_LENGTH: int = 4
+_BAD_BUDGET: int = 5
+_BAD_SAMPLES: int = 6
 
 
 class _ResamplePlan:
@@ -18,29 +24,38 @@ class _ResamplePlan:
     frames: int
     output_bytes: int
     rf64: bool
+    error: int
 
     def __init__(self, clip: _WaveClip, rate: int, budget: int) -> None:
         src: _WaveLayout = clip.layout
-        if rate < 1 or rate > _MAX_RATE or src.rate > _MAX_RATE:
-            raise ValueError("PCM WAVE sample rate must be in 1..768000 Hz")
-        if rate > _MAX_RATIO * src.rate or src.rate > _MAX_RATIO * rate:
-            raise ValueError("PCM WAVE resampling ratio must be within 16 to 1 in either direction")
-        if src.channels > 8 or clip.frames > _MAX_OFFSET:
-            raise ValueError("PCM WAVE resampler supports up to eight channels and signed file offsets")
         self.layout = _WaveLayout(rate, src.channels, src.depth, src.mask, src.extended, src.width)
+        self.frames = 0
+        self.output_bytes = 0
+        self.rf64 = False
+        self.error = 0
+        if rate < 1 or rate > _MAX_RATE or src.rate > _MAX_RATE:
+            self.error = _BAD_RATE
+            return
+        if rate > _MAX_RATIO * src.rate or src.rate > _MAX_RATIO * rate:
+            self.error = _BAD_RATIO
+            return
+        if src.channels > 8 or clip.frames > _MAX_OFFSET:
+            self.error = _BAD_LENGTH
+            return
         whole: int = clip.frames // src.rate
         tail: int = clip.frames % src.rate
         extra: int = (tail * rate + src.rate - 1) // src.rate
         allowed: int = (_MAX_OFFSET - self.layout.header_size) // src.stride
         if whole > (allowed - extra) // rate:
-            raise ValueError("resampled PCM WAVE exceeds signed file offsets")
+            self.error = _BAD_LENGTH
+            return
         self.frames = whole * rate + extra
         payload: int = self.frames * src.stride
         size: int = self.layout.header_size + payload + (payload & 1)
         self.rf64 = size - 8 > 0xffffffff
         self.output_bytes = size + (36 if self.rf64 else 0)
         if self.output_bytes > budget:
-            raise ValueError("resampled PCM WAVE exceeds output byte budget")
+            self.error = _BAD_BUDGET
 
 
 class _ResampleIo:
@@ -54,17 +69,18 @@ class _ResampleIo:
         dest.copy_from(value, 0, 0, len(value))
         self.offset = len(value)
 
-    def copy_pcm(self, data: list[int], dest: list[int], first: int, length: int) -> None:
+    def copy_pcm(self, data: list[int], dest: list[int], first: int, length: int) -> bool:
         limit: int = first + length
         for at in range(first, limit):
             word: int = data[at]
             if word < 0 or word > 255:
-                raise ValueError("media input contains a value outside the byte range")
+                return False
             dest[self.offset] = word
             self.offset += 1
+        return True
 
     def load(self, data: list[int], first: int, count: int, layout: _WaveLayout,
-             output: list[int], base: int) -> None:
+             output: list[int], base: int) -> bool:
         width: int = layout.width
         sign: int = 1 << (width * 8 - 1)
         shift: int = layout.shift
@@ -75,13 +91,14 @@ class _ResampleIo:
             for byte in range(width):
                 octet: int = data[cursor]
                 if octet < 0 or octet > 255:
-                    raise ValueError("media input contains a value outside the byte range")
+                    return False
                 value |= octet << (byte * 8)
                 cursor += 1
             if (value & lower) != 0:
-                raise ValueError("WAVE sample has nonzero bits below its declared precision")
+                return False
             sample: int = value - 128 if width == 1 else (value ^ sign) - sign
             output[i] = sample >> shift
+        return True
 
     def emit(self, samples: list[int], count: int, layout: _WaveLayout, dest: list[int]) -> None:
         for i in range(count * layout.channels):
@@ -106,7 +123,7 @@ def _edge_pad(samples: list[int], channels: int, available: int, prefix: int, to
 
 
 def _resample_pcm(data: list[int], dest: list[int], clip: _WaveClip,
-                  plan: _ResamplePlan, io: _ResampleIo) -> None:
+                  plan: _ResamplePlan, io: _ResampleIo) -> bool:
     src: _WaveLayout = clip.layout
     filter: _ResampleFilter = _ResampleFilter(src.rate, plan.layout.rate)
     numerator: int = filter.numerator
@@ -121,7 +138,15 @@ def _resample_pcm(data: list[int], dest: list[int], clip: _WaveClip,
     samples.resize(max_window * channels)
     output: list[int] = []
     output.resize(block * channels)
-    weights: list[int] = filter.weights
+    taps: int = filter.taps
+    phases: int = filter.phases
+    approximate: bool = phases != denominator
+    weights: list[int] = []
+    weights.resize(filter.entries * taps)
+    ready: list[int] = []
+    ready.resize(filter.entries)
+    shape: list[float] = []
+    shape.resize(taps)
     center: int = 0
     fraction: int = 0
     full_step: int = numerator // denominator
@@ -135,43 +160,94 @@ def _resample_pcm(data: list[int], dest: list[int], clip: _WaveClip,
         read_end: int = min(clip.frames, left + window)
         prefix: int = (read_at - left) * channels
         available: int = read_end - read_at
-        io.load(data, clip.payload + read_at * stride, available, src, samples, prefix)
+        if not io.load(data, clip.payload + read_at * stride, available, src, samples, prefix):
+            return False
         _edge_pad(samples, channels, available * channels, prefix, window * channels)
         origin: int = center
         for frame in range(count):
-            coeff: int = filter.bank_offset(fraction)
+            phase: int = fraction
+            if approximate:
+                phase = (fraction * phases + denominator // 2) // denominator
+            coeff: int = phase * taps
+            if ready[phase] == 0:
+                if not filter.fill(phase, coeff, shape, weights):
+                    return False
+                ready[phase] = 1
             _resample_frame(samples, weights, output, (center - origin) * channels, frame * channels,
-                            coeff, filter.taps, channels, lower, upper)
+                            coeff, taps, channels, lower, upper)
             center += full_step
             fraction += phase_step
             if fraction >= denominator:
                 fraction -= denominator
                 center += 1
         io.emit(output, count, plan.layout, dest)
+    return True
 
 
 def _write_resampled_wave(data: list[int], dest: list[int], clip: _WaveClip,
-                          plan: _ResamplePlan, io: _ResampleIo) -> None:
+                          plan: _ResamplePlan, io: _ResampleIo) -> bool:
     header: list[int] = _wave_header(plan.layout, plan.frames, plan.rf64)
     io.header(header, dest)
     if clip.layout.rate == plan.layout.rate:
         length: int = clip.frames * clip.layout.stride
         for at in range(0, length, _COPY_UNITY_BYTES):
-            io.copy_pcm(data, dest, clip.payload + at, min(_COPY_UNITY_BYTES, length - at))
-    elif plan.frames > 0:
-        _resample_pcm(data, dest, clip, plan, io)
+            if not io.copy_pcm(data, dest, clip.payload + at, min(_COPY_UNITY_BYTES, length - at)):
+                return False
+    elif plan.frames > 0 and not _resample_pcm(data, dest, clip, plan, io):
+        return False
     io.finish(dest, ((plan.frames * plan.layout.stride) & 1) != 0)
+    return True
+
+
+def _resample_error(error: int) -> None:
+    if error == _BAD_RATE:
+        raise ValueError("PCM WAVE sample rate must be in 1..768000 Hz")
+    if error == _BAD_RATIO:
+        raise ValueError("PCM WAVE resampling ratio must be within 16 to 1 in either direction")
+    if error == _BAD_LENGTH:
+        raise ValueError("resampling supports up to eight channels and signed file offsets")
+    if error == _BAD_BUDGET:
+        raise ValueError("resampled PCM WAVE exceeds output byte budget")
+    if error == _BAD_SAMPLES:
+        raise ValueError("invalid sample data or padding in PCM resampling")
+    raise ValueError("malformed or unsupported PCM WAVE input")
+
+
+def _buffer_resample(data: list[int], rate: int, budget: int) -> list[int]:
+    # An error status fits in one byte. A WAVE result is at least 44 bytes.
+    source: _MediaInput = _MediaInput(len(data))
+    clips: list[_WaveClip] = []
+    if not _stage_wave_clip(source, data, clips):
+        return [_BAD_FORMAT]
+    clip: _WaveClip = clips.pop()
+    plan: _ResamplePlan = _ResamplePlan(clip, rate, budget)
+    if plan.error != 0:
+        return [plan.error]
+    result: list[int] = []
+    result.resize(plan.output_bytes)
+    io: _ResampleIo = _ResampleIo()
+    if not _write_resampled_wave(data, result, clip, plan, io):
+        return [_BAD_SAMPLES]
+    return result
+
+
+def _buffer_budget_error() -> list[int]:
+    raise ValueError("resampled PCM WAVE exceeds its buffered output budget")
+
+
+def _buffer_input_error() -> list[int]:
+    raise ValueError("invalid PCM WAVE input or unsupported resampling parameters")
 
 
 def wav_resample(data: list[int], rate: int, max_output_bytes: int = 67108864) -> list[int]:
     """Resample integer PCM WAVE and return a new WAVE at the requested sample rate."""
     if max_output_bytes < 0 or max_output_bytes > _MAX_BUFFERED_WAVE_BYTES:
-        raise ValueError("invalid buffered PCM WAVE output byte budget")
-    source: _MediaInput = _MediaInput(len(data))
-    clip: _WaveClip = _read_wave_clip(source, data)
-    plan: _ResamplePlan = _ResamplePlan(clip, rate, max_output_bytes)
-    result: list[int] = []
-    result.resize(plan.output_bytes)
-    io: _ResampleIo = _ResampleIo()
-    _write_resampled_wave(data, result, clip, plan, io)
+        return _buffer_budget_error()
+    result: list[int] = _buffer_resample(data, rate, max_output_bytes)
+    if len(result) == 1:
+        budget_error: bool = result[0] == _BAD_BUDGET
+        del result
+        if budget_error:
+            return _buffer_budget_error()
+        return _buffer_input_error()
     return result

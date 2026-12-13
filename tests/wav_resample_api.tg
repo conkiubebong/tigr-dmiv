@@ -6,10 +6,24 @@ from dmiv._wave_input import _WaveClip
 from dmiv._wave_resample import _MAX_OFFSET, _ResamplePlan
 
 
+def _reject(data: list[int], budget: int) -> bool:
+    try:
+        result: list[int] = wav_resample(data, 16, budget)
+        return False
+    except ValueError:
+        return True
+
+
 def _repeat(data: list[int], repeats: int) -> None:
+    bad: list[int] = []
+    bad.resize(len(data))
+    bad.copy_from(data)
+    bad[44] = 256
     for i in range(repeats):
         result: list[int] = wav_resample(data, 16, 48)
         assert result[46] == 42
+        assert _reject(data, 47)
+        assert _reject(bad, 48)
 
 
 def _verify(args: list[str]) -> None:

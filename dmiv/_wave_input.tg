@@ -142,3 +142,12 @@ def _read_wave_clip(source: _MediaInput, data: list[int]) -> _WaveClip:
     layout: _WaveLayout = _wave_format(source, data, fmt_at, fmt_size, payload_size, rf_frames)
     frames: int = payload_size // layout.stride
     return _WaveClip(layout, payload, frames)
+
+
+def _stage_wave_clip(source: _MediaInput, data: list[int], clips: list[_WaveClip]) -> bool:
+    try:
+        clip: _WaveClip = _read_wave_clip(source, data)
+        clips.append(clip)
+        return True
+    except ValueError:
+        return False

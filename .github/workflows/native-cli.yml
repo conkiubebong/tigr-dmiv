@@ -157,6 +157,7 @@ jobs:
               python "$tests/remux_mp4_smoke.py" "$executable" --exclusive
               python "$tests/y4m_transition_smoke.py" "$executable" --exclusive
               python "$tests/wav_transition_smoke.py" "$executable" --native
+              python "$tests/wav_resample_smoke.py" "$executable" --exclusive
               python "$tests/raw_mkv_smoke.py" "$executable"
               python "$tests/hls_vod_smoke.py" "$executable" --exclusive
               if [[ "$TARGET" == linux-x64 ]]; then
@@ -186,6 +187,7 @@ jobs:
               python "$tests/y4m_edit_smoke.py" "$executable"
               python "$tests/y4m_transition_smoke.py" "$executable"
               python "$tests/wav_transition_smoke.py" "$executable"
+              python "$tests/wav_resample_smoke.py" "$executable"
               python "$tests/raw_mkv_smoke.py" "$executable" --portable
               python "$tests/flac_decode_smoke.py" "$executable"
               python "$tests/remux_mkv_smoke.py" "$executable"
@@ -222,6 +224,7 @@ jobs:
           python tests/y4m_edit_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --exclusive --sparse
           python tests/y4m_transition_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$(command -v ffmpeg)" --exclusive
           python tests/wav_transition_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$(command -v ffmpeg)" --sparse
+          python tests/wav_resample_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg"
           python tests/raw_mkv_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$(command -v ffmpeg)" --ffprobe "$(command -v ffprobe)" --sparse
           python tests/flac_decode_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --exclusive
           python tests/mp4_fragments_ffprobe.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg" "$(command -v ffprobe)"

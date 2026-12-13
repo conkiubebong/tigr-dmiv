@@ -42,9 +42,7 @@ class _ResampleFilter:
     radius: int
     taps: int
     phases: int
-    weights: list[int]
-    ready: list[int]
-    shape: list[float]
+    entries: int
     cutoff: float
 
     def __init__(self, source: int, target: int) -> None:
@@ -54,21 +52,13 @@ class _ResampleFilter:
         self.radius = max(24, (24 * source + target - 1) // target)
         self.taps = 2 * self.radius
         self.phases = min(self.denominator, _PHASES)
-        entries: int = self.phases if self.denominator <= _PHASES else self.phases + 1
+        self.entries = self.phases if self.denominator <= _PHASES else self.phases + 1
         self.cutoff = 0.90 * float(min(source, target)) / float(source)
-        self.weights = []
-        self.weights.resize(entries * self.taps)
-        self.ready = []
-        self.ready.resize(entries)
-        self.shape = []
-        self.shape.resize(self.taps)
 
-    def _fill(self, phase: int, start: int) -> None:
+    def fill(self, phase: int, start: int, shape: list[float], weights: list[int]) -> bool:
         fraction: float = float(phase) / float(self.phases)
         length: float = float(self.radius)
         taps: int = self.taps
-        shape: list[float] = self.shape
-        weights: list[int] = self.weights
         cutoff: float = self.cutoff
         sum_weights: float = 0.0
         first: float = float(1 - self.radius) - fraction
@@ -109,18 +99,9 @@ class _ResampleFilter:
         # every partial sum fits signed 64 bits with signed 32-bit input.
         fix: int = _SCALE - total
         if magnitude + abs(fix) >= 4 * _SCALE:
-            raise ValueError("resampling coefficient magnitude exceeds PCM accumulator")
+            return False
         weights[start + self.radius - 1] += fix
-        self.ready[phase] = 1
-
-    def bank_offset(self, fraction: int) -> int:
-        phase: int = fraction
-        if self.denominator > self.phases:
-            phase = (fraction * self.phases + self.denominator // 2) // self.denominator
-        start: int = phase * self.taps
-        if self.ready[phase] == 0:
-            self._fill(phase, start)
-        return start
+        return True
 
 
 def _rounded_pcm(sum_weights: int, lower: int, upper: int) -> int:
@@ -133,10 +114,25 @@ def _rounded_pcm(sum_weights: int, lower: int, upper: int) -> int:
 def _resample_frame(samples: list[int], weights: list[int], output: list[int],
                     base: int, at: int, start: int, taps: int, channels: int,
                     lower: int, upper: int) -> None:
-    for channel in range(channels):
-        source: int = base + channel
-        total: int = 0
+    # The bank's L1 norm is strictly below 4 in Q30 units. Even if every
+    # source value is the most negative signed 32-bit sample, all products
+    # and partial sums fit i64, including during stereo accumulation.
+    if channels == 2:
+        left: i64 = i64(0)
+        right: i64 = i64(0)
+        source: int = base
         for tap in range(start, start + taps):
-            total += samples[source] * weights[tap]
-            source += channels
-        output[at + channel] = _rounded_pcm(total, lower, upper)
+            coeff: i64 = i64(weights[tap])
+            left = left.wrapping_add(i64(samples[source]).wrapping_mul(coeff))
+            right = right.wrapping_add(i64(samples[source + 1]).wrapping_mul(coeff))
+            source += 2
+        output[at] = _rounded_pcm(int(left), lower, upper)
+        output[at + 1] = _rounded_pcm(int(right), lower, upper)
+        return
+    for channel in range(channels):
+        cursor: int = base + channel
+        total: i64 = i64(0)
+        for i in range(start, start + taps):
+            total = total.wrapping_add(i64(samples[cursor]).wrapping_mul(i64(weights[i])))
+            cursor += channels
+        output[at + channel] = _rounded_pcm(int(total), lower, upper)

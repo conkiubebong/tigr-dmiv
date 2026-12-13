@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 from ._media_input import _MediaInput
 from ._pcm_wave import _MAX_BUFFERED_WAVE_BYTES, _WaveLayout, _wave_header
-from ._wave_input import _WaveClip, _read_wave_clip
+from ._wave_input import _WaveClip, _stage_wave_clip
 
 
 class WavTransition:
@@ -98,15 +98,6 @@ def _blend_buffer(left: _MediaInput, first: list[int], right: _MediaInput, secon
             pos += layout.width
 
 
-def _add_buffered_clip(source: _MediaInput, data: list[int], clips: list[_WaveClip]) -> bool:
-    try:
-        clip: _WaveClip = _read_wave_clip(source, data)
-        clips.append(clip)
-        return True
-    except ValueError:
-        return False
-
-
 def _write_buffered_wave(left: _MediaInput, a_data: list[int], right: _MediaInput, b_data: list[int],
                          a: _WaveClip, b: _WaveClip, plan: _WaveJoin, out: list[int], header: int) -> bool:
     try:
@@ -125,7 +116,7 @@ def _buffer_wave_transition(left: list[int], right: list[int], options: WavTrans
     a_source: _MediaInput = _MediaInput(len(left))
     b_source: _MediaInput = _MediaInput(len(right))
     clips: list[_WaveClip] = []
-    if not _add_buffered_clip(a_source, left, clips) or not _add_buffered_clip(b_source, right, clips):
+    if not _stage_wave_clip(a_source, left, clips) or not _stage_wave_clip(b_source, right, clips):
         return [0]
     b: _WaveClip = clips.pop()
     a: _WaveClip = clips.pop()
