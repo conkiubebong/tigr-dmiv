@@ -2,9 +2,46 @@
 
 DaoMai Image & Video is an independently developed multimedia toolkit written in Tigr. The CLI and library share PNG, JPEG, GIF, TIFF and BMP decoding, JPEG, PNG, GIF and BMP encoding, media inspection, MP4 and Matroska/WebM packet indexing, MP4 AVC extraction, and MP4-to-Matroska stream copy from regular and fragmented files.
 
+## Install the module
+
+On Windows x64 and Linux x64, install the package in a project with DaoMai.
+Use `daomai install tigr-dmiv-0.1.0` to pin the initial release.
+
+```sh
+daomai install tigr-dmiv
+```
+
+This program reads the media clock from a two-sample PCM WAVE file.
+
+```python
+from dmiv import MediaInfo, probe_bytes
+
+wave: list[int] = [
+    82, 73, 70, 70, 40, 0, 0, 0, 87, 65, 86, 69,
+    102, 109, 116, 32, 16, 0, 0, 0, 1, 0, 1, 0, 64, 31, 0, 0,
+    128, 62, 0, 0, 2, 0, 16, 0, 100, 97, 116, 97, 4, 0, 0, 0, 0, 0, 1, 0
+]
+info: MediaInfo = probe_bytes(wave)
+print(info.container, info.tracks[0].timescale, info.tracks[0].duration_ticks)
+```
+
+The output is `wave 8000 2`. With a portable DaoMai toolchain, add
+`--path /path/to/tigr` when building and point it to the directory that
+contains DaoMai and its `rt/` companion. For macOS or Android, extract the
+source ZIP into the consumer's `modules/` directory before building.
+
+## Run the portable CLI
+
+Download the archive for your operating system and CPU from
+[GitHub Releases](https://github.com/conkiubebong/tigr-dmiv/releases).
+Check the archive against `SHA256SUMS`, extract it and run `./dmiv --help`
+from a terminal. Use `.\dmiv.exe --help` from PowerShell. See the
+[portable guide](packaging/PORTABLE.md) for examples.
+
 ## Build and use
 
-The native build workflow uses DaoMai 0.2.6 built from Tigr commit `0f72220`. This revision releases records and buffers held by annotated lists and reclaims discarded built-in exceptions with literal messages. From the checkout, run:
+The native build workflow bootstraps the cross-compiler with DaoMai 0.2.6
+and pins the compiler source at `587fb32`. From the checkout, run:
 
 ```sh
 daomai run --path . cli/main.tg -- probe sample.mp4
@@ -67,7 +104,7 @@ For Windows x64, create `out/` and build `cli/windows.tg` with `-o out/dmiv.exe`
 
 For Android and macOS, build the portable entry point `cli/main.tg` with `--release --strict --path .` and one of `--target android-arm64`, `--target android-armv7`, `--target macos-arm64` or `--target macos-x64`. ARM builds need the buffer operations in Tigr `5b61942` or a later compiler build.
 
-The [Native CLI workflow](.github/workflows/native-cli.yml) packages all six targets from a pinned Tigr revision. It publishes a Windows ZIP and tar.gz archives for Linux, both macOS targets, and both Android targets as workflow artifacts. The bundle set includes SHA-256 checksums, and each archive includes build identity and license notices. The desktop jobs run the CLI, JPEG, PNG and fast-start smoke tests using the verified, extracted executable.
+The [Native CLI workflow](.github/workflows/native-cli.yml) packages all six targets from a pinned Tigr revision. It builds a Windows ZIP and tar.gz archives for Linux, both macOS targets and both Android targets. Tagged releases publish these archives alongside the source ZIP. The bundle set includes SHA-256 checksums, and each archive includes build identity and license notices. The desktop jobs run the CLI, JPEG, PNG and fast-start smoke tests using the verified, extracted executable.
 
 ## Public API
 

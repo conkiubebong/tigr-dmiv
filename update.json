@@ -1,9 +1,24 @@
 {
   "name": "tigr-dmiv",
-  "description": "Independent multimedia toolkit written in Tigr",
+  "description": "Initial Tigr DMIV release with an installable multimedia module and portable CLI for image codecs, container inspection, stream copy, H.264, FLAC, WAVE, and Y4M.",
   "imports": [
     "dmiv"
   ],
-  "verified_targets": [],
-  "versions": {}
+  "verified_targets": [
+    "windows-x64",
+    "linux-x64",
+    "macos-x64",
+    "macos-arm64",
+    "android-arm64",
+    "android-armv7"
+  ],
+  "versions": {
+    "v0.1.0": {
+      "url": "https://github.com/conkiubebong/tigr-dmiv/releases/download/v0.1.0/tigr-dmiv-v0.1.0.zip",
+      "sha256": "7917611f0d689a11b10bc6df7c8b157836c9f7b3542ebb040f631b48452bd8d3",
+      "date": "2026-12-13",
+      "dependencies": {}
+    }
+  },
+  "latest": "v0.1.0"
 }

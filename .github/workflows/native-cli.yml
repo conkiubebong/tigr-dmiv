@@ -3,6 +3,7 @@ name: Native CLI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -10,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  TIGR_REVISION: 504a5877e914051cffd3d77bf03ff596b93e0dda
+  TIGR_REVISION: 587fb32b46559c7ed259037cf9bd41b2edfacb0e
 
 jobs:
   build:
@@ -50,25 +51,45 @@ jobs:
           } finally {
             Pop-Location
           }
-      - name: Build CLI binaries and portable bundles
+      - name: Build the source ZIP and test it in an independent consumer
         shell: pwsh
         run: |
-          & "$env:RUNNER_TEMP/daomai.exe" run --strict --path . --path tigr/compiler tests/probe.tg
+          $module = Join-Path $env:RUNNER_TEMP 'dmiv-module'
+          $consumer = Join-Path $env:RUNNER_TEMP 'dmiv-consumer'
+          $null = New-Item -ItemType Directory -Path $module, $consumer
+          $filename = if ($env:GITHUB_REF_TYPE -eq 'tag') { "tigr-dmiv-$env:GITHUB_REF_NAME.zip" } else { 'tigr-dmiv-source.zip' }
+          $archive = Join-Path $module $filename
+          $options = @{ Repo = $PWD.Path; Rev = 'HEAD'; Out = $archive }
+          if ($env:GITHUB_REF_TYPE -eq 'tag') { $options.Tag = $env:GITHUB_REF_NAME }
+          & ./tigr/module/ci/pack-module.ps1 @options
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & "$env:RUNNER_TEMP/daomai.exe" run --strict --path . --path tigr/compiler tests/matroska_api.tg
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & "$env:RUNNER_TEMP/daomai.exe" run --strict --path . --path tigr/compiler tests/mpegts_api.tg
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & "$env:RUNNER_TEMP/daomai.exe" run --strict --path . --path tigr/compiler tests/hls_api.tg
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & "$env:RUNNER_TEMP/daomai.exe" run --strict --path . --path tigr/compiler tests/remux_mp4_api.tg
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & "$env:RUNNER_TEMP/daomai.exe" run --strict --path . --path tigr/compiler tests/y4m_transition_api.tg
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & "$env:RUNNER_TEMP/daomai.exe" run --strict --path . --path tigr/compiler tests/wav_transition_api.tg
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & "$env:RUNNER_TEMP/daomai.exe" run --strict --path . --path tigr/compiler tests/raw_mkv_api.tg
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive $archive "$consumer/modules"
+          Copy-Item tests/*.tg $consumer
+          $stdlib = Join-Path $PWD 'tigr/compiler'
+          $compiler = Join-Path $env:RUNNER_TEMP 'daomai.exe'
+          $stock = Join-Path $env:RUNNER_TEMP 'seed/daomai.exe'
+          Push-Location $consumer
+          try {
+            & $stock build probe.tg --path (Split-Path $stock) --release --strict -o stock-probe.exe
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & ./stock-probe.exe
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            foreach ($check in ('probe', 'matroska_api', 'mpegts_api', 'hls_api', 'remux_mp4_api', 'y4m_transition_api', 'wav_transition_api', 'raw_mkv_api', 'flac_encode_api', 'wav_resample_api')) {
+              & $compiler run --strict --path $stdlib "$check.tg"
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          } finally {
+            Pop-Location
+          }
+      - name: Build CLI binaries and portable bundles from the source ZIP
+        shell: pwsh
+        run: |
+          $consumer = Join-Path $env:RUNNER_TEMP 'dmiv-consumer'
+          $modules = Join-Path $consumer 'modules'
+          $stdlib = Join-Path $PWD 'tigr/compiler'
+          $compiler = Join-Path $env:RUNNER_TEMP 'daomai.exe'
+          $module = Join-Path $env:RUNNER_TEMP 'dmiv-module'
+          $probeRoot = New-Item -ItemType Directory -Path "$module/probes"
           foreach ($target in @('windows-x64', 'linux-x64', 'macos-x64', 'macos-arm64', 'android-arm64', 'android-armv7')) {
             $entry = switch ($target) {
               'windows-x64' { 'cli/windows.tg' }
@@ -77,7 +98,10 @@ jobs:
             }
             $name = if ($target -eq 'windows-x64') { 'dmiv.exe' } else { 'dmiv' }
             $null = New-Item -ItemType Directory -Path "dist/$target" -Force
-            & "$env:RUNNER_TEMP/daomai.exe" build $entry --release --strict --path . --path tigr/compiler --target $target -o "dist/$target/$name"
+            & $compiler build (Join-Path $modules $entry) --release --strict --path $modules --path $stdlib --target $target -o "dist/$target/$name"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $probe = if ($target -eq 'windows-x64') { "$target.exe" } else { $target }
+            & $compiler build "$consumer/probe.tg" --release --strict --path $modules --path $stdlib --target $target -o "$probeRoot/$probe"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           python packaging/bundle.py build dist bundles --source $env:GITHUB_SHA --compiler $env:TIGR_REVISION
@@ -88,6 +112,12 @@ jobs:
           path: bundles
           if-no-files-found: error
           retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dmiv-module
+          path: ${{ runner.temp }}/dmiv-module
+          if-no-files-found: error
 
   smoke:
     needs: build
@@ -116,6 +146,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: dmiv-module
+          path: module
       - name: Verify and exercise the extracted portable bundle
         shell: bash
         env:
@@ -125,9 +159,13 @@ jobs:
           portable="$RUNNER_TEMP/DMIV ảnh $TARGET"
           python packaging/bundle.py unpack bundles "$portable" "$TARGET" --source "$GITHUB_SHA" --compiler "$TIGR_REVISION"
           executable="$portable/dmiv"
+          probe="$PWD/module/probes/$TARGET"
           if [[ "$TARGET" == windows-x64 ]]; then
             executable="$executable.exe"
+            probe="$probe.exe"
           fi
+          chmod +x "$probe"
+          "$probe"
           if [[ "$TARGET" == macos-* ]]; then
             test "$(lipo -archs "$executable")" = "$(uname -m)"
             codesign --verify --strict "$executable"
@@ -233,9 +271,72 @@ jobs:
           python tests/wav_resample_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg"
           python tests/raw_mkv_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg" --ffprobe "$ffprobe" --sparse
           python tests/flac_decode_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --exclusive
+          python tests/flac_encode_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg"
           python tests/mp4_fragments_ffprobe.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg" "$ffprobe"
           python tests/matroska_ffprobe.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg" "$ffprobe"
           python tests/remux_mkv_ffprobe.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg" "$ffprobe"
           python tests/png_encode_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --pillow
           python tests/transform_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --pillow
           python tests/composite_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --pillow
+
+  release:
+    needs: smoke
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: dmiv-portable
+          path: portable
+      - uses: actions/download-artifact@v4
+        with:
+          name: dmiv-module
+          path: module
+      - name: Verify and publish the complete asset set
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          source_asset="tigr-dmiv-$tag.zip"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          expected="$(jq -er --arg tag "$tag" '.versions[$tag].sha256' update.json)"
+          printf '%s  %s\n' "$expected" "module/$source_asset" | sha256sum -c -
+          (cd portable && sha256sum -c SHA256SUMS)
+          mkdir publish downloaded
+          cp "module/$source_asset" portable/*.zip portable/*.tar.gz publish/
+          (cd publish && LC_ALL=C sha256sum * > SHA256SUMS)
+          test "$(find publish -maxdepth 1 -type f | wc -l)" -eq 8
+
+          if state="$(gh release view "$tag" --json isDraft,assets)"; then
+            draft="$(jq -er '.isDraft | tostring' <<<"$state")"
+          else
+            notes="$(jq -er '.description' update.json)"
+            gh release create "$tag" --draft --verify-tag --title "Tigr DMIV $tag" --notes "$notes"
+            state="$(gh release view "$tag" --json isDraft,assets)"
+            draft=true
+          fi
+          printf '%s\n' publish/* | sed 's|^publish/||' | LC_ALL=C sort > expected-assets
+          jq -r '.assets[].name' <<<"$state" | LC_ALL=C sort > observed-assets
+          if [[ "$draft" == true ]]; then
+            while IFS= read -r asset; do
+              gh release upload "$tag" "publish/$asset"
+            done < <(comm -23 expected-assets observed-assets)
+          fi
+          gh release view "$tag" --json assets --jq '.assets[].name' | LC_ALL=C sort > observed-assets
+          diff -u expected-assets observed-assets
+          gh release download "$tag" --dir downloaded
+          cmp publish/SHA256SUMS downloaded/SHA256SUMS
+          (cd downloaded && sha256sum -c SHA256SUMS)
+          if [[ "$draft" == true ]]; then
+            gh release edit "$tag" --draft=false --latest
+          fi
+          test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = false
