@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 from ._flac_encode_bits import _FlacWriter
 from ._flac_encode_predict import _FlacPredictor
+from ._flac_frames import _FLAC_DEPTHS, _FLAC_RATES
 from ._media_input import _MediaInput
 from ._pcm_wave import _WaveLayout
 from ._wave_input import _WaveClip, _read_wave_clip
@@ -11,22 +12,31 @@ _MASK_COMMENT: str = "WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0x"
 _HEX: str = "0123456789abcdef"
 
 
-class _FlacSink:
-    """Collect the encoded packets for a buffered caller."""
-    output: list[int]
+def _frame_capacity(layout: _WaveLayout, block: int) -> int:
+    # A verbatim side channel can use one extra bit per sample.
+    side_bytes: int = (block + 7) // 8 if layout.channels == 2 else 0
+    return 128 + block * layout.stride + side_bytes
+
+
+class _FlacBlockIO:
+    """Load PCM blocks and collect encoded packets for a buffered caller."""
     budget: int
 
     def __init__(self, max_output: int) -> None:
-        self.output = []
         self.budget = max_output
 
-    def emit(self, frame: bytearray, count: int) -> None:
-        start: int = len(self.output)
+    def load(self, source: _MediaInput, data: list[int], at: int, count: int, layout: _WaveLayout,
+             raw: list[int], samples: list[int]) -> None:
+        source.copy_chunk(data, at, count * layout.stride, raw)
+        _read_samples(raw, samples, layout, count)
+
+    def emit(self, frame: bytearray, count: int, output: list[int]) -> None:
+        start: int = len(output)
         if count > self.budget - start:
             raise ValueError("FLAC output exceeds the byte budget")
-        self.output.resize(start + count)
+        output.resize(start + count)
         for i in range(count):
-            self.output[start + i] = int(frame[i])
+            output[start + i] = int(frame[i])
 
 
 def _stream_header(writer: _FlacWriter, layout: _WaveLayout, total: int, block: int) -> None:
@@ -83,22 +93,75 @@ def _read_samples(raw: list[int], samples: list[int], layout: _WaveLayout, count
             offset += layout.stride
 
 
+def _stereo_assignment(samples: list[int], count: int) -> int:
+    left: int = 0
+    right: int = 0
+    side: int = 0
+    for k in range(1, min(count, 128)):
+        a: int = samples[k] - samples[k - 1]
+        b: int = samples[count + k] - samples[count + k - 1]
+        left += abs(a)
+        right += abs(b)
+        side += abs(a - b)
+    if 2 * side >= max(left, right):
+        return 1
+    if left <= right:
+        for i in range(count):
+            samples[count + i] = samples[i] - samples[count + i]
+        return 8
+    for j in range(count):
+        samples[j] = samples[j] - samples[count + j]
+    return 9
+
+
+def _rate_code(rate: int) -> int:
+    for i in range(1, len(_FLAC_RATES)):
+        if _FLAC_RATES[i] == rate:
+            return i
+    if rate <= 255000 and rate % 1000 == 0:
+        return 12
+    if rate <= 65535:
+        return 13
+    if rate <= 655350 and rate % 10 == 0:
+        return 14
+    return 0
+
+
+def _depth_code(depth: int) -> int:
+    for i in range(1, len(_FLAC_DEPTHS)):
+        if _FLAC_DEPTHS[i] == depth:
+            return i
+    return 0
+
+
 def _frame(writer: _FlacWriter, predictor: _FlacPredictor, samples: list[int],
-           count: int, layout: _WaveLayout, number: int) -> None:
+           count: int, layout: _WaveLayout, number: int, rate_code: int, depth_code: int) -> None:
+    assignment: int = layout.channels - 1
+    if layout.channels == 2:
+        assignment = _stereo_assignment(samples, count)
     writer.start()
     writer.big(0xfff8, 2)
-    writer.byte(0x70)  # Explicit block length and STREAMINFO sample rate.
-    writer.byte((layout.channels - 1) << 4)
+    writer.byte(0x70 | rate_code)
+    writer.byte((assignment << 4) | (depth_code << 1))
     writer.number(number)
     writer.big(count - 1, 2)
+    if rate_code == 12:
+        writer.byte(layout.rate // 1000)
+    elif rate_code == 13:
+        writer.big(layout.rate, 2)
+    elif rate_code == 14:
+        writer.big(layout.rate // 10, 2)
     writer.header_crc()
     for channel in range(layout.channels):
-        predictor.subframe(writer, samples, channel * count, count, layout.depth)
+        depth: int = layout.depth
+        if (assignment == 8 and channel == 1) or (assignment == 9 and channel == 0):
+            depth += 1
+        predictor.subframe(writer, samples, channel * count, count, depth)
     writer.frame_crc()
 
 
 def _encode_wave_flac(source: _MediaInput, data: list[int], clip: _WaveClip, block: int,
-                      sink: _FlacSink) -> None:
+                      io: _FlacBlockIO, output: list[int]) -> None:
     layout: _WaveLayout = clip.layout
     if block < 16 or block > 4608:
         raise ValueError("FLAC block size must be between 16 and 4608")
@@ -106,21 +169,22 @@ def _encode_wave_flac(source: _MediaInput, data: list[int], clip: _WaveClip, blo
         raise ValueError("PCM format exceeds the FLAC channel, depth or sample-rate limits")
     if clip.frames < 1 or clip.frames > 68719476735 or (clip.frames - 1) // block > 2147483647:
         raise ValueError("PCM sample count is outside the FLAC stream limits")
-    writer: _FlacWriter = _FlacWriter(128 + block * layout.stride)
+    writer: _FlacWriter = _FlacWriter(_frame_capacity(layout, block))
     predictor: _FlacPredictor = _FlacPredictor(block)
     raw: list[int] = []
     samples: list[int] = []
     samples.resize(block * layout.channels)
+    rate_code: int = _rate_code(layout.rate)
+    depth_code: int = _depth_code(layout.depth)
     _stream_header(writer, layout, clip.frames, block)
-    sink.emit(writer.data, writer.count)
+    io.emit(writer.data, writer.count, output)
     first: int = 0
     number: int = 0
     while first < clip.frames:
         count: int = min(block, clip.frames - first)
-        source.copy_chunk(data, clip.payload + first * layout.stride, count * layout.stride, raw)
-        _read_samples(raw, samples, layout, count)
-        _frame(writer, predictor, samples, count, layout, number)
-        sink.emit(writer.data, writer.count)
+        io.load(source, data, clip.payload + first * layout.stride, count, layout, raw, samples)
+        _frame(writer, predictor, samples, count, layout, number, rate_code, depth_code)
+        io.emit(writer.data, writer.count, output)
         first += count
         number += 1
 
@@ -129,9 +193,7 @@ def wave_to_flac(data: list[int], block_frames: int = 4096, max_output: int = 67
     """Encode integer PCM RIFF or RF64 WAVE to an owned native FLAC stream."""
     source: _MediaInput = _MediaInput(len(data))
     clip: _WaveClip = _read_wave_clip(source, data)
-    sink: _FlacSink = _FlacSink(max_output)
-    _encode_wave_flac(source, data, clip, block_frames, sink)
+    io: _FlacBlockIO = _FlacBlockIO(max_output)
     result: list[int] = []
-    result.resize(len(sink.output))
-    result.copy_from(sink.output)
+    _encode_wave_flac(source, data, clip, block_frames, io, result)
     return result

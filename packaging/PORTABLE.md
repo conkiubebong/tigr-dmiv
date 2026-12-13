@@ -26,6 +26,7 @@ Extract the entire bundle. Open a terminal in the extracted directory and use `.
 ./dmiv hls-vod movie.mp4 movie.m3u8 --segment-ms 2000
 ./dmiv avc-decode movie.mp4 0 video.y4m 30 1
 ./dmiv flac-decode recording.flac recording.wav
+./dmiv flac-encode recording.wav archive.flac
 ./dmiv wav-transition first.wav second.wav joined.wav --samples 48000
 ./dmiv mux-mkv clip.y4m audio.wav movie.mkv
 ./dmiv y4m-edit video.y4m clip.y4m --trim 24 48 --crop 32 16 640 360 --flip-v

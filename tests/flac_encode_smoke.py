@@ -23,6 +23,7 @@ class Signal:
     mask: int | None = None
     rf64: bool = False
     subframe: str | None = None
+    assignment: int | None = None
 
     def wave(self, pcm=None):
         if pcm is None:
@@ -56,6 +57,11 @@ def signals():
         Signal("variable residual energy", 2, 16, 1, 48000,
                [(rng.randrange(-(1 << (i // 1024 + 1)), 1 << (i // 1024 + 1)),)
                 for i in range(4096)], subframe="fixed"),
+        Signal("left side stereo", 2, 16, 2, 47001,
+               [(8 * i, 8 * i + i % 2) for i in range(1025)], subframe="fixed", assignment=8),
+        Signal("right side stereo", 2, 16, 2, 176410,
+               [(8 * i + i % 2, 8 * i) for i in range(1025)], subframe="fixed", assignment=9),
+        Signal("short unusual rate", 2, 16, 1, 10000, [(7,)] * 17, subframe="constant"),
     )
 
 
@@ -75,9 +81,11 @@ def metadata(encoded):
 def frame_mode(encoded, start):
     assert encoded[start:start + 2] == b"\xff\xf8"
     count = int.from_bytes(encoded[start + 5:start + 7], "big") + 1
-    assert checksum(encoded[start:start + 8], 8, 7) == 0
-    code = encoded[start + 8] >> 1
-    return ("constant" if code == 0 else "verbatim" if code == 1 else "fixed"), count, code
+    rate = encoded[start + 2] & 15
+    at = start + 8 + (1 if rate == 12 else 2 if rate in (13, 14) else 0)
+    assert checksum(encoded[start:at], 8, 7) == 0
+    code = encoded[at] >> 1
+    return ("constant" if code == 0 else "verbatim" if code == 1 else "fixed"), count, code, at
 
 
 def samples32(values, depth):
@@ -95,15 +103,17 @@ def run_checks(dmiv, ffmpeg):
             rate, channels, depth, count, start = metadata(data)
             assert (rate, channels, depth, count) == (
                 signal.rate, signal.channels, signal.depth, len(signal.values)), signal.name
-            mode, frame_size, code = frame_mode(data, start)
+            mode, frame_size, code, subframe = frame_mode(data, start)
             assert mode == signal.subframe and frame_size == min(count, 4096), (signal.name, mode)
+            if signal.assignment is not None:
+                assert data[start + 3] >> 4 == signal.assignment, signal.name
             if signal.name == "wide rice 24 bit":
                 order = code - 8
-                field = (start + 9) * 8 + order * depth
+                field = (subframe + 1) * 8 + order * depth
                 assert field % 8 == 0 and data[field // 8] >> 6 == 1
             elif signal.name == "variable residual energy":
                 order = code - 8
-                field = (start + 9) * 8 + order * depth
+                field = (subframe + 1) * 8 + order * depth
                 assert (data[field // 8] >> 2) & 15 == 2
             decoded = execute(ffmpeg, "-v", "error", "-xerror", "-i", flac, "-f", "s32le",
                               "-acodec", "pcm_s32le", "-").stdout
@@ -134,7 +144,7 @@ def run_checks(dmiv, ffmpeg):
             before = set(root.iterdir())
             rejected = execute(dmiv, "flac-encode", bad, external, ok=False)
             assert rejected.returncode == 1 and not rejected.stdout and set(root.iterdir()) == before, rejected
-    print("PASS FLAC constant, fixed and verbatim subframes, both Rice widths, partitions, exact PCM, RF64 and publication")
+    print("PASS FLAC subframes, both Rice widths, partitions, stereo assignment, exact PCM, RF64 and publication")
 
 
 if __name__ == "__main__":

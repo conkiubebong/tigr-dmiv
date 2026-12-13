@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import mem
-from ._flac_encode import _FlacSink, _encode_wave_flac, _FLAC_BLOCK_FRAMES
+from ._flac_encode import _FlacBlockIO, _encode_wave_flac, _frame_capacity, _FLAC_BLOCK_FRAMES
+from ._media_input import _MediaInput
 from ._media_stream import _PagedMediaInput
+from ._pcm_wave import _WaveLayout
 from ._stream import _COPY_BYTES
 from ._wave_input import _WaveClip, _read_wave_clip
 
 
-class _FileFlacSink(_FlacSink):
+class _FileFlacIO(_FlacBlockIO):
     target: int
     buffer: int
     write: Callable[[int, int, int], None]
@@ -17,7 +19,47 @@ class _FileFlacSink(_FlacSink):
         self.buffer = buffer
         self.write = write
 
-    def emit(self, frame: bytearray, count: int) -> None:
+    def load(self, source: _MediaInput, data: list[int], at: int, count: int, layout: _WaveLayout,
+             raw: list[int], samples: list[int]) -> None:
+        source.copy_to(self.buffer, at, count * layout.stride)
+        width: int = layout.width
+        stride: int = layout.stride
+        if width == 2 and layout.shift == 0:
+            for ch in range(layout.channels):
+                address: int = self.buffer + 2 * ch
+                first: int = ch * count
+                for i in range(count):
+                    samples[first + i] = mem.read_i16(address)
+                    address += stride
+            return
+        if width == 3 and layout.shift == 0:
+            for channel in range(layout.channels):
+                cursor: int = self.buffer + 3 * channel
+                begin: int = channel * count
+                for frame in range(count):
+                    samples[begin + frame] = mem.read_u16(cursor) + (mem.read_i8(cursor + 2) << 16)
+                    cursor += stride
+            return
+        sign: int = 1 << (8 * width - 1)
+        pad_mask: int = (1 << layout.shift) - 1
+        for ch2 in range(layout.channels):
+            pos: int = self.buffer + ch2 * width
+            base: int = ch2 * count
+            for k in range(count):
+                word: int = mem.read_u8(pos)
+                if width == 2:
+                    word = mem.read_u16(pos)
+                elif width == 3:
+                    word = mem.read_u16(pos) | (mem.read_u8(pos + 2) << 16)
+                elif width == 4:
+                    word = mem.read_u32(pos)
+                if (word & pad_mask) != 0:
+                    raise ValueError("WAVE sample has nonzero bits below its declared precision")
+                value: int = word - 128 if width == 1 else (word ^ sign) - sign
+                samples[base + k] = value >> layout.shift
+                pos += stride
+
+    def emit(self, frame: bytearray, count: int, output: list[int]) -> None:
         for i in range(count):
             mem.write_u8(self.buffer + i, int(frame[i]))
         self.write(self.target, self.buffer, count)
@@ -31,9 +73,10 @@ def _write_wave_flac(source: int, target: int, size: int, buffer: int,
     clip: _WaveClip = _read_wave_clip(input, empty)
     if clip.layout.channels > 8:
         raise ValueError("PCM format exceeds the FLAC channel limit")
-    packet: int = mem.alloc(128 + _FLAC_BLOCK_FRAMES * clip.layout.stride)
+    packet: int = mem.alloc(_frame_capacity(clip.layout, _FLAC_BLOCK_FRAMES))
     try:
-        sink: _FileFlacSink = _FileFlacSink(target, packet, write)
-        _encode_wave_flac(input, empty, clip, _FLAC_BLOCK_FRAMES, sink)
+        io: _FileFlacIO = _FileFlacIO(target, packet, write)
+        output: list[int] = []
+        _encode_wave_flac(input, empty, clip, _FLAC_BLOCK_FRAMES, io, output)
     finally:
         mem.free(packet)

@@ -32,6 +32,7 @@ daomai build --release --strict --path . cli/linux.tg -o out/dmiv
 ./out/dmiv hls-vod movie.mp4 movie.m3u8 --segment-ms 2000
 ./out/dmiv avc-decode movie.mp4 0 video.y4m 30000 1001
 ./out/dmiv flac-decode recording.flac recording.wav
+./out/dmiv flac-encode recording.wav archive.flac
 ./out/dmiv wav-transition first.wav second.wav joined.wav --samples 48000
 ./out/dmiv y4m-edit video.y4m clip.y4m --trim 24 48 --crop 32 16 640 360 --flip-v
 ./out/dmiv y4m-transition first.y4m second.y4m joined.y4m --frames 24
@@ -151,6 +152,25 @@ The vendored Tigr decoder accepts the progressive 4:2:0 CAVLC subset with I and 
 `dmiv flac-decode INPUT OUTPUT` decodes native FLAC to integer PCM RIFF WAVE. It handles 4–32 bits and one to eight channels, including fixed and variable block sizes, constant and verbatim subframes, fixed and linear predictors, both Rice methods, wasted bits and the three stereo decorrelation modes. WAVEFORMATEXTENSIBLE output preserves valid-bit depth and speaker masks when required. Frame headers and payloads are checked with CRC-8 and CRC-16 and the declared sample count is checked when present. [FLAC specification](https://www.rfc-editor.org/rfc/rfc9639.html)
 
 Windows and Linux x64 read from a 1 MiB input page and reuse one output PCM block. They finalize the WAVE header after decoding and publish the completed file exclusively. The portable CLI buffers output with a 64 MiB budget. `flac_to_wave(data, max_output=67108864)` takes a byte list and returns an owned byte list. `probe_flac(data)` reads metadata into `FlacInfo`, with `sample_count == 0` representing an unknown count. Invalid input and outputs beyond the RIFF or buffered size limits raise `ValueError`. The input format starts with the native `fLaC` marker. Whole-stream validation uses the frame checks and the sample count. The pinned compiler retains allocations when a long-running caller repeatedly catches decode errors.
+
+### PCM WAVE to native FLAC
+
+`dmiv flac-encode INPUT OUTPUT` encodes integer PCM from RIFF or RF64 WAVE.
+It accepts 8-, 16-, 24- and 32-bit containers with 4–32 valid bits and up to
+eight channels. Extensible WAVE channel masks are recorded as FLAC Vorbis
+comments. Samples with nonzero padding below their valid bits raise
+`ValueError`. Each frame has a CRC-8 header checksum and a CRC-16 frame
+checksum. The encoder selects constant, verbatim or fixed-order prediction
+with partitioned Rice residuals, and can choose left-side or right-side
+coding for correlated stereo. STREAMINFO MD5 and general linear prediction
+remain outside this encoder's current coverage. [FLAC specification](https://www.rfc-editor.org/rfc/rfc9639.html)
+
+Windows and Linux x64 use bounded file buffers and publish the finished file
+exclusively. The portable command uses `wave_to_flac(data, block_frames=4096,
+max_output=67108864)`, which returns an owned octet list. The API accepts
+block lengths from 16 to 4,608 PCM frames, with a shorter last block as needed.
+Use a new destination. Run `tests/flac_encode_smoke.py DMIV --ffmpeg FFMPEG` for
+lossless PCM checks and `tests/flac_encode_api.tg` for the byte budget.
 
 ### PCM WAVE cuts and crossfades
 

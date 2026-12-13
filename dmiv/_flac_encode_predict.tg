@@ -52,12 +52,11 @@ class _FlacPredictor:
         b: int = 0
         c: int = 0
         d: int = 0
-        for i in range(count):
+        for i in range(min(4, count)):
             x: int = samples[at + i]
             d1: int = x - a
             d2: int = d1 - b
             d3: int = d2 - c
-            d4: int = d3 - d
             a = x
             b = d1
             c = d2
@@ -69,8 +68,51 @@ class _FlacPredictor:
                 self._add(2, d2)
             if i >= 3:
                 self._add(3, d3)
-            if i >= 4:
-                self._add(4, d4)
+        sum0: int = self.sums[0]
+        sum1: int = self.sums[1]
+        sum2: int = self.sums[2]
+        sum3: int = self.sums[3]
+        sum4: int = 0
+        peak0: int = self.peaks[0]
+        peak1: int = self.peaks[1]
+        peak2: int = self.peaks[2]
+        peak3: int = self.peaks[3]
+        peak4: int = 0
+        for j in range(4, count):
+            value: int = samples[at + j]
+            first: int = value - a
+            second: int = first - b
+            third: int = second - c
+            fourth: int = third - d
+            a = value
+            b = first
+            c = second
+            d = third
+            f0: int = _fold(value)
+            f1: int = _fold(first)
+            f2: int = _fold(second)
+            f3: int = _fold(third)
+            f4: int = _fold(fourth)
+            sum0 += f0
+            sum1 += f1
+            sum2 += f2
+            sum3 += f3
+            sum4 += f4
+            peak0 = max(peak0, f0)
+            peak1 = max(peak1, f1)
+            peak2 = max(peak2, f2)
+            peak3 = max(peak3, f3)
+            peak4 = max(peak4, f4)
+        self.sums[0] = sum0
+        self.sums[1] = sum1
+        self.sums[2] = sum2
+        self.sums[3] = sum3
+        self.sums[4] = sum4
+        self.peaks[0] = peak0
+        self.peaks[1] = peak1
+        self.peaks[2] = peak2
+        self.peaks[3] = peak3
+        self.peaks[4] = peak4
 
     def _add(self, order: int, value: int) -> None:
         folded: int = _fold(value)
@@ -81,7 +123,7 @@ class _FlacPredictor:
         best: int = count * depth
         chosen: int = -1
         for order in range(min(5, count)):
-            if self.peaks[order] < 4294967294:
+            if self.peaks[order] <= 4294967294:
                 length: int = count - order
                 sum_folded: int = self.sums[order]
                 param: int = _rice_parameter(sum_folded, length)
@@ -142,11 +184,16 @@ class _FlacPredictor:
         return True
 
     def subframe(self, writer: _FlacWriter, samples: list[int], at: int, count: int, depth: int) -> None:
-        self._analyze(samples, at, count)
-        if self.sums[1] == 0:
+        value: int = samples[at]
+        cursor: int = at + 1
+        end: int = at + count
+        while cursor < end and samples[cursor] == value:
+            cursor += 1
+        if cursor == end:
             writer.put(0, 8)
-            writer.put(samples[at], depth)
+            writer.put(value, depth)
             return
+        self._analyze(samples, at, count)
         order: int = self._order(count, depth)
         if order >= 0 and self._fixed(writer, samples, at, count, depth, order):
             return

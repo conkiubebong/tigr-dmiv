@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from dmiv import FlacInfo, flac_to_wave, probe_flac, wave_to_flac
+
+
+def _fixture() -> list[int]:
+    # A mono 16-bit RIFF WAVE with more than 128 blocks at 16 samples.
+    data: list[int] = [
+        82, 73, 70, 70, 38, 16, 0, 0, 87, 65, 86, 69, 102, 109, 116, 32,
+        16, 0, 0, 0, 1, 0, 1, 0, 128, 187, 0, 0, 0, 119, 1, 0,
+        2, 0, 16, 0, 100, 97, 116, 97, 2, 16, 0, 0,
+    ]
+    for i in range(2049):
+        data.append(i & 255)
+        data.append(i >> 8)
+    return data
+
+
+def _check() -> None:
+    source: list[int] = _fixture()
+    encoded: list[int] = wave_to_flac(source, block_frames=16)
+    info: FlacInfo = probe_flac(encoded)
+    assert info.sample_count == 2049 and info.min_block == 16 and info.max_block == 16
+    decoded: list[int] = flac_to_wave(encoded)
+    assert decoded == source
+    limit: int = len(encoded)
+    exact: list[int] = wave_to_flac(source, block_frames=16, max_output=limit)
+    assert encoded == exact
+    try:
+        small: list[int] = wave_to_flac(source, block_frames=16, max_output=limit - 1)
+        print(len(small))
+    except ValueError as error:
+        assert str(error) == "FLAC output exceeds the byte budget"
+        print("PASS FLAC public API, 129 frames, exact byte budget")
+        return
+    raise ValueError("FLAC encoder accepted the undersized byte budget")
+
+
+_check()

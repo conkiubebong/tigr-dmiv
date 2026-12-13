@@ -8,6 +8,8 @@
 | `dmiv/_flac_meta.tg` | Native FLAC metadata and STREAMINFO shared with the Matroska remux path |
 | `dmiv/_flac_bits.tg`, `dmiv/_flac_frames.tg` | FLAC frame integrity, predictors, residuals and sample reconstruction |
 | `dmiv/_flac_wave.tg`, `dmiv/_flac_stream.tg` | FLAC decoding to buffered or blockwise PCM WAVE |
+| `dmiv/_flac_encode.tg`, `dmiv/_flac_encode_stream.tg` | Buffered and paged PCM WAVE to FLAC encoding and output |
+| `dmiv/_flac_encode_bits.tg`, `dmiv/_flac_encode_predict.tg` | FLAC bit packing, checksums, fixed predictors and partitioned Rice selection |
 | `dmiv/_pcm_wave.tg`, `dmiv/_wave_input.tg` | Shared PCM layout and RIFF/RF64 header writing, bounded PCM format and chunk parsing |
 | `dmiv/_wav_transition.tg`, `dmiv/_wave_stream.tg` | PCM cut and overlap planning, native RF64 probe and buffered or packed crossfade kernels |
 | `dmiv/_raw_mkv_format.tg`, `dmiv/_raw_mkv_mux.tg`, `dmiv/_raw_mkv_stream.tg` | Raw Y4M and PCM Matroska track mapping, rational packet clocks, cues and buffered or paged output |
