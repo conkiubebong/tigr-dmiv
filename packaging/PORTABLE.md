@@ -22,6 +22,7 @@ Extract the entire bundle. Open a terminal in the extracted directory and use `.
 ./dmiv ts-pes broadcast.ts 512
 ./dmiv ts-extract broadcast.ts 512 video.h264
 ./dmiv remux-ts movie.mp4 broadcast.ts
+./dmiv remux-mp4 broadcast.ts restored.mp4
 ./dmiv hls-vod movie.mp4 movie.m3u8 --segment-ms 2000
 ./dmiv avc-decode movie.mp4 0 video.y4m 30 1
 ./dmiv flac-decode recording.flac recording.wav
@@ -56,6 +57,10 @@ stream the copy. The other executables cap buffered output at 64 MiB.
 H.264, HEVC or AAC-LC. It copies complete coded access units and writes
 program and clock information. Windows and Linux x64 use bounded I/O,
 and the other executables cap buffered output at 64 MiB.
+
+`remux-mp4` writes conventional MP4 from a local transport stream carrying
+supported AVC, HEVC or AAC-LC. Use `--program NUMBER` when the input has more
+than one program. The Windows and Linux x64 builds stream media output.
 
 `hls-vod` writes a local VOD playlist and a sibling TS resource named
 `OUTPUT.m3u8.ts`. Choose new paths for both outputs. The playlist points

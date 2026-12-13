@@ -1,0 +1,218 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._mp4_write import _MP4_RECORD, _MOVIE_RATE, _Mp4WriteTrack, _bmff_close, _bmff_open, _bmff_u16
+from ._mp4_write import _bmff_copy, _bmff_u32, _mp4_aac_entry, _mp4_round, _mp4_visual_entry
+from ._mkv_timeline import _clock_sum
+from ._ts_mp4_payload import _TsMp4Payload
+from ._vendor.h264.bitstream.parameters import parse_sps, profile_has_chroma_info, sps_height, sps_width
+from ._vendor.h264.bitstream.reader import BitReader, br_load_bytes, br_ue
+from ._vendor.h264.decode.state import Sps
+from ._y4m_output import _Y4mSink
+
+
+_ADTS_RATES: list[int] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350]
+
+
+class _TsAacToMp4:
+    rate_index: int
+    channel_config: int
+
+    def __init__(self) -> None:
+        self.rate_index = -1
+        self.channel_config = 0
+
+    def _configure(self, track: _Mp4WriteTrack, rate: int, channel: int) -> None:
+        if self.rate_index >= 0:
+            if rate != self.rate_index or channel != self.channel_config:
+                raise ValueError("TS-to-MP4 AAC configuration changed")
+            return
+        if rate < 0 or rate >= len(_ADTS_RATES) or channel == 0 or _ADTS_RATES[rate] > 65535:
+            raise ValueError("unsupported TS-to-MP4 AAC sample rate or channel configuration")
+        self.rate_index = rate
+        self.channel_config = channel
+        track.rate = _ADTS_RATES[rate]
+        track.channels = 8 if channel == 7 else channel
+        track.presentation.last_duration = 1024
+        _mp4_aac_entry(track.sample_entry, track, rate, channel)
+
+    def write(self, data: _TsMp4Payload, dts: int, pts: int, track: _Mp4WriteTrack, sink: _Y4mSink) -> None:
+        if pts != dts:
+            raise ValueError("TS-to-MP4 AAC needs a single decode and presentation clock")
+        if data.size < 7:
+            raise ValueError("truncated ADTS PES payload")
+        at: int = 0
+        clock: int = 0
+        while at < data.size and not sink.over_budget:
+            if data.size - at < 7 or data.byte(at) != 255 or data.byte(at + 1) & 0xf6 != 0xf0:
+                raise ValueError("invalid ADTS frame sync or incomplete AAC header")
+            if data.byte(at + 2) >> 6 != 1 or data.byte(at + 6) & 3 != 0:
+                raise ValueError("TS-to-MP4 requires AAC-LC with one raw block per ADTS frame")
+            rate: int = (data.byte(at + 2) >> 2) & 15
+            channel: int = ((data.byte(at + 2) & 1) << 2) | (data.byte(at + 3) >> 6)
+            self._configure(track, rate, channel)
+            if at == 0:
+                clock = _mp4_round(pts, _MOVIE_RATE, track.rate)
+                count: int = len(track.samples)
+                if count > 0:
+                    next: int = _clock_sum(track.samples[count - 3], 1024)
+                    if abs(clock - next) <= 1:
+                        clock = next
+            width: int = 7 if data.byte(at + 1) & 1 else 9
+            frame: int = ((data.byte(at + 3) & 3) << 11) | (data.byte(at + 4) << 3) | (data.byte(at + 5) >> 5)
+            if frame <= width or frame > data.size - at:
+                raise ValueError("ADTS frame exceeds its TS-to-MP4 PES payload")
+            track.record(sink.used, frame - width, clock, clock, True)
+            sink.span(data, data.values, at + width, frame - width)
+            clock = _clock_sum(clock, 1024)
+            at += frame
+
+
+class _Mp4NalScratch:
+    starts: list[int]
+    ends: list[int]
+    length: list[int]
+    scratch: list[int]
+    reader: BitReader
+
+    def __init__(self) -> None:
+        self.starts = []
+        self.ends = []
+        self.length = []
+        self.length.resize(4)
+        self.scratch = []
+        self.reader = BitReader()
+
+    def read_rbsp(self, data: _TsMp4Payload, start: int, end: int) -> None:
+        data.part(start, end - start, self.scratch)
+        br_load_bytes(self.reader, self.scratch, 0, len(self.scratch))
+
+    def write_nal(self, data: _TsMp4Payload, at: int, size: int, sink: _Y4mSink) -> None:
+        self.length[0] = (size >> 24) & 255
+        self.length[1] = (size >> 16) & 255
+        self.length[2] = (size >> 8) & 255
+        self.length[3] = size & 255
+        sink.append(self.length, 0, 4)
+        sink.span(data, data.values, at, size)
+
+
+def _stable_parameter_set(data: _TsMp4Payload, start: int, end: int, stored: list[int]) -> bool:
+    length: int = end - start
+    if length < 2 or length > 65535:
+        raise ValueError("AVC parameter set size is outside MP4 limits")
+    if len(stored) == 0:
+        data.part(start, length, stored)
+        return True
+    if len(stored) != length:
+        raise ValueError("TS-to-MP4 AVC parameter sets changed")
+    for i in range(length):
+        if stored[i] != data.byte(start + i):
+            raise ValueError("TS-to-MP4 AVC parameter sets changed")
+    return False
+
+
+class _TsAvcToMp4:
+    sps: list[int]
+    pps: list[int]
+    decoded: Sps
+    nals: _Mp4NalScratch
+    pps_id: int
+    sps_id: int
+
+    def __init__(self) -> None:
+        self.sps = []
+        self.pps = []
+        self.decoded = Sps()
+        self.nals = _Mp4NalScratch()
+        self.pps_id = -1
+        self.sps_id = -1
+
+    def _configure(self, track: _Mp4WriteTrack, out: list[int]) -> None:
+        if len(self.sps) < 4 or len(self.pps) < 2 or self.pps_id < 0 or self.sps_id != self.decoded.sps_id:
+            raise ValueError("TS-to-MP4 needs a matching AVC SPS/PPS before the first picture")
+        if self.decoded.frame_mbs_only != 1:
+            raise ValueError("TS-to-MP4 currently supports progressive AVC")
+        track.width = sps_width(self.decoded)
+        track.height = sps_height(self.decoded)
+        if track.width < 1 or track.height < 1 or track.width > 65535 or track.height > 65535:
+            raise ValueError("AVC picture dimensions are outside MP4 limits")
+        entry: int = _mp4_visual_entry(out, 0x61766331, track.width, track.height)
+        config: int = _bmff_open(out, 0x61766343)
+        out.append(1)
+        out.append(self.sps[1])
+        out.append(self.sps[2])
+        out.append(self.sps[3])
+        out.append(255) # four-byte lengths
+        out.append(0xe1)
+        _bmff_u16(out, len(self.sps))
+        _bmff_copy(out, self.sps)
+        out.append(1)
+        _bmff_u16(out, len(self.pps))
+        _bmff_copy(out, self.pps)
+        if profile_has_chroma_info(self.decoded.profile_idc):
+            out.append(252 | self.decoded.chroma_format_idc)
+            out.append(248 | (self.decoded.bit_depth_luma - 8))
+            out.append(248 | (self.decoded.bit_depth_chroma - 8))
+            out.append(0)
+        _bmff_close(out, config)
+        _bmff_close(out, entry)
+
+    def _prepare_slice(self, data: _TsMp4Payload, at: int, end: int, has_picture: bool) -> None:
+        self.nals.read_rbsp(data, at + 1, min(end, at + 32))
+        reader: BitReader = self.nals.reader
+        first_mb: int = br_ue(reader)
+        br_ue(reader) # slice type
+        pps: int = br_ue(reader)
+        if reader.err != 0 or pps != self.pps_id:
+            raise ValueError("AVC slice uses a missing or invalid picture parameter set")
+        if (first_mb == 0) == has_picture:
+            raise ValueError("TS-to-MP4 requires one complete AVC access unit per PES")
+
+    def write(self, data: _TsMp4Payload, dts: int, pts: int, track: _Mp4WriteTrack, sink: _Y4mSink) -> None:
+        nals: _Mp4NalScratch = self.nals
+        count: int = data.nal_units(nals.starts, nals.ends)
+        if count == 0:
+            raise ValueError("TS-to-MP4 AVC payload has no Annex B start code")
+        for i in range(nals.starts[0] - 1):
+            if data.byte(i) != 0:
+                raise ValueError("unexpected bytes before AVC Annex B framing")
+        offset: int = sink.used
+        has_picture: bool = False
+        sync: bool = False
+        for i in range(count):
+            at: int = nals.starts[i]
+            end: int = nals.ends[i]
+            header: int = data.byte(at)
+            kind: int = header & 31
+            if header & 128 != 0:
+                raise ValueError("invalid AVC NAL header in TS-to-MP4")
+            if kind == 7:
+                if _stable_parameter_set(data, at, end, self.sps):
+                    nals.read_rbsp(data, at + 1, end)
+                    if parse_sps(nals.reader, self.decoded) != 0:
+                        raise ValueError("malformed AVC sequence parameter set")
+            elif kind == 8:
+                if _stable_parameter_set(data, at, end, self.pps):
+                    nals.read_rbsp(data, at + 1, end)
+                    self.pps_id = br_ue(nals.reader)
+                    self.sps_id = br_ue(nals.reader)
+                    if nals.reader.err != 0 or self.pps_id > 255:
+                        raise ValueError("malformed AVC picture parameter set")
+            elif kind == 9:
+                if has_picture:
+                    raise ValueError("multiple AVC access units in a TS-to-MP4 PES")
+            else:
+                if kind == 1 or kind == 5:
+                    self._prepare_slice(data, at, end, has_picture)
+                    if has_picture and sync != (kind == 5):
+                        raise ValueError("inconsistent AVC slice IDR flags")
+                    has_picture = True
+                    sync = kind == 5
+                elif kind != 6 and kind != 10 and kind != 11 and kind != 12:
+                    raise ValueError("unsupported AVC NAL unit in TS-to-MP4")
+                nals.write_nal(data, at, end - at, sink)
+                if sink.over_budget:
+                    return
+        if not has_picture or (len(track.samples) == 0 and not sync):
+            raise ValueError("TS-to-MP4 requires an AVC picture in each PES and an initial IDR")
+        if len(track.sample_entry) == 0:
+            self._configure(track, track.sample_entry)
+        track.record(offset, sink.used - offset, dts, pts, sync)

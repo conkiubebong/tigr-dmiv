@@ -5,6 +5,7 @@ from dmiv._h264_stream import _write_h264_y4m
 from dmiv._h264_encode_stream import _H264_ENCODE_BUFFER_BYTES, _write_y4m_avc
 from dmiv._ts_stream import _TS_EXTRACT_BUFFER, _TS_PAGE, _read_ts_pes, _read_ts_tracks, _write_ts_es
 from dmiv._ts_mux_stream import _TS_MUX_BUFFER, _write_mp4_hls, _write_mp4_ts
+from dmiv._ts_mp4_stream import _write_ts_mp4
 from _dispatch import hls_media_name, hls_require_new
 from dmiv._ts_pes import MpegTsPesIndex
 from dmiv._ts_psi import MpegTsProgram
@@ -344,9 +345,9 @@ def y4m_edit_file(path: str, target: str, edit: Y4mEdit) -> None:
         _close(source)
 
 
-def _rewind_wave(target: int) -> None:
+def _rewind_output(target: int) -> None:
     if _seek(target, 0, 0, u32(0)) == i32(0):
-        raise ValueError("could not rewind WAVE output")
+        raise ValueError("could not rewind media output")
 
 
 def flac_decode_file(path: str, target: str) -> None:
@@ -357,7 +358,7 @@ def flac_decode_file(path: str, target: str) -> None:
             size: int = _input_size(source, buffer)
             output: _Output = _Output(target)
             try:
-                _write_flac_wave(source, output.handle, size, buffer, _read_exact, _write_exact, _rewind_wave)
+                _write_flac_wave(source, output.handle, size, buffer, _read_exact, _write_exact, _rewind_output)
                 if _input_size(source, buffer) != size:
                     raise ValueError("FLAC source size changed during decode")
                 output.publish()
@@ -393,6 +394,26 @@ def hls_vod_file(path: str, target: str, segment_ms: int) -> None:
                     manifest.discard()
             finally:
                 payload.discard()
+        finally:
+            mem.free(buffer)
+    finally:
+        _close(source)
+
+
+def remux_ts_mp4_file(path: str, target: str, program: int) -> None:
+    source: int = _open_input(path)
+    try:
+        buffer: int = mem.alloc(_TS_EXTRACT_BUFFER)
+        try:
+            size: int = _input_size(source, buffer)
+            output: _Output = _Output(target)
+            try:
+                _write_ts_mp4(source, output.handle, size, program, buffer, _read_exact, _write_exact, _rewind_output)
+                if _input_size(source, buffer) != size:
+                    raise ValueError("source size changed during TS-to-MP4 remux")
+                output.publish()
+            finally:
+                output.discard()
         finally:
             mem.free(buffer)
     finally:

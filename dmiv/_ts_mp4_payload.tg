@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._media_input import _MediaInput
+
+
+_TS_MP4_PES_LIMIT: int = 16777216
+
+
+class _TsMp4Payload(_MediaInput):
+    values: list[int]
+
+    def __init__(self) -> None:
+        super().__init__(0)
+        self.values = []
+
+    def collect(self, source: _MediaInput, data: list[int], at: int, count: int) -> None:
+        needed: int = self.size + count
+        if needed > _TS_MP4_PES_LIMIT:
+            raise ValueError("TS-to-MP4 PES exceeds the 16 MiB input budget")
+        if needed > len(self.values):
+            self.values.resize(max(needed, min(_TS_MP4_PES_LIMIT, max(4096, len(self.values) * 2))))
+        source.read_into(data, at, count, self.values, self.size)
+        self.size = needed
+
+    def byte(self, at: int) -> int:
+        return self.octet(self.values, at)
+
+    def part(self, at: int, count: int, out: list[int]) -> None:
+        self.copy_chunk(self.values, at, count, out)
+
+    def save_nal(self, start: int, end: int, starts: list[int], ends: list[int]) -> None:
+        while end > start and self.byte(end - 1) == 0:
+            end -= 1
+        if end <= start:
+            raise ValueError("empty Annex B NAL unit in TS-to-MP4")
+        starts.append(start)
+        ends.append(end)
+
+    def nal_units(self, starts: list[int], ends: list[int]) -> int:
+        starts.resize(0)
+        ends.resize(0)
+        data: list[int] = self.values
+        start: int = -1
+        at: int = 2
+        while at < self.size:
+            tail: int = data[at]
+            if tail > 1:
+                at += 3 # this byte cannot be part of 00 00 01
+            elif tail == 1 and data[at - 1] == 0 and data[at - 2] == 0:
+                if start >= 0:
+                    self.save_nal(start, at - 2, starts, ends)
+                start = at + 1
+                at += 3
+            else:
+                at += 1
+        if start >= 0:
+            self.save_nal(start, self.size, starts, ends)
+        return len(starts)
+
+
+class _TsMp4Buffers:
+    def __init__(self) -> None:
+        pass
+
+    def channel(self, index: int, stream_type: int) -> _TsMp4Payload:
+        return _TsMp4Payload()

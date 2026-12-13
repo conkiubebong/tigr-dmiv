@@ -1,0 +1,213 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._media_input import _MediaInput
+from ._mkv_timeline import _clock_sum
+from ._mp4_write import _MP4_HEAD_BYTES, _Mp4WriteTrack, _mp4_head, _mp4_movie
+from ._mp4 import _MAX_MP4_PACKETS
+from ._ts_hevc_mp4 import _TsHevcToMp4
+from ._ts_mp4_codecs import _TsAacToMp4, _TsAvcToMp4
+from ._ts_mp4_payload import _TsMp4Buffers, _TsMp4Payload
+from ._ts_packets import _TS_PACKET, _TS_PUSI, _TsContinuity, _ts_discontinuity, _ts_header, _ts_payload_at
+from ._ts_packets import _ts_stride, _ts_sync_offset
+from ._ts_pes import _TsPes
+from ._ts_psi import MpegTsProgram, _ts_tracks
+from ._y4m_output import _Y4mSink
+
+
+_TS_WRAP_HALF: int = 4294967296
+_TS_WRAP_MASK: int = 8589934591
+
+
+def _ts_clock_delta(value: int, reference: int) -> int:
+    return ((value - reference + _TS_WRAP_HALF) & _TS_WRAP_MASK) - _TS_WRAP_HALF
+
+
+class _TsMp4Clock:
+    reference: int
+    samples: int
+
+    def __init__(self) -> None:
+        self.reference = -1
+        self.samples = 0
+
+
+class _TsMp4Codecs:
+    stream_type: int
+    aac: _TsAacToMp4
+    avc: _TsAvcToMp4
+    hevc: _TsHevcToMp4
+
+    def __init__(self, stream_type: int) -> None:
+        self.stream_type = stream_type
+        self.aac = _TsAacToMp4()
+        self.avc = _TsAvcToMp4()
+        self.hevc = _TsHevcToMp4()
+
+    def write(self, data: _TsMp4Payload, dts: int, pts: int, track: _Mp4WriteTrack, sink: _Y4mSink) -> None:
+        if self.stream_type == 15:
+            self.aac.write(data, dts, pts, track, sink)
+        elif self.stream_type == 36:
+            self.hevc.write(data, dts, pts, track, sink)
+        else:
+            self.avc.write(data, dts, pts, track, sink)
+
+
+class _TsMp4Channel:
+    pes: _TsPes
+    continuity: _TsContinuity
+    header: list[int]
+    payload: _TsMp4Payload
+    previous_raw: int
+    previous_dts: int
+    codec: _TsMp4Codecs
+
+    def __init__(self, stream_type: int, payload: _TsMp4Payload) -> None:
+        self.pes = _TsPes()
+        self.continuity = _TsContinuity()
+        self.header = []
+        self.header.resize(264)
+        self.payload = payload
+        self.previous_raw = -1
+        self.previous_dts = 0
+        self.codec = _TsMp4Codecs(stream_type)
+
+    def _payload(self, source: _MediaInput, data: list[int], at: int, end: int) -> None:
+        first: int = self.pes.payload(source, data, self.header, at, end)
+        count: int = end - first
+        if count > 0:
+            self.payload.collect(source, data, first, count)
+
+    def _decode_time(self, raw: int, clock: _TsMp4Clock) -> int:
+        if clock.reference < 0:
+            clock.reference = raw
+        dts: int = _ts_clock_delta(raw, clock.reference)
+        if self.previous_raw >= 0:
+            delta: int = _ts_clock_delta(raw, self.previous_raw)
+            if delta <= 0:
+                raise ValueError("TS-to-MP4 needs increasing PES decode clocks without a discontinuity")
+            dts = _clock_sum(self.previous_dts, delta)
+        self.previous_raw = raw
+        self.previous_dts = dts
+        return dts
+
+    def flush(self, track: _Mp4WriteTrack, clock: _TsMp4Clock, sink: _Y4mSink) -> None:
+        if not self.pes.started:
+            return
+        self.pes.complete()
+        if self.pes.pts < 0 or self.payload.size == 0:
+            raise ValueError("TS-to-MP4 requires nonempty PES units with presentation timestamps")
+        raw: int = self.pes.dts if self.pes.dts >= 0 else self.pes.pts
+        dts: int = self._decode_time(raw, clock)
+        pts: int = _clock_sum(dts, _ts_clock_delta(self.pes.pts, raw))
+        first: int = track.sample_count()
+        self.codec.write(self.payload, dts, pts, track, sink)
+        clock.samples += track.sample_count() - first
+        if clock.samples > _MAX_MP4_PACKETS:
+            raise ValueError("TS-to-MP4 output exceeds its total sample budget")
+
+    def packet(self, source: _MediaInput, data: list[int], at: int, head: int, track: _Mp4WriteTrack,
+                clock: _TsMp4Clock, sink: _Y4mSink) -> None:
+        place: int = _ts_payload_at(source, data, at, head)
+        end: int = at + _TS_PACKET
+        restart: bool = _ts_discontinuity(source, data, at, place)
+        if restart and self.pes.started:
+            raise ValueError("TS-to-MP4 does not combine separate MPEG-TS clock epochs")
+        if not self.continuity.accept(source, data, head, place, end - place, restart):
+            return
+        if head & _TS_PUSI != 0:
+            self.flush(track, clock, sink)
+            if sink.over_budget:
+                return
+            self.pes.begin(at)
+            self.payload.size = 0
+        elif not self.pes.started:
+            return
+        self._payload(source, data, place, end)
+
+
+def _append_mp4_track(mapping: list[int], channels: list[_TsMp4Channel], tracks: list[_Mp4WriteTrack],
+                      index: int, pid: int, stream_type: int, buffers: _TsMp4Buffers) -> None:
+    payload: _TsMp4Payload = buffers.channel(index, stream_type)
+    channel: _TsMp4Channel = _TsMp4Channel(stream_type, payload)
+    track: _Mp4WriteTrack = _Mp4WriteTrack(index + 1)
+    channels.append(channel)
+    tracks.append(track)
+    mapping[pid] = index + 1
+
+
+def _mp4_track_list(program: MpegTsProgram, mapping: list[int], channels: list[_TsMp4Channel],
+                    tracks: list[_Mp4WriteTrack], buffers: _TsMp4Buffers) -> None:
+    count: int = program.track_count()
+    if count < 1 or count > 32:
+        raise ValueError("TS-to-MP4 supports one to 32 tracks in a program")
+    video: bool = False
+    for i in range(count):
+        pid: int = program._entries[i * 2]
+        stream_type: int = program._entries[i * 2 + 1]
+        audio: bool = stream_type == 15
+        if not audio:
+            if (stream_type != 27 and stream_type != 36) or video:
+                raise ValueError("TS-to-MP4 requires AAC-LC and at most one AVC or HEVC video track")
+            video = True
+        _append_mp4_track(mapping, channels, tracks, i, pid, stream_type, buffers)
+
+
+def _mux_ts_mp4(source: _MediaInput, data: list[int], program: int, sink: _Y4mSink, buffers: _TsMp4Buffers) -> int:
+    initial: list[int] = _mp4_head(0)
+    sink.append(initial, 0, len(initial))
+    program_map: MpegTsProgram = _ts_tracks(source, data, program)
+    stride: int = _ts_stride(source, data)
+    mapping: list[int] = []
+    mapping.resize(8192)
+    channels: list[_TsMp4Channel] = []
+    tracks: list[_Mp4WriteTrack] = []
+    _mp4_track_list(program_map, mapping, channels, tracks, buffers)
+    clock: _TsMp4Clock = _TsMp4Clock()
+    for at in range(_ts_sync_offset(stride), source.size, stride):
+        head: int = _ts_header(source, data, at)
+        pid: int = ((head >> 8) & 31) << 8 | ((head >> 16) & 255)
+        select: int = mapping[pid]
+        if select > 0:
+            selected_channel: _TsMp4Channel = channels[select - 1]
+            selected_track: _Mp4WriteTrack = tracks[select - 1]
+            selected_channel.packet(source, data, at, head, selected_track, clock, sink)
+            if sink.over_budget:
+                return 0
+    for i in range(len(channels)):
+        channel: _TsMp4Channel = channels[i]
+        track: _Mp4WriteTrack = tracks[i]
+        channel.flush(track, clock, sink)
+        if sink.over_budget:
+            return 0
+    media_size: int = sink.used - _MP4_HEAD_BYTES
+    movie: list[int] = _mp4_movie(tracks)
+    sink.append(movie, 0, len(movie))
+    return media_size
+
+
+def _buffer_ts_mp4(data: list[int], program: int, max_output: int) -> list[int]:
+    source: _MediaInput = _MediaInput(len(data))
+    buffers: _TsMp4Buffers = _TsMp4Buffers()
+    sink: _Y4mSink = _Y4mSink(max_output, "TS-to-MP4 exceeds its output budget", True)
+    size: int = _mux_ts_mp4(source, data, program, sink, buffers)
+    if sink.over_budget:
+        empty: list[int] = []
+        return empty
+    header: list[int] = _mp4_head(size)
+    output: list[int] = sink.take()
+    output.copy_from(header, 0, 0, len(header))
+    return output
+
+
+def mpegts_to_mp4(data: list[int], program: int = 0, max_output: int = 67108864) -> list[int]:
+    """Copy a local MPEG-TS program with AVC, HEVC and/or AAC-LC to MP4.
+
+    Program zero selects the first program. Video uses one access unit per
+    PES and AAC uses complete ADTS frames. Media stays compressed.
+    Invalid payloads, clocks or output budgets raise ValueError.
+    """
+    if max_output < _MP4_HEAD_BYTES:
+        raise ValueError("TS-to-MP4 output budget is too small")
+    output: list[int] = _buffer_ts_mp4(data, program, max_output)
+    if len(output) == 0:
+        raise ValueError("TS-to-MP4 exceeds its output budget")
+    return output

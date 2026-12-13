@@ -27,6 +27,7 @@ daomai build --release --strict --path . cli/linux.tg -o out/dmiv
 ./out/dmiv ts-pes broadcast.ts 512
 ./out/dmiv ts-extract broadcast.ts 512 video.h264
 ./out/dmiv remux-ts movie.mp4 broadcast.ts
+./out/dmiv remux-mp4 broadcast.ts restored.mp4
 ./out/dmiv hls-vod movie.mp4 movie.m3u8 --segment-ms 2000
 ./out/dmiv avc-decode movie.mp4 0 video.y4m 30000 1001
 ./out/dmiv flac-decode recording.flac recording.wav
@@ -89,6 +90,7 @@ Build with the checkout on the import path or place the complete `dmiv/` directo
 - `mpegts_pes_packets(data, pid, max_packets=1048576)` returns a `MpegTsPesIndex` with `packet_count()` and `packet(index)`. Each `MpegTsPesPacket` records the packet's transport sync offset, elementary byte count and raw 33-bit PTS and DTS at 90 kHz. Absent timestamps are −1.
 - `mpegts_extract(data, pid, max_output=67108864)` returns compressed elementary bytes for one PID. The three MPEG-TS readers accept 188-, 192- and 204-byte packets and reject malformed selected structures or exceeded budgets with `ValueError`.
 - `mp4_to_mpegts(data, max_output=67108864)` remuxes local MP4/MOV bytes into a single program with 188-byte packets. It returns a new byte list and accepts conventional, fragmented and hybrid input with supported AVC, HEVC and AAC-LC tracks.
+- `mpegts_to_mp4(data, program=0, max_output=67108864)` returns a new MP4 byte list with the selected program's supported video and AAC-LC samples. Program zero selects the first program. Invalid framing, clocks or output budgets raise `ValueError`.
 - `mp4_to_hls_vod(data, media_name, segment_ms=6000, max_media=67108864)` returns an owned `HlsVod` with byte lists `playlist` and `media`. Supply the filename of the MPEG-TS resource through `media_name`. The API encodes it as a relative URI and raises `ValueError` for unsupported sources, invalid names or exceeded output budgets.
 - `mp4_to_matroska(data, media_clock=False, max_output=134217728)` returns a new Matroska byte list from supported video, AAC-LC, Opus and FLAC tracks. It borrows the MP4/MOV input and raises `ValueError` on unsupported structures or exhausted budgets.
 
@@ -211,6 +213,30 @@ rotation, arbitrary edits and gapless audio trim metadata are outside the
 conversion. Windows and Linux x64 index the source and write bounded
 blocks with exclusive publication. The other targets use full-file I/O
 with a 64 MiB output budget. [MPEG-2 Systems](https://www.itu.int/rec/T-REC-H.222.0/)
+
+### Remux MPEG-TS to MP4
+
+`dmiv remux-mp4 capture.ts restored.mp4 [--program NUMBER]` reads a
+selected program from a local 188-, 192- or 204-byte transport stream.
+It writes one progressive AVC or single-layer HEVC video track and
+AAC-LC audio tracks, including audio-only or video-only programs.
+Video uses four-byte NAL lengths with `avcC` or `hvcC` configuration.
+AAC loses its ADTS framing and uses the original raw frames.
+MP4 sample tables retain decode order and presentation offsets. The
+writer unwraps 33-bit clocks and aligns track starts on the same movie
+timeline. `faststart` can move the completed movie box before the media.
+[ISO BMFF sample timing](https://developer.apple.com/documentation/quicktime-file-format/using_sample_atoms)
+
+The program must use stable parameter sets, one video access unit per
+timed PES and complete AAC frames inside each audio PES. Video must start
+with an IDR. AAC uses one raw block per ADTS frame, an explicit channel
+configuration and a sample rate that fits the MP4 sample entry.
+The final video sample uses the preceding decode interval, or 1/30 second
+for a lone frame. The writer accepts up to 32 tracks, one million samples
+and 16 MiB per video PES. It rejects clock discontinuities on selected
+tracks. Windows and Linux x64 use paged reads, packed PES buffers,
+block output and exclusive publication. The portable CLI caps buffered
+output at 64 MiB.
 
 ### Package HLS video on demand
 

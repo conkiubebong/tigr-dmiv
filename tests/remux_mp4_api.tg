@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import fs
+import sys
+from dmiv import mpegts_to_mp4
+
+
+def _mux(data: list[int]) -> int:
+    output: list[int] = mpegts_to_mp4(data)
+    assert len(output) > 44 and output[4] == 102 and output[32] == 109
+    return len(output)
+
+
+def _cap(data: list[int]) -> None:
+    failed: bool = False
+    try:
+        output: list[int] = mpegts_to_mp4(data, max_output=188)
+    except ValueError:
+        failed = True
+    assert failed
+
+
+def _run(args: list[str]) -> None:
+    if len(args) < 3:
+        empty: list[int] = []
+        failed: bool = False
+        try:
+            invalid: list[int] = mpegts_to_mp4(empty, max_output=16)
+        except ValueError:
+            failed = True
+        assert failed
+        return
+    data: list[int] = fs.read_bytes(args[len(args) - 2])
+    repeats: int = int(args[len(args) - 1])
+    if repeats < 0:
+        for i in range(-repeats):
+            _cap(data)
+        return
+    expected: int = _mux(data)
+    for i in range(repeats):
+        assert _mux(data) == expected
+
+
+_run(sys.argv)
+print("PASS TS-to-MP4 public API")

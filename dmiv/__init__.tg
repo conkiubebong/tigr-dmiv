@@ -24,6 +24,7 @@ from ._h264_encode import y4m_h264_annexb
 from ._ts_pes import MpegTsPesIndex, MpegTsPesPacket, mpegts_extract, mpegts_pes_packets
 from ._ts_mux import mp4_to_mpegts
 from ._hls_vod import HlsVod, mp4_to_hls_vod
+from ._ts_mp4 import mpegts_to_mp4
 from ._ts_psi import MpegTsProgram, MpegTsTrack, mpegts_tracks
 from ._y4m_edit import Y4mEdit, y4m_edit
 from ._flac_meta import FlacInfo, probe_flac

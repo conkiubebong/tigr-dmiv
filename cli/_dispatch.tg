@@ -44,6 +44,7 @@ _TS_EXTRACT: int = 27
 _TS_PES: int = 28
 _REMUX_TS: int = 29
 _HLS_VOD: int = 30
+_REMUX_MP4: int = 31
 
 def first_argument(args: list[str]) -> int:
     # Source runs and native Windows builds include an executable slot.
@@ -79,6 +80,7 @@ def command(args: list[str], first: int) -> int:
         print("       dmiv ts-pes INPUT.ts PID")
         print("       dmiv ts-extract INPUT.ts PID OUTPUT")
         print("       dmiv remux-ts INPUT.mp4 OUTPUT.ts")
+        print("       dmiv remux-mp4 INPUT.ts OUTPUT.mp4 [--program NUMBER]")
         print("       dmiv hls-vod INPUT.mp4 OUTPUT.m3u8 [--segment-ms MILLISECONDS]")
         print("       dmiv h264-decode INPUT OUTPUT FPS_NUM FPS_DEN")
         print("       dmiv h264-encode INPUT.y4m OUTPUT.h264 [--keyint FRAMES]")
@@ -152,6 +154,8 @@ def command(args: list[str], first: int) -> int:
         return _TS_EXTRACT
     if len(args) == first + 3 and args[first] == "remux-ts":
         return _REMUX_TS
+    if (len(args) == first + 3 or len(args) == first + 5) and args[first] == "remux-mp4":
+        return _REMUX_MP4
     if (len(args) == first + 3 or len(args) == first + 5) and args[first] == "hls-vod":
         return _HLS_VOD
     if len(args) == first + 5 and args[first] == "h264-decode":
@@ -455,6 +459,14 @@ def hls_segment_ms(args: list[str], first: int) -> int:
     return _parse_index(args[first + 4], "HLS segment milliseconds")
 
 
+def remux_mp4_program(args: list[str], first: int) -> int:
+    if len(args) == first + 3:
+        return 0
+    if args[first + 3] != "--program":
+        raise ValueError("invalid TS-to-MP4 remux option")
+    return _parse_index(args[first + 4], "MPEG-TS program")
+
+
 def hls_media_name(path: str, windows: bool = False) -> str:
     if not path.endswith(".m3u8"):
         raise ValueError("HLS playlist output must use the .m3u8 extension")
@@ -645,7 +657,7 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             edit_y4m: Callable[[str, str, Y4mEdit], None], decode_flac: Callable[[str, str], None],
             encode_h264: Callable[[str, str, int], None], inspect_ts: Callable[[str, int, bool], None],
             export_ts: Callable[[str, int, str], None], remux_ts: Callable[[str, str], None],
-            package_hls: Callable[[str, str, int], None]) -> int:
+            package_hls: Callable[[str, str, int], None], remux_mp4: Callable[[str, str, int], None]) -> int:
     first: int = first_argument(args)
     action: int = command(args, first)
     if action == _HELP:
@@ -688,6 +700,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             export_ts(args[first + 1], ts_pid_number(args[first + 2]), args[first + 3])
         elif action == _REMUX_TS:
             remux_ts(args[first + 1], args[first + 2])
+        elif action == _REMUX_MP4:
+            remux_mp4(args[first + 1], args[first + 2], remux_mp4_program(args, first))
         elif action == _HLS_VOD:
             package_hls(args[first + 1], args[first + 2], hls_segment_ms(args, first))
         elif action == _H264_DECODE or action == _AVC_DECODE:

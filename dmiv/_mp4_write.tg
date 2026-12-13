@@ -1,0 +1,388 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""ISO BMFF writer for one local movie with explicit sample tables."""
+
+from ._mkv_timeline import _clock_sum
+
+
+_MOVIE_RATE: int = 90000
+_MP4_RECORD: int = 5
+_MP4_HEAD_BYTES: int = 44
+
+
+def _bmff_u16(data: list[int], value: int) -> None:
+    data.append((value >> 8) & 255)
+    data.append(value & 255)
+
+
+def _bmff_u32(data: list[int], value: int) -> None:
+    for shift in range(24, -1, -8):
+        data.append((value >> shift) & 255)
+
+
+def _bmff_u64(data: list[int], value: int) -> None:
+    _bmff_u32(data, value >> 32)
+    _bmff_u32(data, value)
+
+
+def _bmff_update32(data: list[int], at: int, value: int) -> None:
+    for byte in range(4):
+        data[at + byte] = (value >> (24 - 8 * byte)) & 255
+
+
+def _bmff_open(data: list[int], kind: int) -> int:
+    mark: int = len(data)
+    _bmff_u32(data, 0)
+    _bmff_u32(data, kind)
+    return mark
+
+
+def _bmff_full(data: list[int], kind: int, flags: int = 0) -> int:
+    mark: int = _bmff_open(data, kind)
+    _bmff_u32(data, flags)
+    return mark
+
+
+def _bmff_close(data: list[int], mark: int) -> None:
+    _bmff_update32(data, mark, len(data) - mark)
+
+
+def _bmff_zero(data: list[int], count: int) -> None:
+    for i in range(count):
+        data.append(0)
+
+
+def _bmff_copy(data: list[int], source: list[int]) -> None:
+    start: int = len(data)
+    data.resize(start + len(source))
+    data.copy_from(source, 0, start, len(source))
+
+
+def _mp4_round(value: int, source: int, dest: int) -> int:
+    # Split the conversion to keep the intermediate bounded at long clocks.
+    whole: int = value // source
+    part: int = value % source
+    return _clock_sum(whole * dest, (part * dest + source // 2) // source)
+
+
+class _Mp4Presentation:
+    last_duration: int
+    minimum_pts: int
+    end_pts: int
+
+    def __init__(self) -> None:
+        self.last_duration = 3000
+        self.minimum_pts = 0
+        self.end_pts = 0
+
+
+class _Mp4WriteTrack:
+    id: int
+    rate: int
+    width: int
+    height: int
+    channels: int
+    sample_entry: list[int]
+    samples: list[int]
+    presentation: _Mp4Presentation
+
+    def __init__(self, ident: int) -> None:
+        self.id = ident
+        self.rate = _MOVIE_RATE
+        self.width = 0
+        self.height = 0
+        self.channels = 0
+        self.sample_entry = []
+        self.samples = []
+        self.presentation = _Mp4Presentation()
+
+    def record(self, offset: int, size: int, dts: int, pts: int, sync: bool) -> None:
+        count: int = len(self.samples)
+        if size <= 0 or size > 0xffffffff or pts - dts < -2147483648 or pts - dts > 2147483647:
+            raise ValueError("MP4 sample size or composition offset is out of range")
+        if count > 0:
+            interval: int = _clock_sum(dts, -self.samples[count - 3])
+            if interval <= 0 or interval > 0xffffffff:
+                raise ValueError("MP4 samples require strictly increasing decode timestamps")
+            if self.channels == 0:
+                self.presentation.last_duration = interval
+        self.samples.append(offset)
+        self.samples.append(size)
+        self.samples.append(dts)
+        self.samples.append(pts)
+        self.samples.append(1 if sync else 0)
+
+    def duration_at(self, at: int) -> int:
+        if at + _MP4_RECORD == len(self.samples):
+            return self.presentation.last_duration
+        return self.samples[at + _MP4_RECORD + 2] - self.samples[at + 2]
+
+    def sample_count(self) -> int:
+        return len(self.samples) // _MP4_RECORD
+
+    def finish(self) -> None:
+        if len(self.samples) == 0 or len(self.sample_entry) == 0:
+            raise ValueError("MP4 output requires nonempty configured tracks")
+        self.presentation.minimum_pts = self.samples[3]
+        self.presentation.end_pts = _clock_sum(self.samples[3], self.duration_at(0))
+        for at in range(_MP4_RECORD, len(self.samples), _MP4_RECORD):
+            pts: int = self.samples[at + 3]
+            self.presentation.minimum_pts = min(self.presentation.minimum_pts, pts)
+            self.presentation.end_pts = max(self.presentation.end_pts, _clock_sum(pts, self.duration_at(at)))
+        if self.presentation.minimum_pts < self.samples[2]:
+            raise ValueError("MP4 presentation starts before the first decode timestamp")
+
+
+def _mp4_visual_entry(out: list[int], kind: int, width: int, height: int) -> int:
+    mark: int = _bmff_open(out, kind)
+    _bmff_zero(out, 6)
+    _bmff_u16(out, 1) # data reference index
+    _bmff_zero(out, 16)
+    _bmff_u16(out, width)
+    _bmff_u16(out, height)
+    _bmff_u32(out, 0x00480000)
+    _bmff_u32(out, 0x00480000)
+    _bmff_u32(out, 0)
+    _bmff_u16(out, 1) # frame count
+    _bmff_zero(out, 32)
+    _bmff_u16(out, 24)
+    _bmff_u16(out, 65535)
+    return mark
+
+
+def _mp4_aac_entry(out: list[int], track: _Mp4WriteTrack, rate_index: int, channel_config: int) -> None:
+    entry: int = _bmff_open(out, 0x6d703461) # mp4a
+    _bmff_zero(out, 6)
+    _bmff_u16(out, 1)
+    _bmff_zero(out, 8)
+    _bmff_u16(out, track.channels)
+    _bmff_u16(out, 16)
+    _bmff_u32(out, 0)
+    _bmff_u32(out, track.rate << 16)
+    esds: int = _bmff_full(out, 0x65736473)
+    out.append(3) # ES descriptor
+    out.append(25)
+    _bmff_u16(out, track.id)
+    out.append(0)
+    out.append(4) # DecoderConfigDescriptor
+    out.append(17)
+    out.append(64) # MPEG-4 Audio
+    out.append(0x15) # AudioStream
+    _bmff_zero(out, 11) # unspecified buffer and bit rates
+    out.append(5)
+    out.append(2)
+    out.append(0x10 | (rate_index >> 1)) # AAC-LC AudioSpecificConfig
+    out.append(((rate_index & 1) << 7) | (channel_config << 3))
+    out.append(6)
+    out.append(1)
+    out.append(2)
+    _bmff_close(out, esds)
+    _bmff_close(out, entry)
+
+
+def _mp4_head(media_size: int) -> list[int]:
+    out: list[int] = []
+    ftyp: int = _bmff_open(out, 0x66747970)
+    _bmff_u32(out, 0x69736f6d) # isom
+    _bmff_u32(out, 512)
+    _bmff_u32(out, 0x69736f6d) # isom
+    _bmff_u32(out, 0x69736f34) # iso4 supports signed composition offsets
+    _bmff_u32(out, 0x6d703431) # mp41
+    _bmff_close(out, ftyp)
+    _bmff_u32(out, 1)
+    _bmff_u32(out, 0x6d646174) # mdat
+    _bmff_u64(out, _clock_sum(media_size, 16))
+    return out
+
+
+def _bmff_matrix(out: list[int]) -> None:
+    _bmff_u32(out, 0x00010000)
+    _bmff_zero(out, 12)
+    _bmff_u32(out, 0x00010000)
+    _bmff_zero(out, 12)
+    _bmff_u32(out, 0x40000000)
+
+
+def _mp4_mvhd(out: list[int], duration: int, tracks: int) -> None:
+    mark: int = _bmff_full(out, 0x6d766864, 0x01000000) # mvhd, version 1
+    _bmff_zero(out, 16)
+    _bmff_u32(out, _MOVIE_RATE)
+    _bmff_u64(out, duration)
+    _bmff_u32(out, 0x00010000)
+    _bmff_u16(out, 0x0100)
+    _bmff_zero(out, 10)
+    _bmff_matrix(out)
+    _bmff_zero(out, 24)
+    _bmff_u32(out, tracks + 1)
+    _bmff_close(out, mark)
+
+
+def _mp4_tkhd(out: list[int], track: _Mp4WriteTrack, duration: int) -> None:
+    mark: int = _bmff_full(out, 0x746b6864, 0x01000003)
+    _bmff_zero(out, 16)
+    _bmff_u32(out, track.id)
+    _bmff_u32(out, 0)
+    _bmff_u64(out, duration)
+    _bmff_zero(out, 12)
+    _bmff_u16(out, 0x0100 if track.channels > 0 else 0)
+    _bmff_u16(out, 0)
+    _bmff_matrix(out)
+    _bmff_u32(out, track.width << 16)
+    _bmff_u32(out, track.height << 16)
+    _bmff_close(out, mark)
+
+
+def _mp4_edit(out: list[int], lead: int, duration: int, media_time: int) -> None:
+    if lead == 0 and media_time == 0:
+        return
+    edts: int = _bmff_open(out, 0x65647473)
+    elst: int = _bmff_full(out, 0x656c7374, 0x01000000)
+    _bmff_u32(out, 2 if lead > 0 else 1)
+    if lead > 0:
+        _bmff_u64(out, lead)
+        _bmff_u64(out, -1)
+        _bmff_u32(out, 0x10000)
+    _bmff_u64(out, duration)
+    _bmff_u64(out, media_time)
+    _bmff_u32(out, 0x10000)
+    _bmff_close(out, elst)
+    _bmff_close(out, edts)
+
+
+def _mp4_mdhd(out: list[int], track: _Mp4WriteTrack) -> None:
+    mark: int = _bmff_full(out, 0x6d646864, 0x01000000)
+    _bmff_zero(out, 16)
+    _bmff_u32(out, track.rate)
+    decode_end: int = _clock_sum(track.samples[len(track.samples) - 3], track.presentation.last_duration)
+    _bmff_u64(out, _clock_sum(max(decode_end, track.presentation.end_pts), -track.samples[2]))
+    _bmff_u16(out, 0x55c4) # und
+    _bmff_u16(out, 0)
+    _bmff_close(out, mark)
+
+
+def _mp4_hdlr(out: list[int], audio: bool) -> None:
+    mark: int = _bmff_full(out, 0x68646c72)
+    _bmff_u32(out, 0)
+    _bmff_u32(out, 0x736f756e if audio else 0x76696465) # soun or vide
+    _bmff_zero(out, 13)
+    _bmff_close(out, mark)
+
+
+def _mp4_dinf(out: list[int]) -> None:
+    dinf: int = _bmff_open(out, 0x64696e66)
+    dref: int = _bmff_full(out, 0x64726566)
+    _bmff_u32(out, 1)
+    url: int = _bmff_full(out, 0x75726c20, 1)
+    _bmff_close(out, url)
+    _bmff_close(out, dref)
+    _bmff_close(out, dinf)
+
+
+def _mp4_clock_table(out: list[int], track: _Mp4WriteTrack, composition: bool) -> None:
+    mark: int = _bmff_full(out, 0x63747473 if composition else 0x73747473,
+                          0x01000000 if composition else 0)
+    _bmff_u32(out, 0)
+    run: int = 0
+    previous: int = 0
+    for at in range(0, len(track.samples), _MP4_RECORD):
+        value: int = track.samples[at + 3] - track.samples[at + 2] if composition else track.duration_at(at)
+        if run > 0 and value != previous:
+            _bmff_u32(out, run)
+            _bmff_u32(out, previous)
+            run = 0
+        previous = value
+        run += 1
+    # Omit a zero-only composition table.
+    if composition and len(out) - mark == 16 and previous == 0:
+        out.resize(mark)
+        return
+    _bmff_u32(out, run)
+    _bmff_u32(out, previous)
+    _bmff_update32(out, mark + 12, (len(out) - mark - 16) // 8)
+    _bmff_close(out, mark)
+
+
+def _mp4_number_tables(out: list[int], track: _Mp4WriteTrack) -> None:
+    count: int = len(track.samples) // _MP4_RECORD
+    stsc: int = _bmff_full(out, 0x73747363)
+    _bmff_u32(out, 1)
+    _bmff_u32(out, 1)
+    _bmff_u32(out, 1)
+    _bmff_u32(out, 1)
+    _bmff_close(out, stsc)
+    stsz: int = _bmff_full(out, 0x7374737a)
+    _bmff_u32(out, 0)
+    _bmff_u32(out, count)
+    for at in range(0, len(track.samples), _MP4_RECORD):
+        _bmff_u32(out, track.samples[at + 1])
+    _bmff_close(out, stsz)
+    wide: bool = track.samples[len(track.samples) - _MP4_RECORD] > 0xffffffff
+    offsets: int = _bmff_full(out, 0x636f3634 if wide else 0x7374636f)
+    _bmff_u32(out, count)
+    for at in range(0, len(track.samples), _MP4_RECORD):
+        if wide:
+            _bmff_u64(out, track.samples[at])
+        else:
+            _bmff_u32(out, track.samples[at])
+    _bmff_close(out, offsets)
+
+
+def _mp4_stbl(out: list[int], track: _Mp4WriteTrack) -> None:
+    stbl: int = _bmff_open(out, 0x7374626c)
+    stsd: int = _bmff_full(out, 0x73747364)
+    _bmff_u32(out, 1)
+    _bmff_copy(out, track.sample_entry)
+    _bmff_close(out, stsd)
+    _mp4_clock_table(out, track, False)
+    if track.channels == 0:
+        _mp4_clock_table(out, track, True)
+        stss: int = _bmff_full(out, 0x73747373)
+        _bmff_u32(out, 0)
+        for at in range(0, len(track.samples), _MP4_RECORD):
+            if track.samples[at + 4] != 0:
+                _bmff_u32(out, at // _MP4_RECORD + 1)
+        _bmff_update32(out, stss + 12, (len(out) - stss - 16) // 4)
+        _bmff_close(out, stss)
+    _mp4_number_tables(out, track)
+    _bmff_close(out, stbl)
+
+
+def _mp4_trak(out: list[int], track: _Mp4WriteTrack, origin: int) -> None:
+    start: int = _mp4_round(track.presentation.minimum_pts, track.rate, _MOVIE_RATE)
+    stop: int = _mp4_round(track.presentation.end_pts, track.rate, _MOVIE_RATE)
+    trak: int = _bmff_open(out, 0x7472616b)
+    _mp4_tkhd(out, track, _clock_sum(stop, -origin))
+    _mp4_edit(out, _clock_sum(start, -origin), _clock_sum(stop, -start),
+              _clock_sum(track.presentation.minimum_pts, -track.samples[2]))
+    mdia: int = _bmff_open(out, 0x6d646961)
+    _mp4_mdhd(out, track)
+    audio: bool = track.channels > 0
+    _mp4_hdlr(out, audio)
+    minf: int = _bmff_open(out, 0x6d696e66)
+    header: int = _bmff_full(out, 0x736d6864 if audio else 0x766d6864, 0 if audio else 1)
+    _bmff_zero(out, 4 if audio else 8)
+    _bmff_close(out, header)
+    _mp4_dinf(out)
+    _mp4_stbl(out, track)
+    _bmff_close(out, minf)
+    _bmff_close(out, mdia)
+    _bmff_close(out, trak)
+
+
+def _mp4_movie(tracks: list[_Mp4WriteTrack]) -> list[int]:
+    out: list[int] = []
+    origin: int = 0
+    end: int = 0
+    for i in range(len(tracks)):
+        track: _Mp4WriteTrack = tracks[i]
+        track.finish()
+        start: int = _mp4_round(track.presentation.minimum_pts, track.rate, _MOVIE_RATE)
+        stop: int = _mp4_round(track.presentation.end_pts, track.rate, _MOVIE_RATE)
+        origin = start if i == 0 else min(origin, start)
+        end = stop if i == 0 else max(end, stop)
+    mark: int = _bmff_open(out, 0x6d6f6f76)
+    _mp4_mvhd(out, _clock_sum(end, -origin), len(tracks))
+    for i in range(len(tracks)):
+        movie_track: _Mp4WriteTrack = tracks[i]
+        _mp4_trak(out, movie_track, origin)
+    _bmff_close(out, mark)
+    return out

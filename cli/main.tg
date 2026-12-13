@@ -7,6 +7,7 @@ from dmiv._h264_frames import h264_annexb_y4m, mp4_avc_y4m
 from dmiv._h264_encode import y4m_h264_annexb
 from dmiv._ts_pes import MpegTsPesIndex, mpegts_extract, mpegts_pes_packets
 from dmiv._ts_mux import mp4_to_mpegts
+from dmiv._ts_mp4 import mpegts_to_mp4
 from dmiv._hls_vod import HlsVod, mp4_to_hls_vod
 from dmiv._ts_psi import MpegTsProgram, mpegts_tracks
 from dmiv._y4m_edit import Y4mEdit, y4m_edit
@@ -18,6 +19,7 @@ from _dispatch import _AVC_EXTRACT, _FASTSTART, _GIF_ENCODE, _GIF_FRAME, _HELP, 
 from _dispatch import _AVC_DECODE, _H264_DECODE, _BMP_ENCODE, H264DecodeRequest, h264_decode_request, _REMUX_MKV, encode_bmp_file, image_find_file, uses_image_transform
 from _dispatch import _FLAC_DECODE, _H264_ENCODE, _Y4M_EDIT, h264_keyint, y4m_edit_options
 from _dispatch import _HLS_VOD, _REMUX_TS, _TS_EXTRACT, _TS_PES, _TS_TRACKS, hls_media_name, hls_require_new, hls_segment_ms, print_ts_pes, print_ts_tracks, ts_pid_number, ts_program_number
+from _dispatch import _REMUX_MP4, remux_mp4_program
 
 def faststart_file(path: str, target: str) -> None:
     if fs.exists(target):
@@ -143,6 +145,12 @@ def _remux_ts_file(path: str, target: str) -> None:
     _publish_bytes(target, result)
 
 
+def _remux_ts_mp4_file(path: str, target: str, program: int) -> None:
+    data: list[int] = _read_local_file(path)
+    result: list[int] = mpegts_to_mp4(data, program)
+    _publish_bytes(target, result)
+
+
 def _hls_vod_file(path: str, target: str, segment_ms: int) -> None:
     name: str = hls_media_name(target)
     media: str = target + ".ts"
@@ -247,6 +255,8 @@ def main(args: list[str]) -> int:
             _ts_extract_file(args[first + 1], ts_pid_number(args[first + 2]), args[first + 3])
         elif action == _REMUX_TS:
             _remux_ts_file(args[first + 1], args[first + 2])
+        elif action == _REMUX_MP4:
+            _remux_ts_mp4_file(args[first + 1], args[first + 2], remux_mp4_program(args, first))
         elif action == _HLS_VOD:
             _hls_vod_file(args[first + 1], args[first + 2], hls_segment_ms(args, first))
         elif action == _H264_DECODE or action == _AVC_DECODE:

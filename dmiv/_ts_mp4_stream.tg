@@ -1,0 +1,101 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from ._media_input import _MediaInput
+from ._media_stream import _PagedMediaInput
+from ._mp4_write import _mp4_head
+from ._ts_mp4 import _mux_ts_mp4
+from ._ts_mp4_payload import _TS_MP4_PES_LIMIT, _TsMp4Buffers, _TsMp4Payload
+from ._ts_stream import _TS_PAGE
+from ._y4m_stream import _FileY4mSink
+
+
+_TS_AUDIO_PES_BYTES: int = 65536
+_LOW_BITS: int = 0x7f7f7f7f7f7f7f7f
+_ONES: int = 0x0101010101010101
+_HIGH_BITS: int = -9187201950435737472
+
+
+class _PackedTsPayload(_TsMp4Payload):
+    address: int
+    limit: int
+
+    def __init__(self, address: int, limit: int) -> None:
+        super().__init__()
+        self.address = address
+        self.limit = limit
+
+    def collect(self, source: _MediaInput, data: list[int], at: int, count: int) -> None:
+        if count > self.limit - self.size:
+            raise ValueError("TS-to-MP4 PES exceeds its packed input budget")
+        source.copy_to(self.address + self.size, at, count)
+        self.size += count
+
+    def octet(self, data: list[int], at: int) -> int:
+        return mem.read_u8(self.address + at)
+
+    def copy_chunk(self, data: list[int], at: int, count: int, dest: list[int]) -> None:
+        dest.resize(count)
+        mem.read_u8s(self.address + at, dest, 0, count)
+
+    def copy_to(self, dest: int, at: int, count: int) -> None:
+        mem.copy(dest, self.address + at, count)
+
+    def nal_units(self, starts: list[int], ends: list[int]) -> int:
+        starts.resize(0)
+        ends.resize(0)
+        start: int = -1
+        base: int = self.address
+        end: int = self.size
+        at: int = 2
+        while at < end:
+            if at <= end - 8:
+                word: int = mem.read_u64(base + at) ^ _ONES
+                # A zero byte in the XOR marks a possible 0x01 terminator.
+                # A borrowed bit can only force an extra scalar check.
+                if (((word & _LOW_BITS) - _ONES) & ~word & _HIGH_BITS) == 0:
+                    at += 8
+                    continue
+            if mem.read_u8(base + at) == 1 and mem.read_u16(base + at - 2) == 0:
+                if start >= 0:
+                    self.save_nal(start, at - 2, starts, ends)
+                start = at + 1
+                at += 3
+            else:
+                at += 1
+        if start >= 0:
+            self.save_nal(start, end, starts, ends)
+        return len(starts)
+
+
+class _PackedTsBuffers(_TsMp4Buffers):
+    base: int
+
+    def __init__(self, base: int) -> None:
+        super().__init__()
+        self.base = base
+
+    def channel(self, index: int, stream_type: int) -> _TsMp4Payload:
+        if stream_type == 15:
+            return _PackedTsPayload(self.base + _TS_MP4_PES_LIMIT + index * _TS_AUDIO_PES_BYTES, _TS_AUDIO_PES_BYTES)
+        return _PackedTsPayload(self.base, _TS_MP4_PES_LIMIT)
+
+
+def _write_ts_mp4(file: int, output: int, size: int, program: int, buffer: int,
+                  read: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None],
+                  rewind: Callable[[int], None]) -> None:
+    source: _PagedMediaInput = _PagedMediaInput(file, size, buffer, read, _TS_PAGE)
+    scratch: int = buffer + _TS_PAGE
+    sink: _FileY4mSink = _FileY4mSink(output, scratch, write)
+    empty: list[int] = []
+    storage: int = mem.alloc(_TS_MP4_PES_LIMIT + 32 * _TS_AUDIO_PES_BYTES)
+    media_size: int = 0
+    try:
+        buffers: _PackedTsBuffers = _PackedTsBuffers(storage)
+        media_size = _mux_ts_mp4(source, empty, program, sink, buffers)
+    finally:
+        mem.free(storage)
+    sink.flush()
+    header: list[int] = _mp4_head(media_size)
+    rewind(output)
+    mem.write_u8s(scratch, header, 0, len(header))
+    write(output, scratch, len(header))

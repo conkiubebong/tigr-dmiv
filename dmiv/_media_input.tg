@@ -26,6 +26,10 @@ class _MediaInput:
         for i in range(count):
             dest[i] = self.octet(data, at + i)
 
+    def read_into(self, data: list[int], at: int, count: int, dest: list[int], offset: int) -> None:
+        for i in range(count):
+            dest[offset + i] = self.octet(data, at + i)
+
     def le32(self, data: list[int], at: int) -> int:
         return (self.octet(data, at) | (self.octet(data, at + 1) << 8)
                 | (self.octet(data, at + 2) << 16) | (self.octet(data, at + 3) << 24))
