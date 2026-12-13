@@ -74,10 +74,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & ./stock-probe.exe
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            foreach ($check in ('probe', 'matroska_api', 'mpegts_api', 'hls_api', 'remux_mp4_api', 'y4m_transition_api', 'wav_transition_api', 'raw_mkv_api', 'flac_encode_api', 'wav_resample_api')) {
+            foreach ($check in ('probe', 'matroska_api', 'mpegts_api', 'hls_api', 'remux_mp4_api', 'y4m_transition_api', 'wav_transition_api', 'raw_mkv_api', 'flac_encode_api')) {
               & $compiler run --strict --path $stdlib "$check.tg"
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
+            & $compiler run --strict --path $stdlib wav_resample_api.tg -- 8
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
             Pop-Location
           }
@@ -101,7 +103,7 @@ jobs:
             & $compiler build (Join-Path $modules $entry) --release --strict --path $modules --path $stdlib --target $target -o "dist/$target/$name"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $probe = if ($target -eq 'windows-x64') { "$target.exe" } else { $target }
-            & $compiler build "$consumer/probe.tg" --release --strict --path $modules --path $stdlib --target $target -o "$probeRoot/$probe"
+            & $compiler build "$consumer/probe.tg" --release --strict --path $modules --path $stdlib --target $target -o (Join-Path $probeRoot.FullName $probe)
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           python packaging/bundle.py build dist bundles --source $env:GITHUB_SHA --compiler $env:TIGR_REVISION
