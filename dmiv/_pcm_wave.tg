@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+_MAX_BUFFERED_WAVE_BYTES: int = 67108864
+_PCM_GUID: list[int] = [1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]
+
+
+class _WaveLayout:
+    rate: int
+    channels: int
+    depth: int
+    mask: int
+    width: int
+    stride: int
+    header_size: int
+    shift: int
+    bias: int
+    extended: bool
+
+    def __init__(self, rate: int, channels: int, depth: int, mask: int,
+                 force_extended: bool = False, width: int = 0) -> None:
+        self.rate = rate
+        self.channels = channels
+        self.depth = depth
+        self.mask = mask
+        self.width = width if width != 0 else (depth + 7) // 8
+        self.stride = channels * self.width
+        self.shift = self.width * 8 - depth
+        self.bias = 128 if self.width == 1 else 0
+        self.extended = channels > 2 or depth > 16 or self.shift != 0 or force_extended
+        self.header_size = 68 if self.extended else 44
+
+
+def _le(out: list[int], word: int, width: int) -> None:
+    for i in range(width):
+        out.append((word >> (8 * i)) & 255)
+
+
+def _wave_header(layout: _WaveLayout, frames: int, rf64: bool = False) -> list[int]:
+    payload: int = frames * layout.stride
+    riff_size: int = layout.header_size - 8 + payload + (payload & 1)
+    out: list[int] = []
+    if rf64:
+        _le(out, 0x34364652, 4)  # RF64
+        _le(out, 0xffffffff, 4)
+        _le(out, 0x45564157, 4)  # WAVE
+        _le(out, 0x34367364, 4)  # ds64
+        _le(out, 28, 4)
+        _le(out, riff_size + 36, 8)
+        _le(out, payload, 8)
+        _le(out, frames, 8)
+        _le(out, 0, 4)
+    else:
+        _le(out, 0x46464952, 4)  # RIFF
+        _le(out, riff_size, 4)
+        _le(out, 0x45564157, 4)  # WAVE
+    _le(out, 0x20746d66, 4)  # fmt
+    _le(out, layout.header_size - 28, 4)
+    _le(out, 0xfffe if layout.extended else 1, 2)
+    _le(out, layout.channels, 2)
+    _le(out, layout.rate, 4)
+    _le(out, layout.rate * layout.stride, 4)
+    _le(out, layout.stride, 2)
+    _le(out, layout.width * 8, 2)
+    if layout.extended:
+        _le(out, 22, 2)
+        _le(out, layout.depth, 2)
+        _le(out, layout.mask, 4)
+        out.extend(_PCM_GUID)
+    _le(out, 0x61746164, 4)  # data
+    _le(out, 0xffffffff if rf64 else payload, 4)
+    return out

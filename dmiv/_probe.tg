@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import fs
+from ._media_input import _MediaInput
+from ._wave_input import _WaveClip, _read_wave_clip
 from ._bmff import _Box, _read_box, _u32
 from ._ebml import _has_ebml_signature
 from ._flac_meta import FlacInfo, probe_flac
@@ -198,6 +200,21 @@ def _probe_wave(data: list[int]) -> MediaInfo:
     info.tracks.append(track)
     return info
 
+
+def _pcm_wave_info(clip: _WaveClip, size: int) -> MediaInfo:
+    info: MediaInfo = MediaInfo("wave", size)
+    track: MediaTrack = MediaTrack()
+    track.kind = "audio"
+    track.codec = "pcm"
+    track.number = 1
+    track.channels = clip.layout.channels
+    track.sample_rate = clip.layout.rate
+    track.sample_depth = clip.layout.depth
+    track.timescale = clip.layout.rate
+    track.duration_ticks = clip.frames
+    info.tracks.append(track)
+    return info
+
 def _has_gif_signature(data: list[int]) -> bool:
     return len(data) >= 3 and data[0] == 71 and data[1] == 73 and data[2] == 70
 
@@ -296,6 +313,10 @@ def probe_bytes(data: list[int]) -> MediaInfo:
         return _flac_media_info(flac, len(data))
     if len(data) >= 12 and _u32(data, 0) == 0x52494646 and _u32(data, 8) == 0x57415645:
         return _probe_wave(data)
+    if len(data) >= 12 and _u32(data, 0) == 0x52463634 and _u32(data, 8) == 0x57415645:
+        source: _MediaInput = _MediaInput(len(data))
+        pcm: _WaveClip = _read_wave_clip(source, data)
+        return _pcm_wave_info(pcm, len(data))
     if _has_ebml_signature(data):
         return _matroska_media_info(probe_matroska(data))
     if len(data) >= 8:

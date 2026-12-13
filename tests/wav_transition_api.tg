@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import sys
+from dmiv import WavTransition, wav_transition
+
+
+def _clip(samples: list[int]) -> list[int]:
+    data: list[int] = [82, 73, 70, 70, 44, 0, 0, 0, 87, 65, 86, 69,
+                       102, 109, 116, 32, 16, 0, 0, 0, 1, 0, 1, 0,
+                       128, 187, 0, 0, 0, 119, 1, 0, 2, 0, 16, 0,
+                       100, 97, 116, 97, 8, 0, 0, 0]
+    for sample in samples:
+        data.append(sample & 255)
+        data.append((sample >> 8) & 255)
+    return data
+
+
+def _check(a: list[int], b: list[int], options: WavTransition) -> None:
+    result: list[int] = wav_transition(a, b, options, max_output=56)
+    expected: list[int] = [11, 0, 226, 255, 15, 0, 236, 255, 52, 0, 204, 255]
+    assert len(result) == 56 and result[4] == 48 and result[40] == 12
+    for i in range(len(expected)):
+        assert result[44 + i] == expected[i]
+    assert len(a) == 52 and len(b) == 52
+
+
+def _reject(a: list[int], b: list[int], options: WavTransition) -> None:
+    rejected: bool = False
+    try:
+        result: list[int] = wav_transition(a, b, options, max_output=55)
+    except ValueError:
+        rejected = True
+    assert rejected
+
+
+def _run(args: list[str]) -> None:
+    count: int = 0
+    if len(args) > 1:
+        count = int(args[len(args) - 1])
+    first: list[int] = _clip([11, -30, 30, -100])
+    second: list[int] = _clip([23, -40, 52, -52])
+    options: WavTransition = WavTransition(2)
+    if count < 0:
+        for i in range(1 - count):
+            _reject(first, second, options)
+    else:
+        for i in range(count + 1):
+            _check(first, second, options)
+        _reject(first, second, options)
+    print("PASS public PCM WAVE transition API")
+
+
+_run(sys.argv)

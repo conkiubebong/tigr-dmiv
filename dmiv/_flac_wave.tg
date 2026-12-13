@@ -3,70 +3,7 @@ from ._flac_bits import _FlacBits
 from ._flac_frames import _FlacFrame, _read_flac_header, _read_flac_samples
 from ._flac_meta import FlacInfo, _probe_native_flac
 from ._media_input import _MediaInput
-
-
-_MAX_BUFFERED_WAVE_BYTES: int = 67108864
-_PCM_GUID: list[int] = [1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]
-
-
-class _WaveLayout:
-    rate: int
-    channels: int
-    depth: int
-    mask: int
-    width: int
-    stride: int
-    header_size: int
-    shift: int
-    bias: int
-    extended: bool
-
-    def __init__(self, info: FlacInfo) -> None:
-        self.rate = info.sample_rate
-        self.channels = info.channels
-        self.depth = info.bit_depth
-        self.mask = info.channel_mask
-        self.width = (self.depth + 7) // 8
-        self.stride = self.channels * self.width
-        self.shift = self.width * 8 - self.depth
-        self.bias = 0
-        if self.width == 1:
-            self.bias = 128
-        self.extended = self.channels > 2 or self.depth > 16 or self.shift != 0 or info.explicit_mask
-        self.header_size = 44
-        if self.extended:
-            self.header_size = 68
-
-
-def _le(out: list[int], word: int, width: int) -> None:
-    for i in range(width):
-        out.append((word >> (8 * i)) & 255)
-
-
-def _wave_header(layout: _WaveLayout, frames: int) -> list[int]:
-    payload: int = frames * layout.stride
-    out: list[int] = [82, 73, 70, 70]  # RIFF
-    _le(out, layout.header_size - 8 + payload + (payload & 1), 4)
-    _le(out, 0x45564157, 4)  # WAVE
-    _le(out, 0x20746d66, 4)  # fmt
-    _le(out, layout.header_size - 28, 4)
-    tag: int = 1
-    if layout.extended:
-        tag = 0xfffe
-    _le(out, tag, 2)
-    _le(out, layout.channels, 2)
-    _le(out, layout.rate, 4)
-    _le(out, layout.rate * layout.stride, 4)
-    _le(out, layout.stride, 2)
-    _le(out, layout.width * 8, 2)
-    if layout.extended:
-        _le(out, 22, 2)
-        _le(out, layout.depth, 2)
-        _le(out, layout.mask, 4)
-        out.extend(_PCM_GUID)
-    _le(out, 0x61746164, 4)  # data
-    _le(out, payload, 4)
-    return out
+from ._pcm_wave import _MAX_BUFFERED_WAVE_BYTES, _WaveLayout, _wave_header
 
 
 class _WaveSink:
@@ -157,7 +94,7 @@ def flac_to_wave(data: list[int], max_output: int = _MAX_BUFFERED_WAVE_BYTES) ->
         raise ValueError("buffered WAVE exceeds its output budget")
     source: _MediaInput = _MediaInput(len(data))
     info: FlacInfo = _probe_native_flac(source, data)
-    layout: _WaveLayout = _WaveLayout(info)
+    layout: _WaveLayout = _WaveLayout(info.sample_rate, info.channels, info.bit_depth, info.channel_mask, info.explicit_mask)
     sink: _WaveSink = _WaveSink(max_output)
     _decode_flac_wave(source, data, info, layout, sink)
     return sink.take()

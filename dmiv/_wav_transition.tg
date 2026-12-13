@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._media_input import _MediaInput
+from ._pcm_wave import _MAX_BUFFERED_WAVE_BYTES, _WaveLayout, _wave_header
+from ._wave_input import _WaveClip, _read_wave_clip
+
+
+class WavTransition:
+    """A linear overlap measured in interleaved audio sample frames."""
+    samples: int
+    start: int
+
+    def __init__(self, samples: int, start: int = -1) -> None:
+        self.samples = samples
+        self.start = start
+
+
+class _WaveJoin:
+    prefix: int
+    overlap: int
+    tail: int
+    frames: int
+    size: int
+    rf64: bool
+
+    def __init__(self, a: _WaveClip, b: _WaveClip, options: WavTransition) -> None:
+        if options.samples < 0 or options.samples > 0x7fffffff or options.start < -1:
+            raise ValueError("invalid WAVE transition sample range")
+        left: _WaveLayout = a.layout
+        right: _WaveLayout = b.layout
+        if (left.rate != right.rate or left.channels != right.channels or left.width != right.width
+                or left.depth != right.depth or left.mask != right.mask):
+            raise ValueError("WAVE inputs require matching sample rate, channels, PCM depth and speaker mask")
+        if options.samples > a.frames or options.samples > b.frames:
+            raise ValueError("WAVE input is shorter than the requested overlap")
+        start: int = a.frames - options.samples if options.start == -1 else options.start
+        if start > a.frames - options.samples:
+            raise ValueError("WAVE transition start or overlap lies after the first input")
+        if start > (0x7fffffffffffffff - left.header_size - 37) // left.stride - b.frames:
+            raise ValueError("WAVE output exceeds signed file offsets")
+        self.prefix = start * left.stride
+        self.overlap = options.samples * left.stride
+        self.tail = (b.frames - options.samples) * left.stride
+        self.frames = start + b.frames
+        payload: int = self.frames * left.stride
+        self.size = left.header_size + payload + (payload & 1)
+        self.rf64 = self.size - 8 > 0xffffffff
+        if self.rf64:
+            self.size += 36
+
+
+def _pcm_value(word: int, width: int, shift: int) -> int:
+    if width == 1:
+        return (word - 128) >> shift
+    sign: int = 1 << (8 * width - 1)
+    return ((word ^ sign) - sign) >> shift
+
+
+def _mix_pcm(first: int, second: int, step: int, total: int) -> int:
+    # The sum of the integer weights is total - 1. Limiting total to
+    # 2^31-1 keeps products and their sum representable for signed PCM32.
+    mixed: int = first * (total - 1 - step) + second * step
+    if mixed < 0:
+        return -((-mixed) // total)
+    return mixed // total
+
+
+def _read_pcm(source: _MediaInput, data: list[int], at: int, width: int, shift: int) -> int:
+    word: int = 0
+    for i in range(width):
+        word |= source.octet(data, at + i) << (8 * i)
+    return _pcm_value(word, width, shift)
+
+
+def _blend_buffer(left: _MediaInput, first: list[int], right: _MediaInput, second: list[int],
+                  a: _WaveClip, b: _WaveClip, plan: _WaveJoin, out: list[int], header: int) -> None:
+    layout: _WaveLayout = a.layout
+    pos: int = header + plan.prefix
+    src_a: int = a.payload + plan.prefix
+    src_b: int = b.payload
+    total: int = plan.overlap // layout.stride
+    for step in range(total):
+        for channel in range(layout.channels):
+            x: int = _read_pcm(left, first, src_a, layout.width, layout.shift)
+            y: int = _read_pcm(right, second, src_b, layout.width, layout.shift)
+            word: int = (_mix_pcm(x, y, step, total) << layout.shift) + layout.bias
+            for i in range(layout.width):
+                out[pos + i] = (word >> (8 * i)) & 255
+            src_a += layout.width
+            src_b += layout.width
+            pos += layout.width
+
+
+def _buffer_wave_transition(left: list[int], right: list[int], options: WavTransition,
+                            max_output: int) -> list[int]:
+    a_source: _MediaInput = _MediaInput(len(left))
+    b_source: _MediaInput = _MediaInput(len(right))
+    a: _WaveClip = _read_wave_clip(a_source, left)
+    b: _WaveClip = _read_wave_clip(b_source, right)
+    plan: _WaveJoin = _WaveJoin(a, b, options)
+    if plan.size > max_output:
+        return []
+    out: list[int] = _wave_header(a.layout, plan.frames, plan.rf64)
+    header: int = len(out)
+    out.resize(plan.size)
+    a_source.read_into(left, a.payload, plan.prefix, out, header)
+    _blend_buffer(a_source, left, b_source, right, a, b, plan, out, header)
+    b_source.read_into(right, b.payload + plan.overlap, plan.tail, out, header + plan.prefix + plan.overlap)
+    return out
+
+
+def _wave_budget_error() -> list[int]:
+    raise ValueError("buffered WAVE exceeds its output budget")
+
+
+def wav_transition(left: list[int], right: list[int], options: WavTransition,
+                   max_output: int = _MAX_BUFFERED_WAVE_BYTES) -> list[int]:
+    """Join PCM WAVE clips by a cut or sample-accurate linear crossfade.
+
+    The overlap starts in the tail of the first clip by default. An explicit
+    zero-based start drops its later samples. Zero overlap selects a cut.
+    The returned byte list owns its data. max_output includes header and pad.
+    """
+    if max_output < 44:
+        return _wave_budget_error()
+    output: list[int] = _buffer_wave_transition(left, right, options, max_output)
+    if len(output) == 0:
+        del output
+        return _wave_budget_error()
+    return output

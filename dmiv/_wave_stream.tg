@@ -1,0 +1,125 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from ._media_stream import _PagedMediaInput
+from ._pcm_wave import _WaveLayout, _wave_header
+from ._probe import MediaInfo, _pcm_wave_info
+from ._stream import _COPY_BYTES
+from ._wav_transition import WavTransition, _WaveJoin
+from ._wave_input import _WaveClip, _read_wave_clip
+
+
+_WAV_TRANSITION_BUFFER: int = 2 * _COPY_BYTES
+_WAVE_PARSE_PAGE: int = 8192
+
+
+def _seekable_rf64_probe(source: int, size: int, buffer: int,
+                        read: Callable[[int, int, int, int], None]) -> MediaInfo:
+    if size >= 12:
+        read(source, buffer, 0, 12)
+        if mem.read_u32(buffer) == 0x34364652 and mem.read_u32(buffer + 8) == 0x45564157:
+            input: _PagedMediaInput = _PagedMediaInput(source, size, buffer, read, _WAVE_PARSE_PAGE)
+            empty: list[int] = []
+            clip: _WaveClip = _read_wave_clip(input, empty)
+            return _pcm_wave_info(clip, size)
+    return MediaInfo("", size)
+
+
+def _mix_native(a: int, b: int, gain_a: i64, gain_b: i64, total: u64) -> int:
+    # Products and their sum fit signed 64 bits for the permitted range.
+    # Use the magnitude so the division never requires signed floor correction.
+    mix: i64 = i64(a).wrapping_mul(gain_a).wrapping_add(i64(b).wrapping_mul(gain_b))
+    sign: i64 = mix.wrapping_shr(63)
+    magnitude: u64 = (mix ^ sign).wrapping_sub(sign).cast_unsigned()
+    quotient: i64 = (magnitude // total).cast_signed()
+    return int((quotient ^ sign).wrapping_sub(sign))
+
+
+def _mix_wave_block(left: int, right: int, count: int, layout: _WaveLayout, step: int, total: int) -> None:
+    width: int = layout.width
+    shift: int = layout.shift
+    channels: int = layout.channels
+    divisor: u64 = u64(total)
+    if width == 4:
+        _mix_wave_s32(left, right, count, channels, shift, step, total)
+        return
+    pos: int = 0
+    for i in range(step, step + count):
+        gain_a: i64 = i64(total - 1 - i)
+        gain_b: i64 = i64(i)
+        if width == 3:
+            for channel in range(channels):
+                a24: int = ((mem.read_i8(left + pos + 2) << 16) | mem.read_u16(left + pos)) >> shift
+                b24: int = ((mem.read_i8(right + pos + 2) << 16) | mem.read_u16(right + pos)) >> shift
+                word24: int = _mix_native(a24, b24, gain_a, gain_b, divisor) << shift
+                mem.write_u16(left + pos, word24 & 0xffff)
+                mem.write_u8(left + pos + 2, (word24 >> 16) & 255)
+                pos += 3
+        elif width == 2:
+            for channel in range(channels):
+                a16: int = mem.read_i16(left + pos) >> shift
+                b16: int = mem.read_i16(right + pos) >> shift
+                word16: int = _mix_native(a16, b16, gain_a, gain_b, divisor) << shift
+                mem.write_i16(left + pos, word16)
+                pos += 2
+        else:
+            for channel in range(channels):
+                a8: int = (mem.read_u8(left + pos) - 128) >> shift
+                b8: int = (mem.read_u8(right + pos) - 128) >> shift
+                word8: int = (_mix_native(a8, b8, gain_a, gain_b, divisor) << shift) + 128
+                mem.write_u8(left + pos, word8)
+                pos += 1
+
+
+def _mix_wave_s32(left: int, right: int, count: int, channels: int, shift: int, step: int, total: int) -> None:
+    divisor: u64 = u64(total)
+    a_at: i64 = i64(left)
+    b_at: i64 = i64(right)
+    for i in range(step, step + count):
+        gain_a: i64 = i64(total - 1 - i)
+        gain_b: i64 = i64(i)
+        for channel in range(channels):
+            a: int = int(i64(mem.read_i32(int(a_at))).wrapping_shr(shift))
+            b: int = int(i64(mem.read_i32(int(b_at))).wrapping_shr(shift))
+            word: int = int(i64(_mix_native(a, b, gain_a, gain_b, divisor)).wrapping_shl(shift))
+            mem.write_i32(int(a_at), word)
+            a_at = a_at.wrapping_add(i64(4))
+            b_at = b_at.wrapping_add(i64(4))
+
+
+def _transfer_wave(source: int, target: int, buffer: int, start: int, length: int,
+                   read: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
+    for i in range(0, length, _COPY_BYTES):
+        count: int = min(_COPY_BYTES, length - i)
+        read(source, buffer, start + i, count)
+        write(target, buffer, count)
+
+
+def _write_wav_transition(a: int, a_size: int, b: int, b_size: int, target: int, buffer: int,
+                          options: WavTransition, read: Callable[[int, int, int, int], None],
+                          write: Callable[[int, int, int], None]) -> None:
+    other: int = buffer + _COPY_BYTES
+    a_source: _PagedMediaInput = _PagedMediaInput(a, a_size, buffer, read, _WAVE_PARSE_PAGE)
+    b_source: _PagedMediaInput = _PagedMediaInput(b, b_size, other, read, _WAVE_PARSE_PAGE)
+    empty: list[int] = []
+    first: _WaveClip = _read_wave_clip(a_source, empty)
+    second: _WaveClip = _read_wave_clip(b_source, empty)
+    plan: _WaveJoin = _WaveJoin(first, second, options)
+    header: list[int] = _wave_header(first.layout, plan.frames, plan.rf64)
+    mem.write_u8s(buffer, header, 0, len(header))
+    write(target, buffer, len(header))
+    _transfer_wave(a, target, buffer, first.payload, plan.prefix, read, write)
+    stride: int = first.layout.stride
+    block: int = _COPY_BYTES // stride
+    total: int = plan.overlap // stride
+    for step in range(0, total, block):
+        frames: int = min(block, total - step)
+        bytes: int = frames * stride
+        offset: int = step * stride
+        read(a, buffer, first.payload + plan.prefix + offset, bytes)
+        read(b, other, second.payload + offset, bytes)
+        _mix_wave_block(buffer, other, frames, first.layout, step, total)
+        write(target, buffer, bytes)
+    _transfer_wave(b, target, buffer, second.payload + plan.overlap, plan.tail, read, write)
+    if ((plan.frames * stride) & 1) != 0:
+        mem.write_u8(buffer, 0)
+        write(target, buffer, 1)

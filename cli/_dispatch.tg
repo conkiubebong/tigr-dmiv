@@ -11,6 +11,7 @@ from dmiv._search import ImageMatch, ImageSearchOptions, find_image_template, gr
 from dmiv._transforms import ImageRaster, crop_image, resize_image_area
 from dmiv._y4m_edit import Y4mEdit
 from dmiv._y4m_transition import Y4mTransition
+from dmiv._wav_transition import WavTransition
 from dmiv._ts_pes import MpegTsPesIndex, MpegTsPesPacket
 from dmiv._ts_psi import MpegTsProgram, MpegTsTrack
 
@@ -47,6 +48,7 @@ _REMUX_TS: int = 29
 _HLS_VOD: int = 30
 _REMUX_MP4: int = 31
 _Y4M_TRANSITION: int = 32
+_WAV_TRANSITION: int = 33
 
 def first_argument(args: list[str]) -> int:
     # Source runs and native Windows builds include an executable slot.
@@ -91,6 +93,7 @@ def command(args: list[str], first: int) -> int:
         print("       dmiv y4m-edit INPUT OUTPUT [--crop X Y WIDTH HEIGHT] [--trim START COUNT] [--flip-v]")
         print("       dmiv y4m-transition FIRST SECOND OUTPUT --frames COUNT [--start FRAME]")
         print("                           [--type fade|wipe-left|wipe-right|wipe-up|wipe-down]")
+        print("       dmiv wav-transition FIRST SECOND OUTPUT --samples COUNT [--start SAMPLE]")
         print("       dmiv remux-mkv INPUT OUTPUT [--media-clock]")
         print("Inspect JPEG, PNG, GIF, TIFF, BMP, WAVE, FLAC, MP4, MOV, Matroska or WebM and write JSON.")
         print("Move an unfragmented MP4 movie box before its media data.")
@@ -170,6 +173,8 @@ def command(args: list[str], first: int) -> int:
         return _Y4M_EDIT
     if len(args) >= first + 4 and args[first] == "y4m-transition":
         return _Y4M_TRANSITION
+    if len(args) >= first + 4 and args[first] == "wav-transition":
+        return _WAV_TRANSITION
     if len(args) == first + 3 and args[first] == "flac-decode":
         return _FLAC_DECODE
     if args[first] == "h264-encode" and (len(args) == first + 3 or len(args) == first + 5):
@@ -310,13 +315,13 @@ def encode_png_file(args: list[str], first: int) -> list[int]:
     return encode_pnm_png(data, stored, adam7, _MAX_IMAGE_PIXELS)
 
 
-def _parse_index(value: str, kind: str) -> int:
+def _parse_index(value: str, kind: str, limit: int = 2147483647) -> int:
     if len(value) == 0:
         raise ValueError("expected a nonnegative decimal " + kind)
     index: int = 0
     for i in range(len(value)):
         digit: int = ord(value[i]) - 48
-        if digit < 0 or digit > 9 or index > (2147483647 - digit) // 10:
+        if digit < 0 or digit > 9 or index > (limit - digit) // 10:
             raise ValueError("expected a nonnegative decimal " + kind)
         index = index * 10 + digit
     return index
@@ -673,6 +678,26 @@ def y4m_transition_options(args: list[str], first: int) -> Y4mTransition:
     return options
 
 
+def wav_transition_options(args: list[str], first: int) -> WavTransition:
+    options: WavTransition = WavTransition(-1)
+    position: int = first + 4
+    while position < len(args):
+        if position + 1 >= len(args):
+            raise ValueError("missing WAVE transition option value")
+        name: str = args[position]
+        value: str = args[position + 1]
+        if name == "--samples" and options.samples < 0:
+            options.samples = _parse_index(value, "WAVE transition overlap")
+        elif name == "--start" and options.start < 0:
+            options.start = _parse_index(value, "WAVE transition start sample", 0x7fffffffffffffff)
+        else:
+            raise ValueError("invalid or duplicate WAVE transition option")
+        position += 2
+    if options.samples < 0:
+        raise ValueError("WAVE transition requires --samples")
+    return options
+
+
 def run_cli(args: list[str], relocate: Callable[[str, str], None],
             export_image: Callable[[str, str], None], packets: Callable[[str, int], None],
             export_avc: Callable[[str, int, str], None], export_jpeg: Callable[[str, str, str, str], None],
@@ -688,7 +713,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             encode_h264: Callable[[str, str, int], None], inspect_ts: Callable[[str, int, bool], None],
             export_ts: Callable[[str, int, str], None], remux_ts: Callable[[str, str], None],
             package_hls: Callable[[str, str, int], None], remux_mp4: Callable[[str, str, int], None],
-            join_y4m: Callable[[str, str, str, Y4mTransition], None]) -> int:
+            join_y4m: Callable[[str, str, str, Y4mTransition], None],
+            join_wave: Callable[[str, str, str, WavTransition], None]) -> int:
     first: int = first_argument(args)
     action: int = command(args, first)
     if action == _HELP:
@@ -743,6 +769,9 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
         elif action == _Y4M_TRANSITION:
             transition: Y4mTransition = y4m_transition_options(args, first)
             join_y4m(args[first + 1], args[first + 2], args[first + 3], transition)
+        elif action == _WAV_TRANSITION:
+            wave: WavTransition = wav_transition_options(args, first)
+            join_wave(args[first + 1], args[first + 2], args[first + 3], wave)
         elif action == _FLAC_DECODE:
             decode_flac(args[first + 1], args[first + 2])
         elif action == _H264_ENCODE:

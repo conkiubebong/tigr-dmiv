@@ -31,6 +31,7 @@ daomai build --release --strict --path . cli/linux.tg -o out/dmiv
 ./out/dmiv hls-vod movie.mp4 movie.m3u8 --segment-ms 2000
 ./out/dmiv avc-decode movie.mp4 0 video.y4m 30000 1001
 ./out/dmiv flac-decode recording.flac recording.wav
+./out/dmiv wav-transition first.wav second.wav joined.wav --samples 48000
 ./out/dmiv y4m-edit video.y4m clip.y4m --trim 24 48 --crop 32 16 640 360 --flip-v
 ./out/dmiv y4m-transition first.y4m second.y4m joined.y4m --frames 24
 ./out/dmiv h264-encode clip.y4m clip.h264 --keyint 60
@@ -95,7 +96,7 @@ Build with the checkout on the import path or place the complete `dmiv/` directo
 - `mp4_to_hls_vod(data, media_name, segment_ms=6000, max_media=67108864)` returns an owned `HlsVod` with byte lists `playlist` and `media`. Supply the filename of the MPEG-TS resource through `media_name`. The API encodes it as a relative URI and raises `ValueError` for unsupported sources, invalid names or exceeded output budgets.
 - `mp4_to_matroska(data, media_clock=False, max_output=134217728)` returns a new Matroska byte list from supported video, AAC-LC, Opus and FLAC tracks. It borrows the MP4/MOV input and raises `ValueError` on unsupported structures or exhausted budgets.
 
-WAVE duration is derived for basic PCM, extensible integer PCM and IEEE float. Native FLAC probing reads sample rate, channels, bit depth and the declared sample count. ISO BMFF reports media-clock duration from track headers. Reported track duration omits edit-list effects and fragment durations. JPEG and PNG probe output contains an `image` object with the fields above. PNG probing validates the signature and IHDR without decoding pixels. See the [capability matrix](CAPABILITIES.md) for supported operations and verification.
+WAVE duration is derived for basic PCM, extensible integer PCM and IEEE float. RF64 probes report integer PCM tracks and use 64-bit data sizes and sample counts. Native FLAC probing reads sample rate, channels, bit depth and the declared sample count. ISO BMFF reports media-clock duration from track headers. Reported track duration omits edit-list effects and fragment durations. JPEG and PNG probe output contains an `image` object with the fields above. PNG probing validates the signature and IHDR without decoding pixels. See the [capability matrix](CAPABILITIES.md) for supported operations and verification.
 
 The parser follows the public [RIFF description](https://learn.microsoft.com/en-us/windows/win32/xaudio2/resource-interchange-file-format--riff-) and [QuickTime file format documentation](https://developer.apple.com/documentation/quicktime-file-format/quicktime_movie_files). DMIV does not include or link FFmpeg code.
 
@@ -148,6 +149,38 @@ The vendored Tigr decoder accepts the progressive 4:2:0 CAVLC subset with I and 
 `dmiv flac-decode INPUT OUTPUT` decodes native FLAC to integer PCM RIFF WAVE. It handles 4–32 bits and one to eight channels, including fixed and variable block sizes, constant and verbatim subframes, fixed and linear predictors, both Rice methods, wasted bits and the three stereo decorrelation modes. WAVEFORMATEXTENSIBLE output preserves valid-bit depth and speaker masks when required. Frame headers and payloads are checked with CRC-8 and CRC-16 and the declared sample count is checked when present. [FLAC specification](https://www.rfc-editor.org/rfc/rfc9639.html)
 
 Windows and Linux x64 read from a 1 MiB input page and reuse one output PCM block. They finalize the WAVE header after decoding and publish the completed file exclusively. The portable CLI buffers output with a 64 MiB budget. `flac_to_wave(data, max_output=67108864)` takes a byte list and returns an owned byte list. `probe_flac(data)` reads metadata into `FlacInfo`, with `sample_count == 0` representing an unknown count. Invalid input and outputs beyond the RIFF or buffered size limits raise `ValueError`. The input format starts with the native `fLaC` marker. Whole-stream validation uses the frame checks and the sample count. The pinned compiler retains allocations when a long-running caller repeatedly catches decode errors.
+
+### PCM WAVE cuts and crossfades
+
+`dmiv wav-transition FIRST SECOND OUTPUT --samples COUNT [--start SAMPLE]`
+joins two integer PCM WAVE clips. One sample frame includes the sample for
+each channel. By default the overlap starts `COUNT` sample frames before the
+end of the first clip. An explicit zero-based `--start` selects the position
+in the first clip and discards its audio beyond the overlap. The second clip
+starts at its first sample frame. Use zero overlap for a hard cut.
+
+PCM inputs use 8-, 16-, 24- or 32-bit containers in RIFF or RF64. They must
+share sample rate, channels, container width, valid-bit depth and speaker
+layout. Standard mono and stereo imply center and left/right speaker layouts
+respectively. WAVEFORMATEXTENSIBLE can declare a speaker mask and narrower
+valid bits. The output preserves the PCM format and leaves the samples on
+either side of the overlap unchanged. It writes a new header with the joined
+duration. Auxiliary chunks such as cue points are omitted.
+
+The blend follows the linear triangular curve used by FFmpeg `acrossfade`.
+At zero-based step `i` in an overlap of `N` sample frames, the gains are
+`(N - 1 - i) / N` and `i / N`. The result is truncated toward zero at its
+valid-bit depth. An overlap of one frame inserts digital silence at the
+join. Use `--samples 48000` at 48 kHz for a one-second overlap, corresponding
+to `--frames 24` at 24 fps when editing the matching video separately.
+[RIFF structure](https://learn.microsoft.com/en-us/windows/win32/xaudio2/resource-interchange-file-format--riff-) · [RF64 specification](https://tech.ebu.ch/docs/tech/tech3306.pdf) · [FFmpeg acrossfade](https://ffmpeg.org/ffmpeg-filters.html#acrossfade)
+
+Windows and Linux x64 use two 1 MiB buffers and publish the completed output
+exclusively. A file that would exceed the RIFF size field is written as RF64.
+The portable CLI buffers output up to 64 MiB. The public
+`wav_transition(left, right, WavTransition(samples, start=-1), max_output=67108864)`
+returns an owned byte list. Invalid inputs, ranges and output budgets raise
+`ValueError`.
 
 ### Lossless H.264 encode
 

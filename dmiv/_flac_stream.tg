@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import mem
 from ._flac_meta import FlacInfo, _probe_native_flac
-from ._flac_wave import _WaveLayout, _WaveSink, _decode_flac_wave, _wave_header
+from ._flac_wave import _WaveSink, _decode_flac_wave
+from ._pcm_wave import _WaveLayout, _wave_header
 from ._media_stream import _PagedMediaInput
 from ._probe import MediaInfo, _flac_media_info
 from ._stream import _COPY_BYTES
@@ -68,7 +69,7 @@ def _write_flac_wave(source: int, target: int, size: int, buffer: int,
     input: _PagedMediaInput = _PagedMediaInput(source, size, buffer, read_at, _COPY_BYTES)
     empty: list[int] = []
     info: FlacInfo = _probe_native_flac(input, empty)
-    layout: _WaveLayout = _WaveLayout(info)
+    layout: _WaveLayout = _WaveLayout(info.sample_rate, info.channels, info.bit_depth, info.channel_mask, info.explicit_mask)
     pcm: int = mem.alloc(max(layout.header_size, info.max_block * layout.stride))
     try:
         sink: _FileWaveSink = _FileWaveSink(target, pcm, write, rewind)

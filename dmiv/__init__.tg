@@ -28,5 +28,6 @@ from ._ts_mp4 import mpegts_to_mp4
 from ._ts_psi import MpegTsProgram, MpegTsTrack, mpegts_tracks
 from ._y4m_edit import Y4mEdit, y4m_edit
 from ._y4m_transition import Y4mTransition, y4m_transition
+from ._wav_transition import WavTransition, wav_transition
 from ._flac_meta import FlacInfo, probe_flac
 from ._flac_wave import flac_to_wave

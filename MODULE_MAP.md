@@ -7,7 +7,9 @@
 | `dmiv/_probe.tg` | JPEG, PNG, GIF, TIFF, BMP, WAVE, FLAC, ISO BMFF and Matroska/WebM metadata dispatch |
 | `dmiv/_flac_meta.tg` | Native FLAC metadata and STREAMINFO shared with the Matroska remux path |
 | `dmiv/_flac_bits.tg`, `dmiv/_flac_frames.tg` | FLAC frame integrity, predictors, residuals and sample reconstruction |
-| `dmiv/_flac_wave.tg`, `dmiv/_flac_stream.tg` | PCM WAVE layout, buffered API and native block output |
+| `dmiv/_flac_wave.tg`, `dmiv/_flac_stream.tg` | FLAC decoding to buffered or blockwise PCM WAVE |
+| `dmiv/_pcm_wave.tg`, `dmiv/_wave_input.tg` | Shared PCM layout and RIFF/RF64 header writing, bounded PCM format and chunk parsing |
+| `dmiv/_wav_transition.tg`, `dmiv/_wave_stream.tg` | PCM cut and overlap planning, native RF64 probe and buffered or packed crossfade kernels |
 | `dmiv/_ebml.tg` | EBML integers, bounded element headers and exact binary clock conversion |
 | `dmiv/_media_input.tg`, `dmiv/_media_stream.tg` | In-memory and seekable paged octet access shared by container readers |
 | `dmiv/_ts_packets.tg`, `dmiv/_ts_psi.tg` | Transport framing, continuity, PSI assembly and program maps |
@@ -77,6 +79,7 @@
 | `tests/remux_ts_smoke.py` | MPEG-TS remux framing, selected sample clocks, AAC and video parity, sparse offsets and publication |
 | `tests/remux_mp4_smoke.py`, `tests/remux_mp4_api.tg` | TS-to-MP4 clock wrap, sample tables, decoder parity, budgets and publication |
 | `tests/y4m_transition_smoke.py`, `tests/y4m_transition_api.tg` | Transition placement, sample and alpha oracles, FFmpeg parity, budgets and publication |
+| `tests/wav_transition_smoke.py`, `tests/wav_transition_api.tg` | Exact PCM arithmetic, RF64 metadata, sample alignment, budgets and publication |
 | `tests/hls_vod_smoke.py`, `tests/hls_api.tg` | HLS byte ranges, program clocks, playback, output budgets and native publication |
 | `tests/faststart_ffmpeg.py` | External packet, time-base and timestamp comparison |
 | `tests/mp4_packets_smoke.py`, `tests/mp4_avc_smoke.py` | Packet spans, tables, AVC framing and malformed input checks |
