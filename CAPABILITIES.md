@@ -37,7 +37,8 @@ This table records implemented behavior and the evidence required to expand each
 | Other codec encode and decode | Pending DMIV integration and per-profile validation | Per-profile conformance and equivalently configured quality and speed checks |
 | Other audio/video filters and subtitle processing | Pending DMIV integration | Exact or tolerance-based cases plus end-to-end CLI checks |
 | Capture, streaming and playback | Pending | Protocol interoperability, sustained throughput, latency and dropped-frame runs |
-| Editorial and VFX operations | Pending | Timeline interchange, color and alpha correctness, rendered-output comparisons |
+| Editorial Y4M transitions | Join two progressive clips via a frame-counted cut, dissolve or directional wipe. Matching geometry, frame rates, chroma and color range. Planar 8-bit and higher-depth samples, straight-alpha dissolve, bounded Windows/Linux x64 I/O | Integer sample oracles, FFmpeg xfade comparison, frame-tag and chroma-grid checks, native late-failure cleanup and output publication race |
+| Other editorial and VFX operations | Pending | Timeline interchange, color and alpha correctness, rendered-output comparisons |
 | Portable preview packages | Windows ZIP and five tar.gz bundles with build identity, codec license notices and SHA-256 manifests. Published release tags remain pending. | The native workflow checks all six archives and runs the exact extracted executables on the four desktop targets. Device execution covers the Android ABI bundles. |
 
 See [the README](README.md) for commands and the supported MP4 limits.

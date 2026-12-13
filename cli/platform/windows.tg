@@ -6,6 +6,8 @@ from dmiv._h264_encode_stream import _H264_ENCODE_BUFFER_BYTES, _write_y4m_avc
 from dmiv._ts_stream import _TS_EXTRACT_BUFFER, _TS_PAGE, _read_ts_pes, _read_ts_tracks, _write_ts_es
 from dmiv._ts_mux_stream import _TS_MUX_BUFFER, _write_mp4_hls, _write_mp4_ts
 from dmiv._ts_mp4_stream import _write_ts_mp4
+from dmiv._y4m_transition import Y4mTransition
+from dmiv._y4m_transition_stream import _Y4M_TRANSITION_BUFFER, _write_y4m_transition
 from _dispatch import hls_media_name, hls_require_new
 from dmiv._ts_pes import MpegTsPesIndex
 from dmiv._ts_psi import MpegTsProgram
@@ -343,6 +345,31 @@ def y4m_edit_file(path: str, target: str, edit: Y4mEdit) -> None:
             mem.free(buffer)
     finally:
         _close(source)
+
+
+def y4m_transition_files(first: str, second: str, target: str, options: Y4mTransition) -> None:
+    a: int = _open_input(first)
+    try:
+        b: int = _open_input(second)
+        try:
+            buffer: int = mem.alloc(_Y4M_TRANSITION_BUFFER)
+            try:
+                a_size: int = _input_size(a, buffer)
+                b_size: int = _input_size(b, buffer)
+                output: _Output = _Output(target)
+                try:
+                    _write_y4m_transition(a, a_size, b, b_size, output.handle, buffer, options, _read_exact, _write_exact)
+                    if _input_size(a, buffer) != a_size or _input_size(b, buffer) != b_size:
+                        raise ValueError("source size changed during Y4M transition")
+                    output.publish()
+                finally:
+                    output.discard()
+            finally:
+                mem.free(buffer)
+        finally:
+            _close(b)
+    finally:
+        _close(a)
 
 
 def _rewind_output(target: int) -> None:

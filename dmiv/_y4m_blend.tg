@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._media_input import _MediaInput
+from ._y4m_edit import _Y4mLayout
+from ._y4m_output import _Y4mSink
+
+
+_MIX_BLOCK: int = 65536
+
+
+def _alpha_color(left: int, right: int, weight_left: int, weight_right: int, transparent: int) -> int:
+    total: int = weight_left + weight_right
+    if total == 0:
+        return transparent
+    return (left * weight_left + right * weight_right) // total
+
+
+def _transparent_color(layout: _Y4mLayout, plane: int) -> int:
+    if plane > 0:
+        return 128
+    return 0 if layout.color_range == 1 else 16
+
+
+class _Y4mBlend:
+    def __init__(self) -> None:
+        pass
+
+    def frame(self, left: _MediaInput, left_data: list[int], a: int,
+              right: _MediaInput, right_data: list[int], b: int,
+              layout: _Y4mLayout, frame_bytes: int, weight: int, output: _Y4mSink) -> None:
+        scratch: list[int] = []
+        scratch.resize(min(_MIX_BLOCK, frame_bytes))
+        if layout.planes == 4:
+            _mix_alpha(left, left_data, a, right, right_data, b, layout,
+                       frame_bytes // 4, weight, scratch, output)
+            return
+        wide: bool = layout.bytes_per_sample == 2
+        bits: int = 16 if wide else 8
+        complement: int = (1 << bits) - weight
+        for start in range(0, frame_bytes, _MIX_BLOCK):
+            size: int = min(_MIX_BLOCK, frame_bytes - start)
+            if wide:
+                for i in range(0, size, 2):
+                    p: int = left.octet(left_data, a + start + i) | (left.octet(left_data, a + start + i + 1) << 8)
+                    q: int = right.octet(right_data, b + start + i) | (right.octet(right_data, b + start + i + 1) << 8)
+                    mixed: int = (p * complement + q * weight) >> 16
+                    scratch[i] = mixed & 255
+                    scratch[i + 1] = mixed >> 8
+            else:
+                for i in range(size):
+                    v: int = left.octet(left_data, a + start + i)
+                    w: int = right.octet(right_data, b + start + i)
+                    scratch[i] = (v * complement + w * weight) >> 8
+            output.append(scratch, 0, size)
+            if output.over_budget:
+                return
+
+
+def _mix_alpha(left: _MediaInput, left_data: list[int], a: int,
+               right: _MediaInput, right_data: list[int], b: int, layout: _Y4mLayout,
+               plane_bytes: int, weight: int, scratch: list[int], output: _Y4mSink) -> None:
+    alpha: int = plane_bytes * 3
+    complement: int = 256 - weight
+    for plane in range(4):
+        plane_at: int = plane * plane_bytes
+        black: int = _transparent_color(layout, plane)
+        for start in range(0, plane_bytes, _MIX_BLOCK):
+            size: int = min(_MIX_BLOCK, plane_bytes - start)
+            for i in range(size):
+                ma: int = left.octet(left_data, a + alpha + start + i) * complement
+                mb: int = right.octet(right_data, b + alpha + start + i) * weight
+                if plane == 3:
+                    scratch[i] = (ma + mb) >> 8
+                else:
+                    p: int = left.octet(left_data, a + plane_at + start + i)
+                    q: int = right.octet(right_data, b + plane_at + start + i)
+                    scratch[i] = _alpha_color(p, q, ma, mb, black)
+            output.append(scratch, 0, size)
+            if output.over_budget:
+                return

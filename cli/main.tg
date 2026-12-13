@@ -11,6 +11,7 @@ from dmiv._ts_mp4 import mpegts_to_mp4
 from dmiv._hls_vod import HlsVod, mp4_to_hls_vod
 from dmiv._ts_psi import MpegTsProgram, mpegts_tracks
 from dmiv._y4m_edit import Y4mEdit, y4m_edit
+from dmiv._y4m_transition import Y4mTransition, y4m_transition
 from dmiv._ebml import _has_ebml_signature
 from dmiv._image import _RasterOutput, _pnm_bytes, _pnm_header
 from dmiv._transforms import ImageRaster
@@ -18,6 +19,7 @@ from dmiv._probe import _read_local_file
 from _dispatch import _AVC_EXTRACT, _FASTSTART, _GIF_ENCODE, _GIF_FRAME, _HELP, _IMAGE_DECODE, _IMAGE_ENCODE, _IMAGE_FIND, _IMAGE_MATCH, _INVALID, _PACKETS, _PNG_ENCODE, _TIFF_PAGE, command, decode_file, decode_gif_file, decode_tiff_file, encode_file, encode_gif_files, encode_png_file, first_argument, gif_frame_number, print_gif_frame, print_matroska_packets, print_packets, print_tiff_page, probe, tiff_page_number, track_number, transform_file
 from _dispatch import _AVC_DECODE, _H264_DECODE, _BMP_ENCODE, H264DecodeRequest, h264_decode_request, _REMUX_MKV, encode_bmp_file, image_find_file, uses_image_transform
 from _dispatch import _FLAC_DECODE, _H264_ENCODE, _Y4M_EDIT, h264_keyint, y4m_edit_options
+from _dispatch import _Y4M_TRANSITION, y4m_transition_options
 from _dispatch import _HLS_VOD, _REMUX_TS, _TS_EXTRACT, _TS_PES, _TS_TRACKS, hls_media_name, hls_require_new, hls_segment_ms, print_ts_pes, print_ts_tracks, ts_pid_number, ts_program_number
 from _dispatch import _REMUX_MP4, remux_mp4_program
 
@@ -90,6 +92,13 @@ def _edit_y4m_file(path: str, target: str, edit: Y4mEdit) -> None:
         raise ValueError("output path already exists")
     data: list[int] = _read_local_file(path)
     output: list[int] = y4m_edit(data, edit)
+    _publish_bytes(target, output)
+
+
+def _transition_y4m_files(first: str, second: str, target: str, options: Y4mTransition) -> None:
+    left: list[int] = _read_local_file(first)
+    right: list[int] = _read_local_file(second)
+    output: list[int] = y4m_transition(left, right, options)
     _publish_bytes(target, output)
 
 
@@ -264,6 +273,9 @@ def main(args: list[str]) -> int:
         elif action == _Y4M_EDIT:
             edit: Y4mEdit = y4m_edit_options(args, first)
             _edit_y4m_file(args[first + 1], args[first + 2], edit)
+        elif action == _Y4M_TRANSITION:
+            transition: Y4mTransition = y4m_transition_options(args, first)
+            _transition_y4m_files(args[first + 1], args[first + 2], args[first + 3], transition)
         elif action == _FLAC_DECODE:
             _decode_flac_file(args[first + 1], args[first + 2])
         elif action == _H264_ENCODE:

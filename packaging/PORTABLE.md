@@ -27,6 +27,7 @@ Extract the entire bundle. Open a terminal in the extracted directory and use `.
 ./dmiv avc-decode movie.mp4 0 video.y4m 30 1
 ./dmiv flac-decode recording.flac recording.wav
 ./dmiv y4m-edit video.y4m clip.y4m --trim 24 48 --crop 32 16 640 360 --flip-v
+./dmiv y4m-transition first.y4m second.y4m joined.y4m --frames 24
 ./dmiv faststart movie.mp4 movie-web.mp4
 ```
 
@@ -68,6 +69,12 @@ to byte ranges in the TS file. Serve both files together using an HTTP
 server that supports range requests. [RFC 8216](https://www.rfc-editor.org/rfc/rfc8216.html#section-4.3.2.2)
 
 `y4m-edit` applies a lossless crop, zero-based frame trim or vertical flip to YUV4MPEG2. Align the crop origin to the chroma grid. Use progressive, vertically symmetric chroma layouts for flipping. The Windows and Linux x64 executables stream the edit. The portable entry point caps buffered output at 64 MiB.
+
+`y4m-transition` joins two progressive Y4M clips using the requested overlap in frames.
+The clips must share their dimensions, frame rate and pixel layout.
+Use zero overlap frames for a cut or choose a directional wipe with `--type`.
+Windows and Linux x64 stream the transition. The portable executable caps buffered
+output at 64 MiB.
 
 `flac-decode` converts a native FLAC file to PCM WAVE with the original sample rate, channel ordering and valid sample depth. Windows and Linux x64 stream the decoded blocks and finalize the RIFF header after decoding. The portable CLI caps buffered output at 64 MiB.
 

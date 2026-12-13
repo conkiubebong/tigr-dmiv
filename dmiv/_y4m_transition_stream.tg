@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from ._media_input import _MediaInput
+from ._media_stream import _PagedMediaInput
+from ._stream import _COPY_BYTES
+from ._y4m_blend import _MIX_BLOCK, _Y4mBlend, _alpha_color, _transparent_color
+from ._y4m_edit import _Y4M_HEADER_BYTES, _Y4mLayout
+from ._y4m_output import _Y4mSink
+from ._y4m_stream import _FileY4mSink
+from ._y4m_transition import Y4mTransition, _run_transition
+
+
+_Y4M_TRANSITION_BUFFER: int = 3 * _COPY_BYTES + 2 * _Y4M_HEADER_BYTES + 5 * _MIX_BLOCK
+
+
+class _MixBytes(_MediaInput):
+    address: int
+
+    def __init__(self, address: int) -> None:
+        super().__init__(_MIX_BLOCK)
+        self.address = address
+
+    def copy_to(self, target: int, at: int, count: int) -> None:
+        mem.copy(target, self.address + at, count)
+
+
+def _blend_words(left: int, right: int, target: int, size: int, depth: int, weight: int) -> None:
+    low: u64 = u64(0x00ff00ff00ff00ff) if depth == 8 else u64(0x0000ffff0000ffff)
+    factor: u64 = u64(weight)
+    complement: u64 = u64((1 << depth) - weight)
+    wide_end: int = size & -8
+    # Alternating lanes leave one sample's worth of room for each product.
+    # Even at full weight the sum stays inside its widened lane.
+    for i in range(0, wide_end, 8):
+        a: u64 = i64(mem.read_u64(left + i)).cast_unsigned()
+        b: u64 = i64(mem.read_u64(right + i)).cast_unsigned()
+        even: u64 = (a & low).wrapping_mul(complement).wrapping_add((b & low).wrapping_mul(factor))
+        odd: u64 = (a.wrapping_shr(depth) & low).wrapping_mul(complement).wrapping_add(
+            (b.wrapping_shr(depth) & low).wrapping_mul(factor))
+        packed: u64 = (even.wrapping_shr(depth) & low) | (odd & ~low)
+        mem.write_u64(target + i, int(packed.cast_signed()))
+    rest: int = (1 << depth) - weight
+    if depth == 8:
+        for i in range(wide_end, size):
+            p: int = mem.read_u8(left + i)
+            q: int = mem.read_u8(right + i)
+            mem.write_u8(target + i, (p * rest + q * weight) >> 8)
+    else:
+        for i in range(wide_end, size, 2):
+            p16: int = mem.read_u16(left + i)
+            q16: int = mem.read_u16(right + i)
+            mem.write_u16(target + i, (p16 * rest + q16 * weight) >> 16)
+
+
+class _PackedY4mBlend(_Y4mBlend):
+    base: int
+    result: _MixBytes
+
+    def __init__(self, base: int) -> None:
+        super().__init__()
+        self.base = base
+        self.result = _MixBytes(base + 4 * _MIX_BLOCK)
+
+    def _alpha(self, left: _MediaInput, right: _MediaInput, a: int, b: int,
+               layout: _Y4mLayout, plane_bytes: int, weight: int, output: _Y4mSink) -> None:
+        alpha: int = plane_bytes * 3
+        alpha_left: int = self.base + 2 * _MIX_BLOCK
+        alpha_right: int = self.base + 3 * _MIX_BLOCK
+        right_at: int = self.base + _MIX_BLOCK
+        target: int = self.result.address
+        complement: int = 256 - weight
+        empty: list[int] = []
+        for plane in range(4):
+            plane_at: int = plane * plane_bytes
+            black: int = _transparent_color(layout, plane)
+            for start in range(0, plane_bytes, _MIX_BLOCK):
+                count: int = min(_MIX_BLOCK, plane_bytes - start)
+                left.copy_to(alpha_left, a + alpha + start, count)
+                right.copy_to(alpha_right, b + alpha + start, count)
+                if plane == 3:
+                    _blend_words(alpha_left, alpha_right, target, count, 8, weight)
+                else:
+                    left.copy_to(self.base, a + plane_at + start, count)
+                    right.copy_to(right_at, b + plane_at + start, count)
+                    for i in range(count):
+                        ma: int = mem.read_u8(alpha_left + i) * complement
+                        mb: int = mem.read_u8(alpha_right + i) * weight
+                        p: int = mem.read_u8(self.base + i)
+                        q: int = mem.read_u8(right_at + i)
+                        mem.write_u8(target + i, _alpha_color(p, q, ma, mb, black))
+                output.span(self.result, empty, 0, count)
+
+    def frame(self, left: _MediaInput, left_data: list[int], a: int,
+              right: _MediaInput, right_data: list[int], b: int,
+              layout: _Y4mLayout, frame_bytes: int, weight: int, output: _Y4mSink) -> None:
+        if layout.planes == 4:
+            self._alpha(left, right, a, b, layout, frame_bytes // 4, weight, output)
+            return
+        bits: int = 8 * layout.bytes_per_sample
+        right_at: int = self.base + _MIX_BLOCK
+        target: int = self.result.address
+        empty: list[int] = []
+        for start in range(0, frame_bytes, _MIX_BLOCK):
+            count: int = min(_MIX_BLOCK, frame_bytes - start)
+            left.copy_to(self.base, a + start, count)
+            right.copy_to(right_at, b + start, count)
+            _blend_words(self.base, right_at, target, count, bits, weight)
+            output.span(self.result, empty, 0, count)
+
+
+def _write_y4m_transition(a: int, a_size: int, b: int, b_size: int, output: int, buffer: int,
+                          options: Y4mTransition, read: Callable[[int, int, int, int], None],
+                          write: Callable[[int, int, int], None]) -> None:
+    heads: int = buffer + 3 * _COPY_BYTES
+    left: _PagedMediaInput = _PagedMediaInput(a, a_size, buffer, read, _COPY_BYTES)
+    right: _PagedMediaInput = _PagedMediaInput(b, b_size, buffer + _COPY_BYTES, read, _COPY_BYTES)
+    left_headers: _PagedMediaInput = _PagedMediaInput(a, a_size, heads, read, _Y4M_HEADER_BYTES)
+    right_headers: _PagedMediaInput = _PagedMediaInput(b, b_size, heads + _Y4M_HEADER_BYTES, read, _Y4M_HEADER_BYTES)
+    sink: _FileY4mSink = _FileY4mSink(output, buffer + 2 * _COPY_BYTES, write)
+    blender: _PackedY4mBlend = _PackedY4mBlend(heads + 2 * _Y4M_HEADER_BYTES)
+    empty: list[int] = []
+    _run_transition(left_headers, left, empty, right_headers, right, empty, options, sink, blender)
+    sink.flush()

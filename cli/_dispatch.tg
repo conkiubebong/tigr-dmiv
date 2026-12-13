@@ -10,6 +10,7 @@ from dmiv._screencap import decode_android_screencap
 from dmiv._search import ImageMatch, ImageSearchOptions, find_image_template, grayscale_image
 from dmiv._transforms import ImageRaster, crop_image, resize_image_area
 from dmiv._y4m_edit import Y4mEdit
+from dmiv._y4m_transition import Y4mTransition
 from dmiv._ts_pes import MpegTsPesIndex, MpegTsPesPacket
 from dmiv._ts_psi import MpegTsProgram, MpegTsTrack
 
@@ -45,6 +46,7 @@ _TS_PES: int = 28
 _REMUX_TS: int = 29
 _HLS_VOD: int = 30
 _REMUX_MP4: int = 31
+_Y4M_TRANSITION: int = 32
 
 def first_argument(args: list[str]) -> int:
     # Source runs and native Windows builds include an executable slot.
@@ -87,6 +89,8 @@ def command(args: list[str], first: int) -> int:
         print("       dmiv avc-decode INPUT TRACK OUTPUT FPS_NUM FPS_DEN")
         print("       dmiv flac-decode INPUT OUTPUT")
         print("       dmiv y4m-edit INPUT OUTPUT [--crop X Y WIDTH HEIGHT] [--trim START COUNT] [--flip-v]")
+        print("       dmiv y4m-transition FIRST SECOND OUTPUT --frames COUNT [--start FRAME]")
+        print("                           [--type fade|wipe-left|wipe-right|wipe-up|wipe-down]")
         print("       dmiv remux-mkv INPUT OUTPUT [--media-clock]")
         print("Inspect JPEG, PNG, GIF, TIFF, BMP, WAVE, FLAC, MP4, MOV, Matroska or WebM and write JSON.")
         print("Move an unfragmented MP4 movie box before its media data.")
@@ -164,6 +168,8 @@ def command(args: list[str], first: int) -> int:
         return _AVC_DECODE
     if len(args) >= first + 3 and args[first] == "y4m-edit":
         return _Y4M_EDIT
+    if len(args) >= first + 4 and args[first] == "y4m-transition":
+        return _Y4M_TRANSITION
     if len(args) == first + 3 and args[first] == "flac-decode":
         return _FLAC_DECODE
     if args[first] == "h264-encode" and (len(args) == first + 3 or len(args) == first + 5):
@@ -643,6 +649,30 @@ def h264_keyint(args: list[str], first: int) -> int:
     return _parse_index(args[first + 4], "H.264 keyframe interval")
 
 
+def y4m_transition_options(args: list[str], first: int) -> Y4mTransition:
+    options: Y4mTransition = Y4mTransition(-1)
+    position: int = first + 4
+    has_effect: bool = False
+    while position < len(args):
+        if position + 1 == len(args):
+            raise ValueError("missing Y4M transition option value")
+        name: str = args[position]
+        value: str = args[position + 1]
+        if name == "--frames" and options.frames < 0:
+            options.frames = _parse_index(value, "Y4M transition overlap")
+        elif name == "--start" and options.start < 0:
+            options.start = _parse_index(value, "Y4M transition start frame")
+        elif name == "--type" and not has_effect:
+            options.effect = value
+            has_effect = True
+        else:
+            raise ValueError("invalid or duplicate Y4M transition option")
+        position += 2
+    if options.frames < 0:
+        raise ValueError("Y4M transition requires --frames")
+    return options
+
+
 def run_cli(args: list[str], relocate: Callable[[str, str], None],
             export_image: Callable[[str, str], None], packets: Callable[[str, int], None],
             export_avc: Callable[[str, int, str], None], export_jpeg: Callable[[str, str, str, str], None],
@@ -657,7 +687,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             edit_y4m: Callable[[str, str, Y4mEdit], None], decode_flac: Callable[[str, str], None],
             encode_h264: Callable[[str, str, int], None], inspect_ts: Callable[[str, int, bool], None],
             export_ts: Callable[[str, int, str], None], remux_ts: Callable[[str, str], None],
-            package_hls: Callable[[str, str, int], None], remux_mp4: Callable[[str, str, int], None]) -> int:
+            package_hls: Callable[[str, str, int], None], remux_mp4: Callable[[str, str, int], None],
+            join_y4m: Callable[[str, str, str, Y4mTransition], None]) -> int:
     first: int = first_argument(args)
     action: int = command(args, first)
     if action == _HELP:
@@ -709,6 +740,9 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
         elif action == _Y4M_EDIT:
             edit: Y4mEdit = y4m_edit_options(args, first)
             edit_y4m(args[first + 1], args[first + 2], edit)
+        elif action == _Y4M_TRANSITION:
+            transition: Y4mTransition = y4m_transition_options(args, first)
+            join_y4m(args[first + 1], args[first + 2], args[first + 3], transition)
         elif action == _FLAC_DECODE:
             decode_flac(args[first + 1], args[first + 2])
         elif action == _H264_ENCODE:

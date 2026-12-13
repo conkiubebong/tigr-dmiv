@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import sys
+from dmiv import Y4mTransition, y4m_transition
+
+
+def _append_line(data: list[int], line: str) -> None:
+    for i in range(len(line)):
+        data.append(ord(line[i]))
+
+
+def _clip(value: int, tagged: bool) -> list[int]:
+    data: list[int] = []
+    _append_line(data, "YUV4MPEG2 W2 H1 F24:1 Ip Cmono\n")
+    for i in range(4):
+        marker: str = "FRAME Xsource=test\n" if tagged else "FRAME\n"
+        _append_line(data, marker)
+        data.append(value + i)
+        data.append(255 - value - i)
+    return data
+
+
+def _render(a: list[int], b: list[int], wanted: list[int], overlap: Y4mTransition) -> None:
+    output: list[int] = y4m_transition(a, b, overlap)
+    assert len(output) == len(wanted)
+    for i in range(len(wanted)):
+        assert output[i] == wanted[i]
+
+
+def _cap(a: list[int], b: list[int], overlap: Y4mTransition) -> None:
+    rejected: bool = False
+    try:
+        short: list[int] = y4m_transition(a, b, overlap, max_output=50)
+    except ValueError:
+        rejected = True
+    assert rejected
+
+
+def _expected(tagged: bool) -> list[int]:
+    result: list[int] = []
+    _append_line(result, "YUV4MPEG2 W2 H1 F24:1 Ip Cmono\n")
+    values: list[int] = [10, 11, 12, 52, 92, 93]
+    for i in range(len(values)):
+        marker: str = "FRAME Xsource=test\n" if tagged and i != 3 else "FRAME\n"
+        _append_line(result, marker)
+        result.append(values[i])
+        result.append(255 - values[i])
+    return result
+
+
+def _run(args: list[str]) -> None:
+    tagged: bool = False
+    count: int = 0
+    if len(args) >= 3:
+        count = int(args[len(args) - 2])
+        tagged = args[len(args) - 1] == "tagged"
+    first: list[int] = _clip(10, tagged)
+    second: list[int] = _clip(90, tagged)
+    overlap: Y4mTransition = Y4mTransition(2)
+    if count < 0:
+        for i in range(-count):
+            _cap(first, second, overlap)
+    else:
+        expected: list[int] = _expected(tagged)
+        for j in range(count + 1):
+            _render(first, second, expected, overlap)
+    print("PASS Y4M public transition API")
+
+
+_run(sys.argv)

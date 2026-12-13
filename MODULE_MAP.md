@@ -47,6 +47,8 @@
 | `dmiv/_h264_encode.tg`, `dmiv/_h264_encode_bits.tg` | Lossless AVC sequence syntax, PCM macroblocks, zero-motion skips and Annex B packing |
 | `dmiv/_h264_encode_stream.tg` | Bounded source and reference pages and native block output for AVC |
 | `dmiv/_y4m_edit.tg` | YUV4MPEG2 headers, frame-range selection, planar crop and vertical flip |
+| `dmiv/_y4m_transition.tg`, `dmiv/_y4m_blend.tg` | Two-clip overlap timing, cuts, directional wipes and portable dissolves |
+| `dmiv/_y4m_transition_stream.tg` | Bounded native I/O, packed sample blending and straight-alpha dissolves |
 | `dmiv/_y4m_output.tg`, `dmiv/_y4m_stream.tg` | Buffered and block-based YUV4MPEG2 output used by the editor and AVC decoder |
 | `dmiv/_vendor/h264/` | Tigr H.264 decoder snapshot |
 | `dmiv/_stream.tg` | Seekable metadata and bounded payload copy for fast-start, AVC extraction and Matroska remux |
@@ -74,6 +76,7 @@
 | `tests/mpegts_smoke.py`, `tests/mpegts_api.tg` | MPEG-TS and M2TS framing, split headers, clocks, output budgets, FFmpeg and FFprobe comparisons |
 | `tests/remux_ts_smoke.py` | MPEG-TS remux framing, selected sample clocks, AAC and video parity, sparse offsets and publication |
 | `tests/remux_mp4_smoke.py`, `tests/remux_mp4_api.tg` | TS-to-MP4 clock wrap, sample tables, decoder parity, budgets and publication |
+| `tests/y4m_transition_smoke.py`, `tests/y4m_transition_api.tg` | Transition placement, sample and alpha oracles, FFmpeg parity, budgets and publication |
 | `tests/hls_vod_smoke.py`, `tests/hls_api.tg` | HLS byte ranges, program clocks, playback, output budgets and native publication |
 | `tests/faststart_ffmpeg.py` | External packet, time-base and timestamp comparison |
 | `tests/mp4_packets_smoke.py`, `tests/mp4_avc_smoke.py` | Packet spans, tables, AVC framing and malformed input checks |

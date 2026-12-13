@@ -32,6 +32,7 @@ daomai build --release --strict --path . cli/linux.tg -o out/dmiv
 ./out/dmiv avc-decode movie.mp4 0 video.y4m 30000 1001
 ./out/dmiv flac-decode recording.flac recording.wav
 ./out/dmiv y4m-edit video.y4m clip.y4m --trim 24 48 --crop 32 16 640 360 --flip-v
+./out/dmiv y4m-transition first.y4m second.y4m joined.y4m --frames 24
 ./out/dmiv h264-encode clip.y4m clip.h264 --keyint 60
 ./out/dmiv h264-decode video.h264 video-30fps.y4m 30 1
 daomai run --path . tests/probe.tg
@@ -163,6 +164,34 @@ The editor handles 8-bit 4:2:0, 4:1:1, 4:2:2, 4:4:4, 4:4:4 with alpha and monoch
 Windows and Linux x64 use 1 MiB input and output spans and a 4 KiB header page. They skip image planes outside the requested range and publish the completed output exclusively. The portable CLI and public `y4m_edit(data, Y4mEdit(...), max_output=67108864)` buffer the output. All-zero crop coordinates and dimensions in the API keep the full frame. An API frame count of zero keeps every frame from `first_frame` through end of input.
 
 The x64 Windows and Linux builds index movie and fragment metadata and reuse one 1 MiB I/O buffer for extraction. They publish the output without replacing existing files. These builds cap `moov` and each `moof` at 64 MiB. The portable build on macOS and Android loads the whole input and output in memory. Use separate destinations for concurrent portable writers.
+
+### Y4M cuts, dissolves and directional wipes
+
+`dmiv y4m-transition FIRST SECOND OUTPUT --frames COUNT [--start FRAME] [--type EFFECT]`
+joins two progressive clips. The default `fade` starts at the last
+`COUNT` frames of the first clip. Use `--start` to pick a zero-based
+position in the first clip and discard its tail after the overlap.
+Zero overlap frames makes a hard cut. The first frame in an overlap is
+the original first-clip frame. The first untouched second-clip frame
+follows the overlap when it exists.
+
+Available wipes are `wipe-left`, `wipe-right`, `wipe-up` and
+`wipe-down`. Their names give the direction of the moving boundary.
+Wipes copy existing samples and place the boundary on each plane's
+sample grid. Dissolve weights are rounded to increments of 1/256 for
+8-bit samples and 1/65,536 for higher depths. Samples are blended in the
+stored color space and rounded down. Straight-alpha 4:4:4 input uses
+alpha-weighted colors so fully transparent pixels contribute no color.
+Frame tags on copied frames are preserved. Newly blended or wiped frames
+use a plain frame marker. [YUV4MPEG2 format](https://manpages.debian.org/trixie/mjpegtools/yuv4mpeg.5.en.html)
+
+Inputs require matching dimensions, subsampling, chroma siting, bit depth,
+color range and pixel aspect ratio, plus an explicit matching frame rate.
+Windows and Linux x64 use bounded block I/O and publish the destination
+exclusively. The portable CLI buffers its output up to 64 MiB. The public
+function `y4m_transition(left, right, Y4mTransition(frames, start=-1, effect="fade"), max_output=67108864)`
+returns an owned Y4M byte list. Invalid inputs, ranges and output budgets
+raise `ValueError`.
 
 ## Matroska and WebM packets
 

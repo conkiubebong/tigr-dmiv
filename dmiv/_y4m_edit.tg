@@ -76,6 +76,7 @@ class _Y4mLayout:
     chroma_location: int
     color_range: int
     bytes_per_sample: int
+    sample_depth: int
     chroma_x: int
     chroma_y: int
     planes: int
@@ -93,6 +94,7 @@ class _Y4mLayout:
         self.chroma_location = -1
         self.color_range = -1
         self.bytes_per_sample = 1
+        self.sample_depth = 8
         self.chroma_x = 1
         self.chroma_y = 1
         self.planes = 3
@@ -178,9 +180,11 @@ class _Y4mLayout:
             color = "444"
         elif color.startswith("mono") and len(color) > 4 and _extended_depth(color[4:len(color)]):
             self.bytes_per_sample = 2
+            self.sample_depth = _integer(color[4:len(color)])
             color = "mono"
         elif len(color) >= 5 and color[3] == "p" and _extended_depth(color[4:len(color)]):
             self.bytes_per_sample = 2
+            self.sample_depth = _integer(color[4:len(color)])
             color = color[0:3]
         if color == "420":
             self.chroma_x = 2
