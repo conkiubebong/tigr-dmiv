@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  TIGR_REVISION: bcbd23ca0c2b2e5cfebd414265d4e2b57bbd9fc6
+  TIGR_REVISION: c3ab3b321e2b3c69a393f5aeec960bdd77c1e61f
 
 jobs:
   build:

@@ -111,6 +111,25 @@ def _rounded_pcm(sum_weights: int, lower: int, upper: int) -> int:
     return min(upper, max(lower, value))
 
 
+def _dot_pcm(samples: list[int], weights: list[int], sample_start: int, weight_start: int, count: int) -> int:
+    total: i64 = i64(0)
+    for i in range(count):
+        sample: i64 = i64(samples[sample_start + i])
+        weight: i64 = i64(weights[weight_start + i])
+        total = total.wrapping_add(sample.wrapping_mul(weight))
+    return int(total)
+
+
+def _resample_mono_twice(samples: list[int], weights: list[int], output: list[int],
+                         count: int, taps: int, lower: int, upper: int) -> None:
+    # Both phases use the same source window. Every output block begins
+    # on phase zero and contains an even number of frames.
+    for first in range(count // 2):
+        at: int = first * 2
+        output[at] = _rounded_pcm(_dot_pcm(samples, weights, first, 0, taps), lower, upper)
+        output[at + 1] = _rounded_pcm(_dot_pcm(samples, weights, first, taps, taps), lower, upper)
+
+
 def _resample_frame(samples: list[int], weights: list[int], output: list[int],
                     base: int, at: int, start: int, taps: int, channels: int,
                     lower: int, upper: int) -> None:
@@ -128,6 +147,9 @@ def _resample_frame(samples: list[int], weights: list[int], output: list[int],
             source += 2
         output[at] = _rounded_pcm(int(left), lower, upper)
         output[at + 1] = _rounded_pcm(int(right), lower, upper)
+        return
+    if channels == 1:
+        output[at] = _rounded_pcm(_dot_pcm(samples, weights, base, start, taps), lower, upper)
         return
     for channel in range(channels):
         cursor: int = base + channel

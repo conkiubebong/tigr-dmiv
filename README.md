@@ -5,7 +5,7 @@ DaoMai Image & Video is an independently developed multimedia toolkit written in
 ## Install the module
 
 On Windows x64 and Linux x64, install the package in a project with DaoMai.
-Use `daomai install tigr-dmiv-0.1.0` to pin the initial release.
+Use `daomai install tigr-dmiv-0.1.1` to pin this release.
 
 ```sh
 daomai install tigr-dmiv
@@ -41,7 +41,7 @@ from a terminal. Use `.\dmiv.exe --help` from PowerShell. See the
 ## Build and use
 
 The native build workflow bootstraps the cross-compiler with DaoMai 0.2.6
-and pins the compiler source at `bcbd23c`. From the checkout, run:
+and pins the compiler source at `c3ab3b3`. From the checkout, run:
 
 ```sh
 daomai run --path . cli/main.tg -- probe sample.mp4
@@ -227,6 +227,11 @@ Nyquist frequency. It extends the first and last sample at the boundaries,
 rounds to the nearest integer with half ties away from zero, and clips to valid
 PCM range. Output dithering, float PCM and dynamic clock correction are
 outside this interface.
+
+Mono resampling uses wrapping 64-bit dot products internally. The bundled
+x64 builds check each span before processing its taps in groups of eight.
+At an exact 2× rate, the two output phases use the same input window.
+These paths preserve the Q30 sample results.
 
 Windows and Linux x64 stream fixed blocks, switch to RF64 when needed and
 publish to a new destination exclusively. The public

@@ -3,7 +3,7 @@
 
 from ._media_input import _MediaInput
 from ._pcm_wave import _MAX_BUFFERED_WAVE_BYTES, _WaveLayout, _wave_header
-from ._resample_filter import _ResampleFilter, _resample_frame
+from ._resample_filter import _ResampleFilter, _resample_frame, _resample_mono_twice
 from ._wave_input import _WaveClip, _stage_wave_clip
 
 _RESAMPLE_BLOCK: int = 512
@@ -147,6 +147,10 @@ def _resample_pcm(data: list[int], dest: list[int], clip: _WaveClip,
     ready.resize(filter.entries)
     shape: list[float] = []
     shape.resize(taps)
+    mono_twice: bool = channels == 1 and numerator == 1 and denominator == 2 and block % 2 == 0
+    if mono_twice:
+        if not filter.fill(0, 0, shape, weights) or not filter.fill(1, taps, shape, weights):
+            return False
     center: int = 0
     fraction: int = 0
     full_step: int = numerator // denominator
@@ -163,23 +167,27 @@ def _resample_pcm(data: list[int], dest: list[int], clip: _WaveClip,
         if not io.load(data, clip.payload + read_at * stride, available, src, samples, prefix):
             return False
         _edge_pad(samples, channels, available * channels, prefix, window * channels)
-        origin: int = center
-        for frame in range(count):
-            phase: int = fraction
-            if approximate:
-                phase = (fraction * phases + denominator // 2) // denominator
-            coeff: int = phase * taps
-            if ready[phase] == 0:
-                if not filter.fill(phase, coeff, shape, weights):
-                    return False
-                ready[phase] = 1
-            _resample_frame(samples, weights, output, (center - origin) * channels, frame * channels,
-                            coeff, taps, channels, lower, upper)
-            center += full_step
-            fraction += phase_step
-            if fraction >= denominator:
-                fraction -= denominator
-                center += 1
+        if mono_twice:
+            _resample_mono_twice(samples, weights, output, count, taps, lower, upper)
+            center += count // 2
+        else:
+            origin: int = center
+            for frame in range(count):
+                phase: int = fraction
+                if approximate:
+                    phase = (fraction * phases + denominator // 2) // denominator
+                coeff: int = phase * taps
+                if ready[phase] == 0:
+                    if not filter.fill(phase, coeff, shape, weights):
+                        return False
+                    ready[phase] = 1
+                _resample_frame(samples, weights, output, (center - origin) * channels, frame * channels,
+                                coeff, taps, channels, lower, upper)
+                center += full_step
+                fraction += phase_step
+                if fraction >= denominator:
+                    fraction -= denominator
+                    center += 1
         io.emit(output, count, plan.layout, dest)
     return True
 

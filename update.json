@@ -1,6 +1,6 @@
 {
   "name": "tigr-dmiv",
-  "description": "Initial Tigr DMIV release with an installable multimedia module and portable CLI for image codecs, container inspection, stream copy, H.264, FLAC, WAVE, and Y4M.",
+  "description": "Optimized bit-exact mono WAVE resampling on x64, with portable Tigr DMIV module and CLI archives.",
   "imports": [
     "dmiv"
   ],
@@ -18,7 +18,13 @@
       "sha256": "875e0f972b4b151cd095451c46ecf9889eb3170b25ae937e7c5c4258651e7718",
       "date": "2026-12-13",
       "dependencies": {}
+    },
+    "v0.1.1": {
+      "url": "https://github.com/conkiubebong/tigr-dmiv/releases/download/v0.1.1/tigr-dmiv-v0.1.1.zip",
+      "sha256": "5ce8166c738d18cb5e3221d678e00d0e8d38fdf8c7f755ec0f7efe5b4271291e",
+      "date": "2026-12-13",
+      "dependencies": {}
     }
   },
-  "latest": "v0.1.0"
+  "latest": "v0.1.1"
 }

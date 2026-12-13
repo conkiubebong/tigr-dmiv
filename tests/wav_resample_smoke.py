@@ -190,6 +190,10 @@ def verify(binary, root, ffmpeg=None, exclusive=False):
         (4, 24, 2, 3, 48000, 96000, 37),
         (2, 12, 1, 4, 27563, 50011, 307),
         (1, 8, 1, None, 44100, 48000, 1),
+        (2, 16, 1, None, 48000, 96000, 255),
+        (2, 16, 1, None, 48000, 96000, 256),
+        (2, 16, 1, None, 48000, 96000, 257),
+        (4, 32, 1, None, 48000, 96000, 262),
     )
     for i, (width, depth, channels, mask, src, dst, count) in enumerate(specifications):
         seed = random.Random(881 + i)
