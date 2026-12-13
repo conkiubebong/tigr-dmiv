@@ -27,6 +27,7 @@ daomai build --release --strict --path . cli/linux.tg -o out/dmiv
 ./out/dmiv ts-pes broadcast.ts 512
 ./out/dmiv ts-extract broadcast.ts 512 video.h264
 ./out/dmiv remux-ts movie.mp4 broadcast.ts
+./out/dmiv hls-vod movie.mp4 movie.m3u8 --segment-ms 2000
 ./out/dmiv avc-decode movie.mp4 0 video.y4m 30000 1001
 ./out/dmiv flac-decode recording.flac recording.wav
 ./out/dmiv y4m-edit video.y4m clip.y4m --trim 24 48 --crop 32 16 640 360 --flip-v
@@ -88,6 +89,7 @@ Build with the checkout on the import path or place the complete `dmiv/` directo
 - `mpegts_pes_packets(data, pid, max_packets=1048576)` returns a `MpegTsPesIndex` with `packet_count()` and `packet(index)`. Each `MpegTsPesPacket` records the packet's transport sync offset, elementary byte count and raw 33-bit PTS and DTS at 90 kHz. Absent timestamps are −1.
 - `mpegts_extract(data, pid, max_output=67108864)` returns compressed elementary bytes for one PID. The three MPEG-TS readers accept 188-, 192- and 204-byte packets and reject malformed selected structures or exceeded budgets with `ValueError`.
 - `mp4_to_mpegts(data, max_output=67108864)` remuxes local MP4/MOV bytes into a single program with 188-byte packets. It returns a new byte list and accepts conventional, fragmented and hybrid input with supported AVC, HEVC and AAC-LC tracks.
+- `mp4_to_hls_vod(data, media_name, segment_ms=6000, max_media=67108864)` returns an owned `HlsVod` with byte lists `playlist` and `media`. Supply the filename of the MPEG-TS resource through `media_name`. The API encodes it as a relative URI and raises `ValueError` for unsupported sources, invalid names or exceeded output budgets.
 - `mp4_to_matroska(data, media_clock=False, max_output=134217728)` returns a new Matroska byte list from supported video, AAC-LC, Opus and FLAC tracks. It borrows the MP4/MOV input and raises `ValueError` on unsupported structures or exhausted budgets.
 
 WAVE duration is derived for basic PCM, extensible integer PCM and IEEE float. Native FLAC probing reads sample rate, channels, bit depth and the declared sample count. ISO BMFF reports media-clock duration from track headers. Reported track duration omits edit-list effects and fragment durations. JPEG and PNG probe output contains an `image` object with the fields above. PNG probing validates the signature and IHDR without decoding pixels. See the [capability matrix](CAPABILITIES.md) for supported operations and verification.
@@ -209,6 +211,25 @@ rotation, arbitrary edits and gapless audio trim metadata are outside the
 conversion. Windows and Linux x64 index the source and write bounded
 blocks with exclusive publication. The other targets use full-file I/O
 with a 64 MiB output budget. [MPEG-2 Systems](https://www.itu.int/rec/T-REC-H.222.0/)
+
+### Package HLS video on demand
+
+`dmiv hls-vod movie.mp4 movie.m3u8 --segment-ms 2000` writes the playlist
+and `movie.m3u8.ts` for local MP4/MOV with supported AVC, HEVC or AAC-LC.
+The playlist uses HLS version 4 byte ranges into the single MPEG-TS resource.
+The segment target defaults to 6,000 milliseconds. A video segment starts
+on a closed IDR with usable parameter sets. Actual durations follow those
+keyframes, so a long GOP can produce a longer segment. Audio-only output
+starts segments on AAC frame boundaries. Each range starts with a PAT and
+PMT, and transport clocks and counters continue across ranges. The writer
+copies complete coded access units without encoding them. [RFC 8216](https://www.rfc-editor.org/rfc/rfc8216.html#section-3.2)
+
+To play the package over HTTP, serve both files from the same directory and
+enable byte-range requests for the TS resource. Windows and Linux x64 use
+bounded I/O, create both files before publication, and publish the media
+before the playlist. Use unused paths for both files. A late external
+playlist conflict can leave a complete TS file at its destination. The
+portable CLI buffers the media resource with a 64 MiB output limit.
 
 ## Remux MP4 or MOV to Matroska
 

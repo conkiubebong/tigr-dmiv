@@ -1,0 +1,299 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._media_input import _MediaInput
+from ._mkv_timeline import _clock_sum
+from ._mp4 import _MAX_MP4_PACKETS
+from ._mp4_fragments import _FragmentState
+from ._mp4_packets import Mp4Packet, Mp4PacketIndex, _MAX_CLOCK
+from ._mp4_ts_format import _TS_VIDEO_CLOCK, _TsMuxTrack, _read_memory_ts_tracks, _ts_decode_time, _ts_rescale
+from ._ts_mux import _TsMuxBuffers, _TsMuxTimeline, _prepare_ts_timeline, _ts_nal_length, _ts_presentation_time
+from ._ts_mux import _write_ts_range
+from ._ts_mux_packet import _TsWire, _mux_pat, _mux_pmt
+from ._ts_packets import _TS_PACKET
+from ._y4m_output import _Y4mSink
+
+
+class HlsVod:
+    """Owned HLS playlist bytes and the MPEG-TS resource they describe."""
+    playlist: list[int]
+    media: list[int]
+
+    def __init__(self, playlist: list[int], media: list[int]) -> None:
+        self.playlist = playlist
+        self.media = media
+
+
+def _hex_digit(nibble: int) -> int:
+    return 48 + nibble if nibble < 10 else 55 + nibble
+
+
+def _hls_uri(media_name: str) -> list[int]:
+    if len(media_name) == 0 or media_name == "." or media_name == "..":
+        raise ValueError("HLS media name must be a relative filename")
+    octets: list[u8] = media_name.encode_utf8z()
+    result: list[int] = []
+    for i in range(len(octets) - 1):
+        value: int = int(octets[i])
+        if value == 0 or value == 47 or value == 92:
+            raise ValueError("HLS media name must be a relative filename")
+        if (48 <= value and value <= 57) or (65 <= value and value <= 90) or (97 <= value and value <= 122) \
+                or value == 45 or value == 46 or value == 95 or value == 126:
+            result.append(value)
+        else:
+            result.append(37)
+            result.append(_hex_digit(value >> 4))
+            result.append(_hex_digit(value & 15))
+    return result
+
+
+def _hls_ticks(segment_ms: int) -> int:
+    if segment_ms <= 0 or segment_ms > _MAX_CLOCK // 90:
+        raise ValueError("HLS segment time must be a positive supported millisecond count")
+    return segment_ms * 90
+
+
+class _HlsExtent:
+    first: int
+    end: int
+
+    def __init__(self) -> None:
+        self.first = _MAX_CLOCK
+        self.end = -_MAX_CLOCK
+
+
+def _hls_track_extent(track: _TsMuxTrack, index: Mp4PacketIndex, extent: _HlsExtent) -> None:
+    last_duration: int = 0
+    audio_duration: int = _ts_rescale(1024, track.sample_rate) if track.stream_type == 15 else 0
+    for i in range(len(index.packets)):
+        sample: Mp4Packet = index.packets[i]
+        pts: int = _ts_presentation_time(track, index, sample)
+        extent.first = min(extent.first, pts)
+        duration: int = audio_duration
+        if track.stream_type != 15:
+            ticks: int = sample.duration
+            if ticks == 0 and i + 1 < len(index.packets):
+                ticks = index.packets[i + 1].dts - sample.dts
+            duration = _ts_rescale(ticks, index.timescale) if ticks > 0 else last_duration
+        if duration > 0:
+            last_duration = duration
+        if i + 1 == len(index.packets) and duration <= 0:
+            raise ValueError("HLS requires a positive final sample duration")
+        extent.end = max(extent.end, _clock_sum(pts, duration))
+
+
+def _is_idr(source: _MediaInput, data: list[int], track: _TsMuxTrack, sample: Mp4Packet) -> bool:
+    if not sample.sync:
+        return False
+    at: int = sample.offset
+    end: int = at + sample.size
+    width: int = track.length_bytes
+    inband: int = 0
+    while at < end:
+        size: int = _ts_nal_length(source, data, at, end, width)
+        at += width
+        header: int = source.octet(data, at)
+        if track.stream_type == 27:
+            kind: int = header & 31
+            if kind == 7:
+                inband |= 1
+            elif kind == 8:
+                inband |= 2
+            elif kind >= 1 and kind <= 5:
+                return kind == 5 and (track.repeat_sets or inband == 3)
+        else:
+            kind: int = (header >> 1) & 63
+            if size < 2:
+                raise ValueError("HLS remux encountered a truncated HEVC NAL header")
+            if kind >= 32 and kind <= 34:
+                inband |= 1 << (kind - 32)
+            elif kind <= 31:
+                return (kind == 19 or kind == 20) and (track.repeat_sets or inband == 7)
+        at += size
+    return False
+
+
+def _closed_hls_start(source: _MediaInput, data: list[int], track: _TsMuxTrack,
+                      index: Mp4PacketIndex, position: int, pts: int) -> bool:
+    if track.stream_type == 15:
+        return True
+    if not _is_idr(source, data, track, index.packets[position]):
+        return False
+    # HEVC IDR_W_RADL can have leading pictures. A boundary here requires
+    # that the initial GOP has no pictures presented ahead of its IDR.
+    for i in range(position + 1, len(index.packets)):
+        sample: Mp4Packet = index.packets[i]
+        if _ts_presentation_time(track, index, sample) < pts:
+            return False
+        if _is_idr(source, data, track, sample):
+            break
+    return True
+
+
+def _next_hls_cut(source: _MediaInput, data: list[int], track: _TsMuxTrack,
+                   index: Mp4PacketIndex, start: int, target: int) -> int:
+    initial: Mp4Packet = index.packets[start]
+    anchor: int = _ts_presentation_time(track, index, initial)
+    initial_dts: int = _ts_decode_time(track, index, initial)
+    latest: int = anchor
+    for i in range(start + 1, len(index.packets)):
+        sample: Mp4Packet = index.packets[i]
+        pts: int = _ts_presentation_time(track, index, sample)
+        if pts > latest and _clock_sum(pts, -anchor) >= target \
+                and _ts_decode_time(track, index, sample) > initial_dts:
+            if _closed_hls_start(source, data, track, index, i, pts):
+                return i
+        latest = max(latest, pts)
+    return len(index.packets)
+
+
+def _hls_limits(tracks: list[_TsMuxTrack], indexes: list[Mp4PacketIndex], limits: list[int],
+                primary: int, cut: int, cut_pts: int, last: bool) -> None:
+    for i in range(len(tracks)):
+        index: Mp4PacketIndex = indexes[i]
+        if last:
+            limits[i] = len(index.packets)
+        elif i == primary:
+            limits[i] = cut
+        else:
+            track: _TsMuxTrack = tracks[i]
+            stop: int = track.cursor
+            while stop < len(index.packets):
+                sample: Mp4Packet = index.packets[stop]
+                if _ts_presentation_time(track, index, sample) >= cut_pts:
+                    break
+                stop += 1
+            limits[i] = stop
+
+
+def _mux_hls_ranges(video: _MediaInput, audio: _MediaInput, data: list[int], tracks: list[_TsMuxTrack],
+                     indexes: list[Mp4PacketIndex], sink: _Y4mSink, sets: list[int], interval: int,
+                     ranges: list[int]) -> None:
+    pids: list[int] = []
+    types: list[int] = []
+    timeline: _TsMuxTimeline = _prepare_ts_timeline(tracks, indexes, pids, types)
+    main: _TsMuxTrack = tracks[timeline.primary]
+    primary: Mp4PacketIndex = indexes[timeline.primary]
+    start_pts: int = _ts_presentation_time(main, primary, primary.packets[0])
+    if not _closed_hls_start(video, data, main, primary, 0, start_pts):
+        raise ValueError("HLS video must begin with a closed IDR and usable parameter sets")
+    extent: _HlsExtent = _HlsExtent()
+    for i in range(len(tracks)):
+        _hls_track_extent(tracks[i], indexes[i], extent)
+    pat: list[int] = _mux_pat()
+    pmt: list[int] = _mux_pmt(pids, types, timeline.pcr_pid)
+    scratch: _TsMuxBuffers = _TsMuxBuffers()
+    # Segment starts already carry the full program tables. Repeat between
+    # starts at 500 ms to limit transport overhead on low-bitrate audio.
+    wire: _TsWire = _TsWire(45000)
+    limits: list[int] = []
+    limits.resize(len(tracks))
+    segment_pts: int = extent.first
+    segment_pcr: int = 0
+    while main.cursor < len(primary.packets) and not sink.over_budget:
+        cut: int = _next_hls_cut(video, data, main, primary, main.cursor, interval)
+        last: bool = cut == len(primary.packets)
+        cut_pts: int = extent.end
+        next_pcr: int = -1
+        if not last:
+            next_sample: Mp4Packet = primary.packets[cut]
+            cut_pts = _ts_presentation_time(main, primary, next_sample)
+            next_pcr = _clock_sum(_ts_decode_time(main, primary, next_sample), -timeline.first)
+        _hls_limits(tracks, indexes, limits, timeline.primary, cut, cut_pts, last)
+        first_byte: int = sink.used
+        wire.segment_header(scratch.packet, scratch.counters, pat, pmt, timeline.pcr_pid, segment_pcr, sink)
+        # Presentation-aligned audio can follow the DTS of the next IDR.
+        # Leave room for that IDR's next segment PCR on the same clock.
+        max_pcr: int = next_pcr - 1 if not last else -1
+        _write_ts_range(video, audio, data, tracks, indexes, sink, sets, timeline, pat, pmt, scratch, wire,
+                        limits, max_pcr)
+        if not last:
+            wire.segment_tail(scratch.packet, scratch.counters, timeline.pcr_pid, next_pcr, sink)
+        if sink.over_budget:
+            return
+        length: int = sink.used - first_byte
+        duration: int = _clock_sum(cut_pts, -segment_pts)
+        if length < 4 * _TS_PACKET or duration <= 0:
+            raise ValueError("HLS produced an empty or untimed segment")
+        ranges.append(first_byte)
+        ranges.append(length)
+        ranges.append(duration)
+        segment_pts = cut_pts
+        segment_pcr = next_pcr
+
+
+def _write_decimal(sink: _Y4mSink, digits: list[int], value: int, minimum: int = 1) -> None:
+    end: int = len(digits)
+    at: int = end
+    while value > 0 or end - at < minimum:
+        at -= 1
+        digits[at] = 48 + (value % 10)
+        value //= 10
+    sink.append(digits, at, end - at)
+
+
+def _write_hls_playlist(sink: _Y4mSink, ranges: list[int], uri: list[int]) -> None:
+    max_ticks: int = 0
+    for i in range(2, len(ranges), 3):
+        max_ticks = max(max_ticks, ranges[i])
+    duration: int = max_ticks // _TS_VIDEO_CLOCK + (1 if max_ticks % _TS_VIDEO_CLOCK != 0 else 0)
+    digits: list[int] = []
+    digits.resize(20)
+    sink.line("#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-TARGETDURATION:")
+    _write_decimal(sink, digits, duration)
+    sink.line("\n#EXT-X-INDEPENDENT-SEGMENTS\n")
+    for i in range(0, len(ranges), 3):
+        if sink.over_budget:
+            return
+        ticks: int = ranges[i + 2]
+        micros: int = ((ticks % _TS_VIDEO_CLOCK) * 1000000 + _TS_VIDEO_CLOCK // 2) // _TS_VIDEO_CLOCK
+        sink.line("#EXTINF:")
+        _write_decimal(sink, digits, ticks // _TS_VIDEO_CLOCK)
+        sink.line(".")
+        _write_decimal(sink, digits, micros, 6)
+        sink.line(",\n#EXT-X-BYTERANGE:")
+        _write_decimal(sink, digits, ranges[i + 1])
+        sink.line("@")
+        _write_decimal(sink, digits, ranges[i])
+        sink.line("\n")
+        sink.append(uri, 0, len(uri))
+        sink.line("\n")
+    sink.line("#EXT-X-ENDLIST\n")
+
+
+def _buffer_hls(data: list[int], name: str, interval: int, max_media: int, products: list[HlsVod]) -> bool:
+    uri: list[int] = _hls_uri(name)
+    fragments: _FragmentState = _FragmentState(_MAX_MP4_PACKETS)
+    sets: list[int] = []
+    tracks: list[_TsMuxTrack] = _read_memory_ts_tracks(data, fragments, sets)
+    source: _MediaInput = _MediaInput(len(data))
+    media: _Y4mSink = _Y4mSink(max_media, "HLS media exceeds its output budget", True)
+    ranges: list[int] = []
+    _mux_hls_ranges(source, source, data, tracks, fragments.indexes, media, sets, interval, ranges)
+    playlist: _Y4mSink = _Y4mSink(67108864, "HLS playlist exceeds its output budget", True)
+    if not media.over_budget:
+        _write_hls_playlist(playlist, ranges, uri)
+    if media.over_budget or playlist.over_budget:
+        return False
+    playlist_bytes: list[int] = playlist.take()
+    media_bytes: list[int] = media.take()
+    result: HlsVod = HlsVod(playlist_bytes, media_bytes)
+    products.append(result)
+    return True
+
+
+def mp4_to_hls_vod(data: list[int], media_name: str, segment_ms: int = 6000,
+                   max_media: int = 67108864) -> HlsVod:
+    """Package local AVC, HEVC and AAC-LC MP4/MOV as HLS VOD and one TS file.
+
+    Media ranges start at closed video IDRs or AAC frame boundaries.
+    The media_name argument supplies the basename used in the playlist.
+    Timestamps and coded access units stay on the same transport timeline.
+    Unsupported sources and exceeded output budgets raise ValueError.
+    """
+    interval: int = _hls_ticks(segment_ms)
+    if max_media < 4 * _TS_PACKET:
+        raise ValueError("HLS media budget is too small for a program")
+    # Release the partial output and packet indexes before reporting a cap.
+    products: list[HlsVod] = []
+    if not _buffer_hls(data, media_name, interval, max_media, products):
+        raise ValueError("HLS package exceeds its output budget")
+    return products.pop()

@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-from ._bmff import _Layout
 from ._media_input import _MediaInput
-from ._mp4 import _MAX_MP4_PACKETS, _memory_demux_layout
-from ._mp4_fragments import _FragmentState, _index_fragment
+from ._mp4 import _MAX_MP4_PACKETS
+from ._mp4_fragments import _FragmentState
 from ._mp4_packets import Mp4Packet, Mp4PacketIndex, _MAX_CLOCK
-from ._mp4_ts_format import _TS_PCR_LEAD, _TsMuxTrack, _mux_track_clock, _read_ts_mux_tracks, _ts_decode_time, _ts_rescale
+from ._mp4_ts_format import _TS_PCR_LEAD, _TsMuxTrack, _mux_track_clock, _read_memory_ts_tracks, _ts_decode_time, _ts_rescale
 from ._mkv_timeline import _clock_sum
 from ._ts_mux_packet import _TS_PMT, _TsWire, _mux_pat, _mux_pmt
 from ._ts_packets import _TS_PACKET
@@ -108,7 +107,7 @@ def _write_adts(scratch: _TsMuxBuffers, track: _TsMuxTrack, size: int) -> None:
 
 
 def _mux_audio_pes(source: _MediaInput, data: list[int], wire: _TsWire, scratch: _TsMuxBuffers,
-                   sink: _Y4mSink, track: _TsMuxTrack, index: Mp4PacketIndex, pts: int) -> int:
+                   sink: _Y4mSink, track: _TsMuxTrack, index: Mp4PacketIndex, pts: int, limit: int) -> int:
     start: int = track.cursor
     first: Mp4Packet = index.packets[start]
     size: int = first.size + 7
@@ -116,7 +115,7 @@ def _mux_audio_pes(source: _MediaInput, data: list[int], wire: _TsWire, scratch:
     frame_duration: int = _ts_rescale(1024, track.sample_rate)
     # ADTS conveys sample count, so a PES can omit the individual timestamps
     # while the source follows the same sample clock. Begin a new PES at gaps.
-    while end < len(index.packets):
+    while end < limit:
         following: Mp4Packet = index.packets[end]
         new_size: int = size + following.size + 7
         if new_size > _AAC_PES_TARGET:
@@ -139,29 +138,45 @@ def _mux_audio_pes(source: _MediaInput, data: list[int], wire: _TsWire, scratch:
     return end
 
 
-def _mux_ts(video_source: _MediaInput, audio_source: _MediaInput, data: list[int], tracks: list[_TsMuxTrack],
-            indexes: list[Mp4PacketIndex], sink: _Y4mSink, sets: list[int]) -> None:
-    pids: list[int] = []
-    types: list[int] = []
-    pcr_pid: int = tracks[0].pid
-    first: int = _MAX_CLOCK
+class _TsMuxTimeline:
+    pcr_pid: int
+    first: int
+    primary: int
+
+    def __init__(self, pid: int) -> None:
+        self.pcr_pid = pid
+        self.first = _MAX_CLOCK
+        self.primary = 0
+
+
+def _prepare_ts_timeline(tracks: list[_TsMuxTrack], indexes: list[Mp4PacketIndex],
+                         pids: list[int], types: list[int]) -> _TsMuxTimeline:
+    timeline: _TsMuxTimeline = _TsMuxTimeline(tracks[0].pid)
     for i in range(len(tracks)):
         track: _TsMuxTrack = tracks[i]
         _mux_track_clock(track, indexes[i])
-        first = min(first, track.next_dts)
+        timeline.first = min(timeline.first, track.next_dts)
         pids.append(track.pid)
         types.append(track.stream_type)
         if track.stream_type != 15:
-            pcr_pid = track.pid
-    pat: list[int] = _mux_pat()
-    pmt: list[int] = _mux_pmt(pids, types, pcr_pid)
-    scratch: _TsMuxBuffers = _TsMuxBuffers()
-    wire: _TsWire = _TsWire()
+            timeline.pcr_pid = track.pid
+            timeline.primary = i
+    return timeline
+
+
+def _ts_presentation_time(track: _TsMuxTrack, index: Mp4PacketIndex, sample: Mp4Packet) -> int:
+    return _clock_sum(_ts_rescale(sample.pts, index.timescale), track.edit_offset)
+
+
+def _write_ts_range(video_source: _MediaInput, audio_source: _MediaInput, data: list[int],
+                     tracks: list[_TsMuxTrack], indexes: list[Mp4PacketIndex], sink: _Y4mSink,
+                     sets: list[int], timeline: _TsMuxTimeline, pat: list[int], pmt: list[int],
+                     scratch: _TsMuxBuffers, wire: _TsWire, limits: list[int], max_pcr: int) -> None:
     while not sink.over_budget:
         chosen: int = -1
         earliest: int = _MAX_CLOCK
         for i in range(len(tracks)):
-            if tracks[i].cursor < len(indexes[i].packets) and (chosen < 0 or tracks[i].next_dts < earliest):
+            if tracks[i].cursor < limits[i] and (chosen < 0 or tracks[i].next_dts < earliest):
                 chosen = i
                 earliest = tracks[i].next_dts
         if chosen < 0:
@@ -169,32 +184,46 @@ def _mux_ts(video_source: _MediaInput, audio_source: _MediaInput, data: list[int
         track_out: _TsMuxTrack = tracks[chosen]
         index: Mp4PacketIndex = indexes[chosen]
         sample: Mp4Packet = index.packets[track_out.cursor]
-        clock: int = _clock_sum(earliest, -first)
+        clock: int = _clock_sum(earliest, -timeline.first)
         dts: int = _clock_sum(clock, _TS_PCR_LEAD)
-        raw_pts: int = _clock_sum(_ts_rescale(sample.pts, index.timescale), track_out.edit_offset)
-        pts: int = _clock_sum(_clock_sum(raw_pts, -first), _TS_PCR_LEAD)
+        raw_pts: int = _ts_presentation_time(track_out, index, sample)
+        pts: int = _clock_sum(_clock_sum(raw_pts, -timeline.first), _TS_PCR_LEAD)
         video: bool = track_out.stream_type != 15
-        wire.tables_and_pcr(scratch.packet, scratch.counters, pat, pmt, pcr_pid,
-                            track_out.pid, clock, video and sample.sync, sink)
+        pcr: int = min(clock, max_pcr) if max_pcr >= 0 else clock
+        wire.tables_and_pcr(scratch.packet, scratch.counters, pat, pmt, timeline.pcr_pid,
+                            track_out.pid, pcr, video and sample.sync, sink)
         if sink.over_budget:
             break
         if video:
             _mux_video_sample(video_source, data, wire, scratch, sink, track_out, sample, pts, dts, sets)
             track_out.cursor += 1
         else:
-            track_out.cursor = _mux_audio_pes(audio_source, data, wire, scratch, sink, track_out, index, pts)
+            track_out.cursor = _mux_audio_pes(audio_source, data, wire, scratch, sink, track_out, index, pts,
+                                              limits[chosen])
         if track_out.cursor < len(index.packets):
             track_out.next_dts = _ts_decode_time(track_out, index, index.packets[track_out.cursor])
 
 
+def _mux_ts(video_source: _MediaInput, audio_source: _MediaInput, data: list[int], tracks: list[_TsMuxTrack],
+            indexes: list[Mp4PacketIndex], sink: _Y4mSink, sets: list[int]) -> None:
+    pids: list[int] = []
+    types: list[int] = []
+    timeline: _TsMuxTimeline = _prepare_ts_timeline(tracks, indexes, pids, types)
+    pat: list[int] = _mux_pat()
+    pmt: list[int] = _mux_pmt(pids, types, timeline.pcr_pid)
+    scratch: _TsMuxBuffers = _TsMuxBuffers()
+    wire: _TsWire = _TsWire()
+    limits: list[int] = []
+    for i in range(len(tracks)):
+        limits.append(len(indexes[i].packets))
+    _write_ts_range(video_source, audio_source, data, tracks, indexes, sink, sets, timeline,
+                    pat, pmt, scratch, wire, limits, -1)
+
+
 def _buffer_mp4_ts(data: list[int], max_output: int) -> list[int]:
-    layout: _Layout = _memory_demux_layout(data)
     fragments: _FragmentState = _FragmentState(_MAX_MP4_PACKETS)
     sets: list[int] = []
-    tracks: list[_TsMuxTrack] = _read_ts_mux_tracks(data, layout.movie.start, layout.movie.end, layout, fragments, sets)
-    for i in range(len(layout.fragment_starts)):
-        at: int = layout.fragment_starts[i]
-        _index_fragment(data, at, layout.fragment_ends[i], at, layout, fragments)
+    tracks: list[_TsMuxTrack] = _read_memory_ts_tracks(data, fragments, sets)
     source: _MediaInput = _MediaInput(len(data))
     sink: _Y4mSink = _Y4mSink(max_output, "MPEG-TS remux exceeds its output budget", True)
     _mux_ts(source, source, data, tracks, fragments.indexes, sink, sets)

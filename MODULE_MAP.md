@@ -14,6 +14,7 @@
 | `dmiv/_ts_pes.tg`, `dmiv/_ts_stream.tg` | PES headers and 90 kHz clocks, elementary payload export and native paged I/O |
 | `dmiv/_mp4_ts_format.tg`, `dmiv/_ts_mux.tg` | MP4 track timing, Annex B video framing, ADTS assembly and decode-order TS remux |
 | `dmiv/_ts_mux_packet.tg`, `dmiv/_ts_mux_stream.tg` | MPEG-TS signaling, continuity, timestamps, PES assembly and native buffered output |
+| `dmiv/_hls_vod.tg` | Closed-IDR and AAC segment planning, HLS byte-range playlists and buffered package API |
 | `dmiv/_matroska.tg`, `dmiv/_matroska_tracks.tg` | First Segment metadata, track entries and public container APIs |
 | `dmiv/_matroska_blocks.tg`, `dmiv/_matroska_stream.tg` | Matroska frame spans, lacing, presentation timing and native paged input |
 | `dmiv/_ebml_write.tg`, `dmiv/_matroska_write.tg` | EBML element serialization and Matroska tracks, blocks and cues |
@@ -69,6 +70,7 @@
 | `tests/faststart_smoke.py` | Binary layout, rejection, block boundaries and concurrent publication |
 | `tests/mpegts_smoke.py`, `tests/mpegts_api.tg` | MPEG-TS and M2TS framing, split headers, clocks, output budgets, FFmpeg and FFprobe comparisons |
 | `tests/remux_ts_smoke.py` | MPEG-TS remux framing, selected sample clocks, AAC and video parity, sparse offsets and publication |
+| `tests/hls_vod_smoke.py`, `tests/hls_api.tg` | HLS byte ranges, program clocks, playback, output budgets and native publication |
 | `tests/faststart_ffmpeg.py` | External packet, time-base and timestamp comparison |
 | `tests/mp4_packets_smoke.py`, `tests/mp4_avc_smoke.py` | Packet spans, tables, AVC framing and malformed input checks |
 | `tests/h264_decode_ffmpeg.py` | FFmpeg frame oracle for Annex B, MP4 and MOV decode plus publication tests |

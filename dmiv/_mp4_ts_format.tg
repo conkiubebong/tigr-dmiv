@@ -3,9 +3,9 @@ from ._avc import _AvcConfig, _append_nal, _configuration
 from ._bmff import _Box, _Layout, _box, _read_box, _required_child, _visual_children, _visual_entry
 from ._mkv_timeline import _TrackEdit, _clock_sum, _track_edit
 from ._mkv_video import _MAX_VIDEO_CONFIG, _validate_hevc
-from ._mp4 import _collect_track_index
+from ._mp4 import _collect_track_index, _memory_demux_layout
 from ._mp4_aac import _AacDescription, _read_aac_description
-from ._mp4_fragments import _FragmentState, _read_fragment_defaults
+from ._mp4_fragments import _FragmentState, _index_fragment, _read_fragment_defaults
 from ._mp4_packets import Mp4Packet, Mp4PacketIndex, Mp4SampleDescription, _MAX_CLOCK
 
 
@@ -167,6 +167,15 @@ def _read_ts_mux_tracks(data: list[int], movie_at: int, movie_end: int, layout: 
         at = child.end
     if len(tracks) == 0:
         raise ValueError("MPEG-TS remux requires at least one track")
+    return tracks
+
+
+def _read_memory_ts_tracks(data: list[int], fragments: _FragmentState, sets: list[int]) -> list[_TsMuxTrack]:
+    layout: _Layout = _memory_demux_layout(data)
+    tracks: list[_TsMuxTrack] = _read_ts_mux_tracks(data, layout.movie.start, layout.movie.end, layout, fragments, sets)
+    for i in range(len(layout.fragment_starts)):
+        at: int = layout.fragment_starts[i]
+        _index_fragment(data, at, layout.fragment_ends[i], at, layout, fragments)
     return tracks
 
 

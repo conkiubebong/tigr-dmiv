@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import fs
+import sys
+from dmiv import HlsVod, MpegTsProgram, MpegTsTrack, mp4_to_hls_vod, mpegts_tracks
+
+
+def _package(data: list[int]) -> int:
+    result: HlsVod = mp4_to_hls_vod(data, "cảnh #%.ts", 240)
+    assert len(result.playlist) > 100 and result.playlist[0] == 35
+    assert len(result.media) > 188 * 4 and len(result.media) % 188 == 0
+    program: MpegTsProgram = mpegts_tracks(result.media)
+    stream: MpegTsTrack = program.track(0)
+    assert stream.program == 1 and stream.pid == 256
+    return len(result.media)
+
+
+def _cap(data: list[int]) -> None:
+    failed: bool = False
+    try:
+        small: HlsVod = mp4_to_hls_vod(data, "file.ts", 240, 188 * 4)
+    except ValueError:
+        failed = True
+    assert failed
+
+
+def _bad_args() -> None:
+    empty: list[int] = []
+    failures: int = 0
+    try:
+        invalid: HlsVod = mp4_to_hls_vod(empty, "other/track.ts")
+    except ValueError:
+        failures += 1
+    try:
+        untimed: HlsVod = mp4_to_hls_vod(empty, "track.ts", 0)
+    except ValueError:
+        failures += 1
+    assert failures == 2
+
+
+def _run(args: list[str]) -> None:
+    if len(args) < 3:
+        _bad_args()
+        return
+    data: list[int] = fs.read_bytes(args[len(args) - 2])
+    repeats: int = int(args[len(args) - 1])
+    if repeats < 0:
+        for i in range(-repeats):
+            _cap(data)
+        return
+    size: int = _package(data)
+    for i in range(repeats):
+        assert _package(data) == size
+
+
+_run(sys.argv)
+print("PASS HLS VOD public API")

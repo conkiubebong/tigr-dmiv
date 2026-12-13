@@ -39,8 +39,10 @@ class _FileY4mSink(_Y4mSink):
             at += take
             if self.pending == _COPY_BYTES:
                 self.flush()
+        self.used += count
 
     def span(self, source: _MediaInput, data: list[int], at: int, count: int) -> None:
+        size: int = count
         while count > 0:
             take: int = min(count, _COPY_BYTES - self.pending)
             dest: int = self.buffer + self.pending
@@ -50,6 +52,7 @@ class _FileY4mSink(_Y4mSink):
             at += take
             if self.pending == _COPY_BYTES:
                 self.flush()
+        self.used += size
 
 
 def _write_y4m_edit(source: int, target: int, size: int, buffer: int, edit: Y4mEdit,

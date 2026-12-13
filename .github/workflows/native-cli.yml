@@ -59,6 +59,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$env:RUNNER_TEMP/daomai.exe" run --strict --path . --path tigr/compiler tests/mpegts_api.tg
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP/daomai.exe" run --strict --path . --path tigr/compiler tests/hls_api.tg
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($target in @('windows-x64', 'linux-x64', 'macos-x64', 'macos-arm64', 'android-arm64', 'android-armv7')) {
             $entry = switch ($target) {
               'windows-x64' { 'cli/windows.tg' }
@@ -144,6 +146,7 @@ jobs:
             windows-x64|linux-x64)
               python "$tests/mpegts_smoke.py" "$executable" --streaming
               python "$tests/remux_ts_smoke.py" "$executable" --exclusive
+              python "$tests/hls_vod_smoke.py" "$executable" --exclusive
               if [[ "$TARGET" == linux-x64 ]]; then
                 python "$tests/remux_mkv_smoke.py" "$executable" --exclusive --sparse
               else
@@ -166,6 +169,7 @@ jobs:
             *)
               python "$tests/mpegts_smoke.py" "$executable"
               python "$tests/remux_ts_smoke.py" "$executable"
+              python "$tests/hls_vod_smoke.py" "$executable"
               python "$tests/y4m_edit_smoke.py" "$executable"
               python "$tests/flac_decode_smoke.py" "$executable"
               python "$tests/remux_mkv_smoke.py" "$executable"
@@ -194,6 +198,7 @@ jobs:
           fi
           python tests/mpegts_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --streaming --ffmpeg "$(command -v ffmpeg)" --ffprobe "$(command -v ffprobe)"
           python tests/remux_ts_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --exclusive --sparse --ffmpeg "$(command -v ffmpeg)" --ffprobe "$(command -v ffprobe)"
+          python tests/hls_vod_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --exclusive --sparse --ffmpeg "$(command -v ffmpeg)"
           python tests/mp4_packets_ffmpeg.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg"
           python tests/h264_decode_ffmpeg.py run "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg" --exclusive
           python tests/h264_encode_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --streaming

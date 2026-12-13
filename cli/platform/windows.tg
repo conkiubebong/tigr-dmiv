@@ -4,7 +4,8 @@ from dmiv._flac_stream import _seekable_flac_probe, _write_flac_wave
 from dmiv._h264_stream import _write_h264_y4m
 from dmiv._h264_encode_stream import _H264_ENCODE_BUFFER_BYTES, _write_y4m_avc
 from dmiv._ts_stream import _TS_EXTRACT_BUFFER, _TS_PAGE, _read_ts_pes, _read_ts_tracks, _write_ts_es
-from dmiv._ts_mux_stream import _TS_MUX_BUFFER, _write_mp4_ts
+from dmiv._ts_mux_stream import _TS_MUX_BUFFER, _write_mp4_hls, _write_mp4_ts
+from _dispatch import hls_media_name, hls_require_new
 from dmiv._ts_pes import MpegTsPesIndex
 from dmiv._ts_psi import MpegTsProgram
 from _dispatch import print_ts_pes, print_ts_tracks
@@ -362,6 +363,36 @@ def flac_decode_file(path: str, target: str) -> None:
                 output.publish()
             finally:
                 output.discard()
+        finally:
+            mem.free(buffer)
+    finally:
+        _close(source)
+
+
+def hls_vod_file(path: str, target: str, segment_ms: int) -> None:
+    name: str = hls_media_name(target, True)
+    media: str = target + ".ts"
+    hls_require_new(target, media)
+    source: int = _open_input(path)
+    try:
+        buffer: int = mem.alloc(_TS_MUX_BUFFER)
+        try:
+            size: int = _input_size(source, buffer)
+            payload: _Output = _Output(media)
+            try:
+                manifest: _Output = _Output(target)
+                try:
+                    _write_mp4_hls(source, payload.handle, manifest.handle, size, buffer,
+                                   name, segment_ms, _read_exact, _write_exact)
+                    if _input_size(source, buffer) != size:
+                        raise ValueError("source size changed during HLS packaging")
+                    hls_require_new(target, media)
+                    payload.publish()
+                    manifest.publish()
+                finally:
+                    manifest.discard()
+            finally:
+                payload.discard()
         finally:
             mem.free(buffer)
     finally:

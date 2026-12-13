@@ -9,7 +9,6 @@ _TS_CLOCK_MASK: int = 8589934591
 _TS_PCR_PERIOD: int = 8100
 _TS_PCR_LIMIT: int = 8999
 _TS_MEDIA_PCR_MIN: int = 3600
-_TS_TABLE_PERIOD: int = 9000
 
 
 def _finish_section(data: list[int]) -> None:
@@ -69,6 +68,7 @@ class _TsWire:
 
     next_pcr: int
     next_tables: int
+    table_period: int
     pending_pcr: int
     pid: int
     left: int
@@ -76,9 +76,10 @@ class _TsWire:
     start: bool
     key: bool
 
-    def __init__(self) -> None:
+    def __init__(self, table_period: int = 9000) -> None:
         self.next_pcr = 0
         self.next_tables = 0
+        self.table_period = table_period
         self.pending_pcr = -1
         self.pid = 0
         self.left = 0
@@ -117,7 +118,7 @@ class _TsWire:
             if self.next_tables <= self.next_pcr:
                 self._psi(packet, counters, 0, pat, sink)
                 self._psi(packet, counters, _TS_PMT, pmt, sink)
-                self.next_tables += _TS_TABLE_PERIOD
+                self.next_tables += self.table_period
             elif pid == pcr_pid and clock - (self.next_pcr - _TS_PCR_PERIOD) <= _TS_PCR_LIMIT:
                 self.pending_pcr = clock
                 self.next_pcr = clock + _TS_PCR_PERIOD
@@ -127,10 +128,31 @@ class _TsWire:
         if pid == pcr_pid and self.pending_pcr < 0 and clock - (self.next_pcr - _TS_PCR_PERIOD) >= _TS_MEDIA_PCR_MIN:
             self.pending_pcr = clock
             self.next_pcr = clock + _TS_PCR_PERIOD
-        if key and clock - (self.next_tables - _TS_TABLE_PERIOD) > 0:
+        if key and clock - (self.next_tables - self.table_period) > 0:
             self._psi(packet, counters, 0, pat, sink)
             self._psi(packet, counters, _TS_PMT, pmt, sink)
-            self.next_tables = clock + _TS_TABLE_PERIOD
+            self.next_tables = clock + self.table_period
+
+    def segment_header(self, packet: list[int], counters: list[int], pat: list[int], pmt: list[int],
+                       pcr_pid: int, clock: int, sink: _Y4mSink) -> None:
+        # The next range starts with its own program tables, while the
+        # transport clock and counters continue across the boundary.
+        self._psi(packet, counters, 0, pat, sink)
+        self._psi(packet, counters, _TS_PMT, pmt, sink)
+        self._pcr(packet, counters, pcr_pid, clock, sink)
+        self.pending_pcr = -1
+        self.next_pcr = clock + _TS_PCR_PERIOD
+        self.next_tables = clock + self.table_period
+
+    def segment_tail(self, packet: list[int], counters: list[int], pcr_pid: int,
+                     next_start: int, sink: _Y4mSink) -> None:
+        # Keep the PCR cadence across samples with a long duration. The
+        # next range supplies its own PCR exactly at next_start.
+        if next_start - self.next_pcr > _TS_CLOCK_MASK:
+            raise ValueError("MPEG-TS clock gap exceeds the 33-bit wrap interval")
+        while self.next_pcr < next_start and not sink.over_budget:
+            self._pcr(packet, counters, pcr_pid, self.next_pcr, sink)
+            self.next_pcr += _TS_PCR_PERIOD
 
     def begin(self, packet: list[int], header: list[int], counters: list[int], sink: _Y4mSink,
               pid: int, stream_id: int, payload: int, pts: int, dts: int, key: bool) -> None:

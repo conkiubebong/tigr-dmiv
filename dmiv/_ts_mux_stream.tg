@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 from ._bmff import _Layout
+from ._hls_vod import _hls_ticks, _hls_uri, _mux_hls_ranges, _write_hls_playlist
 from ._media_stream import _PagedMediaInput
 from ._mp4 import _MAX_MP4_PACKETS
 from ._mp4_fragments import _FragmentState
@@ -13,14 +14,20 @@ _TS_AUDIO_PAGE: int = 131072
 _TS_MUX_BUFFER: int = 2 * _COPY_BYTES + _TS_AUDIO_PAGE
 
 
-def _write_mp4_ts(file: int, output: int, size: int, buffer: int,
-                  read: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
+def _read_file_ts_tracks(file: int, size: int, buffer: int, fragments: _FragmentState,
+                         sets: list[int], read: Callable[[int, int, int, int], None]) -> list[_TsMuxTrack]:
     layout: _Layout = _scan_layout(file, size, buffer, read, False)
     movie: list[int] = _read_demux_movie(file, buffer, layout, read)
-    fragments: _FragmentState = _FragmentState(_MAX_MP4_PACKETS)
-    sets: list[int] = []
     tracks: list[_TsMuxTrack] = _read_ts_mux_tracks(movie, 0, len(movie), layout, fragments, sets)
     _read_fragments(file, buffer, layout, fragments, read)
+    return tracks
+
+
+def _write_mp4_ts(file: int, output: int, size: int, buffer: int,
+                  read: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
+    fragments: _FragmentState = _FragmentState(_MAX_MP4_PACKETS)
+    sets: list[int] = []
+    tracks: list[_TsMuxTrack] = _read_file_ts_tracks(file, size, buffer, fragments, sets, read)
     # Audio and video samples often live at opposite ends of a fragment.
     # Decode-order interleaving must not evict either active input page.
     video: _PagedMediaInput = _PagedMediaInput(file, size, buffer, read, _COPY_BYTES)
@@ -29,3 +36,24 @@ def _write_mp4_ts(file: int, output: int, size: int, buffer: int,
     empty: list[int] = []
     _mux_ts(video, audio, empty, tracks, fragments.indexes, sink, sets)
     sink.flush()
+
+
+def _write_mp4_hls(file: int, media: int, playlist: int, size: int, buffer: int,
+                   name: str, segment_ms: int, read: Callable[[int, int, int, int], None],
+                   write: Callable[[int, int, int], None]) -> None:
+    interval: int = _hls_ticks(segment_ms)
+    uri: list[int] = _hls_uri(name)
+    fragments: _FragmentState = _FragmentState(_MAX_MP4_PACKETS)
+    sets: list[int] = []
+    tracks: list[_TsMuxTrack] = _read_file_ts_tracks(file, size, buffer, fragments, sets, read)
+    video: _PagedMediaInput = _PagedMediaInput(file, size, buffer, read, _COPY_BYTES)
+    audio: _PagedMediaInput = _PagedMediaInput(file, size, buffer + _COPY_BYTES, read, _TS_AUDIO_PAGE)
+    start: int = buffer + _COPY_BYTES + _TS_AUDIO_PAGE
+    media_sink: _FileY4mSink = _FileY4mSink(media, start, write)
+    empty: list[int] = []
+    ranges: list[int] = []
+    _mux_hls_ranges(video, audio, empty, tracks, fragments.indexes, media_sink, sets, interval, ranges)
+    media_sink.flush()
+    playlist_sink: _FileY4mSink = _FileY4mSink(playlist, start, write)
+    _write_hls_playlist(playlist_sink, ranges, uri)
+    playlist_sink.flush()
