@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from ._ebml import _MAX_INT
+from ._media_input import _MediaInput
+from ._media_stream import _PagedMediaInput
+from ._raw_mkv_mux import _RawAvSink, _mux_raw_mkv
+from ._stream import _COPY_BYTES, _MuxSink, _flush_mkv, _stage_mkv_framing
+from ._y4m_edit import _Y4M_HEADER_BYTES
+
+
+_RAW_WAVE_PAGE: int = 8192
+_RAW_MKV_BUFFER: int = _COPY_BYTES + _Y4M_HEADER_BYTES + _RAW_WAVE_PAGE
+
+
+class _RawFileSource(_PagedMediaInput):
+    def copy_to(self, destination: int, at: int, count: int) -> None:
+        if at < 0 or count < 0 or count > self.size - at:
+            raise ValueError("raw Matroska span is outside the input")
+        if count != 0:
+            self.read_at(self.source, destination, at, count)
+
+
+class _RawFileSink(_RawAvSink):
+    stage: _MuxSink
+    write: Callable[[int, int, int], None]
+    rewind: Callable[[int], None]
+
+    def __init__(self, target: int, buffer: int, write: Callable[[int, int, int], None],
+                 rewind: Callable[[int], None]) -> None:
+        super().__init__(_MAX_INT)
+        self.stage = _MuxSink(target, buffer)
+        self.write = write
+        self.rewind = rewind
+
+    def append(self, data: list[int], at: int, count: int) -> None:
+        if count > self.limit - self.used:
+            raise ValueError("Matroska output exceeds signed file offsets")
+        _stage_mkv_framing(self.stage, data, at, at + count, self.write)
+        self.used += count
+
+    def span(self, source: _MediaInput, data: list[int], at: int, count: int) -> None:
+        if count > self.limit - self.used:
+            raise ValueError("Matroska output exceeds signed file offsets")
+        self.used += count
+        while count > 0:
+            take: int = min(count, _COPY_BYTES - self.stage.pending)
+            source.copy_to(self.stage.buffer + self.stage.pending, at, take)
+            self.stage.pending += take
+            if self.stage.pending == _COPY_BYTES:
+                _flush_mkv(self.stage, self.write)
+            at += take
+            count -= take
+
+    def prefix(self, data: list[int]) -> None:
+        _flush_mkv(self.stage, self.write)
+        self.rewind(self.stage.target)
+        mem.write_u8s(self.stage.buffer, data, 0, len(data))
+        self.write(self.stage.target, self.stage.buffer, len(data))
+
+
+def _write_raw_mkv(video: int, video_size: int, audio: int, audio_size: int, target: int, buffer: int,
+                   read: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None],
+                   rewind: Callable[[int], None]) -> None:
+    v: _RawFileSource = _RawFileSource(video, video_size, buffer + _COPY_BYTES, read, _Y4M_HEADER_BYTES)
+    a: _RawFileSource = _RawFileSource(audio, audio_size, buffer + _COPY_BYTES + _Y4M_HEADER_BYTES, read, _RAW_WAVE_PAGE)
+    sink: _RawFileSink = _RawFileSink(target, buffer, write, rewind)
+    empty: list[int] = []
+    _mux_raw_mkv(v, empty, a, empty, sink)

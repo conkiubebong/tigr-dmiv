@@ -10,6 +10,7 @@
 | `dmiv/_flac_wave.tg`, `dmiv/_flac_stream.tg` | FLAC decoding to buffered or blockwise PCM WAVE |
 | `dmiv/_pcm_wave.tg`, `dmiv/_wave_input.tg` | Shared PCM layout and RIFF/RF64 header writing, bounded PCM format and chunk parsing |
 | `dmiv/_wav_transition.tg`, `dmiv/_wave_stream.tg` | PCM cut and overlap planning, native RF64 probe and buffered or packed crossfade kernels |
+| `dmiv/_raw_mkv_format.tg`, `dmiv/_raw_mkv_mux.tg`, `dmiv/_raw_mkv_stream.tg` | Raw Y4M and PCM Matroska track mapping, rational packet clocks, cues and buffered or paged output |
 | `dmiv/_ebml.tg` | EBML integers, bounded element headers and exact binary clock conversion |
 | `dmiv/_media_input.tg`, `dmiv/_media_stream.tg` | In-memory and seekable paged octet access shared by container readers |
 | `dmiv/_ts_packets.tg`, `dmiv/_ts_psi.tg` | Transport framing, continuity, PSI assembly and program maps |
@@ -92,5 +93,6 @@
 | `tests/matroska_smoke.py`, `tests/matroska_ffprobe.py` | Matroska/WebM fixtures, sparse offsets and independent FFprobe comparisons |
 | `tests/matroska_api.tg` | Borrowed input, packet limits and public fields |
 | `tests/remux_mkv_smoke.py`, `tests/remux_mkv_ffprobe.py` | Stream-copy structure, large offsets, publication, packet hashes and decoded samples |
+| `tests/raw_mkv_smoke.py`, `tests/raw_mkv_api.tg` | Raw A/V payloads, PCM width and speaker metadata, cue offsets, FFmpeg seeking and public output budgets |
 
 The CLI imports the core. FFmpeg is used by a comparison test.

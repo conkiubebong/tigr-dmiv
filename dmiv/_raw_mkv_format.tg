@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._ebml_write import _write_ascii, _write_element, _write_uint
+from ._matroska_write import _MuxFormat, _mkv_track_entry
+from ._mkv_timeline import _positive_ns
+from ._pcm_wave import _WaveLayout, _write_wave_format
+from ._y4m_edit import _Y4mLayout
+
+
+def _raw_fourcc(layout: _Y4mLayout) -> int:
+    if layout.sample_depth == 8:
+        if layout.planes == 1:
+            return 0x59383030 # Y800
+        if layout.planes == 4:
+            return 0x59340008 # Planar YUVA444
+        if layout.chroma_y == 2:
+            return 0x49343230 # I420
+        if layout.chroma_x == 2:
+            return 0x59343242 # Y42B
+        if layout.chroma_x == 4:
+            return 0x59343142 # Y41B
+        return 0x34343450 # 444P
+    if layout.planes == 1:
+        return 0x59310000 | layout.sample_depth # Y1, layout code, depth
+    layout_code: int = 0
+    if layout.chroma_y == 2:
+        layout_code = 11
+    elif layout.chroma_x == 2:
+        layout_code = 10
+    return 0x59330000 | (layout_code << 8) | layout.sample_depth # Planar YUV
+
+
+def _normalize_aspect(video: _MuxFormat, layout: _Y4mLayout) -> None:
+    width: int = layout.width * layout.aspect_num
+    height: int = layout.height * layout.aspect_den
+    a: int = width
+    b: int = height
+    while b != 0:
+        remainder: int = a % b
+        a = b
+        b = remainder
+    video.video.display_width = width // a
+    video.video.display_height = height // a
+
+
+def _raw_wide_pcm(audio: _WaveLayout) -> bool:
+    return (audio.depth + 7) // 8 < audio.width
+
+
+def _raw_audio_tags(audio: _WaveLayout) -> list[int]:
+    tags: list[int] = []
+    if _raw_wide_pcm(audio):
+        targets: list[int] = []
+        _write_uint(targets, 0x68ca, 30)
+        _write_uint(targets, 0x63c5, 2) # Audio TrackUID
+        tag: list[int] = []
+        _write_element(tag, 0x63c0, targets)
+        value: list[int] = []
+        _write_ascii(value, 0x45a3, "DMIV_PCM_VALID_BITS")
+        _write_ascii(value, 0x4487, str(audio.depth))
+        _write_element(tag, 0x67c8, value)
+        body: list[int] = []
+        _write_element(body, 0x7373, tag)
+        _write_element(tags, 0x1254c367, body)
+    return tags
+
+
+def _raw_tracks(video: _Y4mLayout, audio: _WaveLayout) -> list[int]:
+    tracks: list[int] = []
+    picture: _MuxFormat = _MuxFormat()
+    picture.codec = "V_UNCOMPRESSED"
+    picture.video.width = video.width
+    picture.video.height = video.height
+    picture.video.fourcc = _raw_fourcc(video)
+    if video.aspect_num != 0:
+        _normalize_aspect(picture, video)
+    if video.color_range >= 0:
+        picture.video.color_range = video.color_range + 1
+    if video.chroma_location >= 0:
+        picture.video.chroma_siting = video.chroma_location + 1
+    _mkv_track_entry(tracks, 1, picture, _positive_ns(video.rate_den, video.rate_num), True)
+    sound: _MuxFormat = _MuxFormat()
+    sound.codec = "A_PCM/INT/LIT"
+    sound.audio.sample_rate = audio.rate
+    sound.audio.channels = audio.channels
+    sound.audio.bit_depth = audio.width * 8
+    # Carry a WAVEFORMATEXTENSIBLE description when the separate valid-bit
+    # count or the declared speaker assignment must travel with the bytes.
+    conventional: bool = ((audio.channels == 1 and audio.mask == 4) or
+                          (audio.channels == 2 and audio.mask == 3) or
+                          (audio.channels > 2 and audio.mask == 0))
+    if audio.shift != 0 or not conventional:
+        sound.codec = "A_MS/ACM"
+        if _raw_wide_pcm(audio):
+            # Select the decoder for the stored width. The track tag carries
+            # the original valid-bit count without changing any sample bytes.
+            stored: _WaveLayout = _WaveLayout(audio.rate, audio.channels, audio.width * 8, audio.mask, True)
+            _write_wave_format(sound.config, stored)
+        else:
+            _write_wave_format(sound.config, audio)
+    _mkv_track_entry(tracks, 2, sound, 0, True)
+    out: list[int] = []
+    _write_element(out, 0x1654ae6b, tracks)
+    return out

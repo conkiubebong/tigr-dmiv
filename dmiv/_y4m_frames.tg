@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._media_input import _MediaInput
+from ._y4m_edit import Y4mEdit, _Y4mLayout, _Y4mPlan, _frame_header, _line
+
+
+class _Y4mFrames:
+    layout: _Y4mLayout
+    plan: _Y4mPlan
+    header_end: int
+    cursor: int
+    marker: int
+    payload: int
+
+    def __init__(self, headers: _MediaInput, data: list[int]) -> None:
+        header: str = _line(headers, data, 0)
+        self.header_end = len(header) + 1
+        self.layout = _Y4mLayout(header)
+        empty_edit: Y4mEdit = Y4mEdit()
+        self.plan = _Y4mPlan(self.layout, empty_edit, headers.size - self.header_end)
+        self.cursor = self.header_end
+        self.marker = self.header_end
+        self.payload = self.header_end
+
+    def advance(self, headers: _MediaInput, data: list[int]) -> bool:
+        if self.cursor == headers.size:
+            return False
+        at: int = self.cursor
+        self.marker = at
+        if (headers.size - at >= 6 and headers.le32(data, at) == 0x4d415246
+                and headers.be16(data, at + 4) == 0x450a):
+            self.payload = at + 6 # FRAME\n
+        else:
+            marker: str = _frame_header(headers, data, at)
+            self.payload = at + len(marker) + 1
+        if self.plan.frame_bytes > headers.size - self.payload:
+            raise ValueError("truncated Y4M frame payload")
+        self.cursor = self.payload + self.plan.frame_bytes
+        return True
+
+    def count(self, headers: _MediaInput, data: list[int]) -> int:
+        frames: int = 0
+        while self.advance(headers, data):
+            frames += 1
+        self.cursor = self.header_end
+        return frames

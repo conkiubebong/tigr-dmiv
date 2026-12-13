@@ -55,6 +55,14 @@ def _wave_header(layout: _WaveLayout, frames: int, rf64: bool = False) -> list[i
         _le(out, 0x45564157, 4)  # WAVE
     _le(out, 0x20746d66, 4)  # fmt
     _le(out, layout.header_size - 28, 4)
+    _write_wave_format(out, layout)
+    _le(out, 0x61746164, 4)  # data
+    _le(out, 0xffffffff if rf64 else payload, 4)
+    return out
+
+
+def _write_wave_format(out: list[int], layout: _WaveLayout) -> None:
+    """Append a packed PCM format description suitable for a WAVE fmt chunk."""
     _le(out, 0xfffe if layout.extended else 1, 2)
     _le(out, layout.channels, 2)
     _le(out, layout.rate, 4)
@@ -66,6 +74,3 @@ def _wave_header(layout: _WaveLayout, frames: int, rf64: bool = False) -> list[i
         _le(out, layout.depth, 2)
         _le(out, layout.mask, 4)
         out.extend(_PCM_GUID)
-    _le(out, 0x61746164, 4)  # data
-    _le(out, 0xffffffff if rf64 else payload, 4)
-    return out

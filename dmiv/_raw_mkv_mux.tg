@@ -1,0 +1,277 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._ebml import _CLUSTER, _MAX_INT, _SEGMENT
+from ._ebml_write import _append_be, _append_bytes, _element_header, _patch_element_size, _write_uint
+from ._matroska_write import _mkv_cue, _mkv_document_header, _mkv_frame_header, _mkv_seek_head, _mkv_segment_info
+from ._media_input import _MediaInput
+from ._pcm_wave import _WaveLayout
+from ._raw_mkv_format import _raw_audio_tags, _raw_tracks
+from ._wave_input import _WaveClip, _read_wave_clip
+from ._y4m_edit import _Y4mLayout
+from ._y4m_frames import _Y4mFrames
+
+
+_RAW_TICK_NS: int = 1000
+_RAW_SECOND: int = 1000000
+_RAW_CLUSTER_TICKS: int = 30000
+_RAW_AUDIO_PACKET_BYTES: int = 65536
+_MAX_BUFFERED_RAW_MKV: int = 134217728
+
+
+def _raw_tick(index: int, numerator: int, denominator: int) -> int:
+    # Form the rational timestamp from its index each time, so rounding
+    # never accumulates across frames or packets.
+    if index > _MAX_INT // denominator:
+        raise ValueError("raw Matroska timestamp exceeds the signed range")
+    scaled: int = index * denominator
+    seconds: int = scaled // numerator
+    fraction: int = ((scaled % numerator) * _RAW_SECOND + numerator // 2) // numerator
+    if seconds > (_MAX_INT - fraction) // _RAW_SECOND:
+        raise ValueError("raw Matroska timestamp exceeds the signed range")
+    return seconds * _RAW_SECOND + fraction
+
+
+class _RawAvSink:
+    storage: list[list[int]]
+    used: int
+    limit: int
+    over_budget: bool
+
+    def __init__(self, limit: int) -> None:
+        self.storage = []
+        octets: list[int] = []
+        self.storage.append(octets)
+        self.used = 0
+        self.limit = limit
+        self.over_budget = False
+
+    def _reserve(self, count: int) -> bool:
+        if self.over_budget:
+            return False
+        if count > self.limit - self.used:
+            self.over_budget = True
+            return False
+        out: list[int] = self.storage[0]
+        end: int = self.used + count
+        if end > len(out):
+            next: int = min(self.limit, max(4096, len(out) + len(out) // 2))
+            out.resize(max(end, next))
+        return True
+
+    def append(self, data: list[int], at: int, count: int) -> None:
+        if self._reserve(count):
+            self.storage[0].copy_from(data, at, self.used, count)
+            self.used += count
+
+    def span(self, source: _MediaInput, data: list[int], at: int, count: int) -> None:
+        if self._reserve(count):
+            out: list[int] = self.storage[0]
+            source.read_into(data, at, count, out, self.used)
+            self.used += count
+
+    def prefix(self, data: list[int]) -> None:
+        self.storage[0].copy_from(data, 0, 0, len(data))
+
+    def take(self) -> list[int]:
+        out: list[int] = self.storage.pop()
+        out.resize(self.used)
+        return out
+
+
+class _RawSchedule:
+    video_count: int
+    video_index: int
+    video_tick: int
+    video_bytes: int
+    rate_num: int
+    rate_den: int
+    audio_count: int
+    audio_index: int
+    audio_tick: int
+    rate: int
+    stride: int
+    audio_block: int
+
+    def __init__(self, video: _Y4mFrames, frames: int, audio: _WaveClip) -> None:
+        self.video_count = frames
+        self.video_index = 0
+        self.video_tick = 0
+        self.video_bytes = video.plan.frame_bytes
+        self.rate_num = video.layout.rate_num
+        self.rate_den = video.layout.rate_den
+        self.audio_count = audio.frames
+        self.audio_index = 0
+        self.audio_tick = 0
+        self.rate = audio.layout.rate
+        self.stride = audio.layout.stride
+        self.audio_block = min(max(1, self.rate // 50), _RAW_AUDIO_PACKET_BYTES // self.stride)
+
+    def next_tick(self) -> int:
+        return min(self.video_tick, self.audio_tick)
+
+    def duration(self) -> int:
+        return max(_raw_tick(self.video_count, self.rate_num, self.rate_den),
+                   _raw_tick(self.audio_count, self.rate, 1))
+
+
+class _RawCluster:
+    framing: list[int]
+    packets: list[int]
+    group: list[int]
+    payload_bytes: int
+    cue_tick: int
+    cue_offset: int
+
+    def __init__(self) -> None:
+        self.framing = []
+        self.packets = []
+        self.group = []
+        self.payload_bytes = 0
+        self.cue_tick = -1
+        self.cue_offset = 0
+
+    def add(self, number: int, relative: int, size: int, duration: int) -> None:
+        _mkv_frame_header(self.framing, self.group, number, relative, True, size, duration, 0)
+        self.packets.append(len(self.framing))
+        self.packets.append(number)
+        self.packets.append(size)
+        self.payload_bytes += size
+
+    def fill(self, clock: _RawSchedule, base: int) -> None:
+        self.framing.clear()
+        self.packets.clear()
+        self.payload_bytes = 0
+        self.cue_tick = -1
+        _write_uint(self.framing, 0xe7, base)
+        while clock.next_tick() - base < _RAW_CLUSTER_TICKS:
+            if clock.video_tick <= clock.audio_tick:
+                if self.cue_tick == -1:
+                    self.cue_tick = clock.video_tick
+                    self.cue_offset = len(self.framing) + self.payload_bytes
+                self.add(1, clock.video_tick - base, clock.video_bytes, -1)
+                clock.video_index += 1
+                clock.video_tick = _MAX_INT
+                if clock.video_index < clock.video_count:
+                    clock.video_tick = _raw_tick(clock.video_index, clock.rate_num, clock.rate_den)
+            else:
+                take: int = min(clock.audio_block, clock.audio_count - clock.audio_index)
+                clock.audio_index += take
+                end: int = _raw_tick(clock.audio_index, clock.rate, 1)
+                self.add(2, clock.audio_tick - base, take * clock.stride, end - clock.audio_tick)
+                clock.audio_tick = end if clock.audio_index < clock.audio_count else _MAX_INT
+
+
+def _write_raw_clusters(video: _MediaInput, v_data: list[int], frames: _Y4mFrames,
+                        audio: _MediaInput, a_data: list[int], samples: _WaveClip,
+                        clock: _RawSchedule, sink: _RawAvSink, segment_at: int, cues: list[int]) -> None:
+    cluster: _RawCluster = _RawCluster()
+    header: list[int] = []
+    audio_at: int = samples.payload
+    last_cue: int = -_RAW_SECOND
+    while clock.next_tick() < _MAX_INT:
+        cluster.fill(clock, clock.next_tick())
+        if cluster.cue_tick >= last_cue + _RAW_SECOND:
+            _mkv_cue(cues, cluster.cue_tick, 1, sink.used - segment_at, cluster.cue_offset)
+            last_cue = cluster.cue_tick
+        header.clear()
+        _element_header(header, _CLUSTER, len(cluster.framing) + cluster.payload_bytes)
+        sink.append(header, 0, len(header))
+        framing: int = 0
+        for i in range(0, len(cluster.packets), 3):
+            if sink.over_budget:
+                return
+            end: int = cluster.packets[i]
+            width: int = cluster.packets[i + 2]
+            sink.append(cluster.framing, framing, end - framing)
+            framing = end
+            if cluster.packets[i + 1] == 1:
+                if not frames.advance(video, v_data):
+                    raise ValueError("Y4M frame count changed while muxing")
+                sink.span(video, v_data, frames.payload, width)
+            else:
+                sink.span(audio, a_data, audio_at, width)
+                audio_at += width
+    if frames.cursor != video.size:
+        raise ValueError("Y4M frame count changed while muxing")
+
+
+def _raw_mkv_prefix(header: list[int], info: list[int], tracks: list[int], tags: list[int],
+                    seek_size: int, cues_at: int, segment_size: int) -> list[int]:
+    out: list[int] = []
+    _append_bytes(out, header, 0, len(header))
+    _append_be(out, _SEGMENT, 4)
+    size_at: int = len(out)
+    _append_be(out, 0, 8)
+    _patch_element_size(out, size_at, segment_size)
+    seek: list[int] = _mkv_seek_head(seek_size, seek_size + len(info), cues_at)
+    _append_bytes(out, seek, 0, len(seek))
+    _append_bytes(out, info, 0, len(info))
+    _append_bytes(out, tracks, 0, len(tracks))
+    _append_bytes(out, tags, 0, len(tags))
+    return out
+
+
+def _mux_raw_mkv(video: _MediaInput, v_data: list[int], audio: _MediaInput, a_data: list[int],
+                 sink: _RawAvSink) -> None:
+    picture: _Y4mFrames = _Y4mFrames(video, v_data)
+    sound: _WaveClip = _read_wave_clip(audio, a_data)
+    layout: _Y4mLayout = picture.layout
+    if (not layout.progressive or layout.pal_dv or layout.color_range == -2 or
+            layout.rate_num < 1 or layout.rate_den < 1 or layout.rate_num > layout.rate_den * _RAW_SECOND):
+        raise ValueError("Matroska raw mux requires progressive Y4M with representable chroma siting and frame rate")
+    if sound.frames < 1 or sound.layout.rate > _RAW_SECOND:
+        raise ValueError("Matroska raw mux requires nonempty PCM at up to 1 MHz")
+    frame_count: int = picture.count(video, v_data)
+    if frame_count < 1:
+        raise ValueError("Matroska raw mux requires a nonempty Y4M track")
+    clock: _RawSchedule = _RawSchedule(picture, frame_count, sound)
+    info: list[int] = _mkv_segment_info(clock.duration(), _RAW_TICK_NS)
+    tracks: list[int] = _raw_tracks(layout, sound.layout)
+    tags: list[int] = _raw_audio_tags(sound.layout)
+    header: list[int] = _mkv_document_header()
+    placeholder: list[int] = _mkv_seek_head(0, 0, 0)
+    seek_size: int = len(placeholder)
+    segment_at: int = len(header) + 12
+    prefix: list[int] = _raw_mkv_prefix(header, info, tracks, tags, seek_size, 0, 0)
+    sink.append(prefix, 0, len(prefix))
+    cues: list[int] = []
+    _write_raw_clusters(video, v_data, picture, audio, a_data, sound, clock, sink, segment_at, cues)
+    if sink.over_budget:
+        return
+    cue_offset: int = sink.used - segment_at
+    footer: list[int] = []
+    _element_header(footer, 0x1c53bb6b, len(cues))
+    sink.append(footer, 0, len(footer))
+    sink.append(cues, 0, len(cues))
+    if not sink.over_budget:
+        final: list[int] = _raw_mkv_prefix(header, info, tracks, tags, seek_size, cue_offset, sink.used - segment_at)
+        sink.prefix(final)
+
+
+def _buffer_raw_mkv(video: list[int], audio: list[int], max_output: int) -> list[int]:
+    v_source: _MediaInput = _MediaInput(len(video))
+    a_source: _MediaInput = _MediaInput(len(audio))
+    sink: _RawAvSink = _RawAvSink(max_output)
+    _mux_raw_mkv(v_source, video, a_source, audio, sink)
+    if sink.over_budget:
+        return []
+    return sink.take()
+
+
+def _raw_mkv_budget_error() -> list[int]:
+    raise ValueError("Matroska output exceeds the portable byte budget")
+
+
+def y4m_wave_to_matroska(video: list[int], audio: list[int], max_output: int = _MAX_BUFFERED_RAW_MKV) -> list[int]:
+    """Mux progressive Y4M and integer PCM WAVE into an owned Matroska byte list.
+
+    Both tracks start at time zero and retain their source durations. Timing
+    is quantized to one microsecond. The output has seek cues on the raw video.
+    max_output counts bytes including container headers.
+    """
+    if max_output < 1:
+        return _raw_mkv_budget_error()
+    output: list[int] = _buffer_raw_mkv(video, audio, max_output)
+    if len(output) == 0:
+        del output
+        return _raw_mkv_budget_error()
+    return output

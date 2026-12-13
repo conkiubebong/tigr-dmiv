@@ -22,6 +22,7 @@ daomai build --release --strict --path . cli/linux.tg -o out/dmiv
 ./out/dmiv packets movie.mp4 0
 ./out/dmiv packets video.webm 0
 ./out/dmiv remux-mkv movie.mp4 movie.mkv
+./out/dmiv mux-mkv clip.y4m audio.wav joined.mkv
 ./out/dmiv avc-extract movie.mp4 0 video.h264
 ./out/dmiv ts-tracks broadcast.ts
 ./out/dmiv ts-pes broadcast.ts 512
@@ -52,6 +53,7 @@ python3 tests/matroska_smoke.py out/dmiv --sparse
 python3 tests/matroska_ffprobe.py out/dmiv /path/to/ffmpeg /path/to/ffprobe
 python3 tests/remux_mkv_smoke.py out/dmiv --exclusive --sparse
 python3 tests/remux_mkv_ffprobe.py out/dmiv /path/to/ffmpeg /path/to/ffprobe
+python3 tests/raw_mkv_smoke.py out/dmiv --ffmpeg /path/to/ffmpeg --ffprobe /path/to/ffprobe --sparse
 python3 tests/h264_decode_ffmpeg.py run out/dmiv /path/to/ffmpeg --exclusive
 python3 tests/h264_encode_smoke.py out/dmiv --ffmpeg /path/to/ffmpeg --streaming
 python3 tests/mp4_avc_smoke.py out/dmiv
@@ -318,6 +320,34 @@ bounded I/O, create both files before publication, and publish the media
 before the playlist. Use unused paths for both files. A late external
 playlist conflict can leave a complete TS file at its destination. The
 portable CLI buffers the media resource with a 64 MiB output limit.
+
+## Mux Y4M and PCM into Matroska
+
+`dmiv mux-mkv VIDEO.y4m AUDIO.wav OUTPUT.mkv` interleaves one progressive
+YUV4MPEG2 track and one integer PCM RIFF or RF64 WAVE track. It accepts mono,
+4:1:1, 4:2:0, 4:2:2 and 4:4:4 at 8 bits, 8-bit planar 4:4:4 with alpha, and
+mono, 4:2:0, 4:2:2 and 4:4:4 at 9, 10, 12, 14 or 16 bits. It keeps the
+pixel aspect ratio, recognized chroma siting and color range. Both tracks
+start at zero and keep their own durations. Video frame and audio sample
+indices produce timestamps rounded to one microsecond. The muxer writes
+SeekHead and video Cues, including the position of a video block inside
+its cluster. [Matroska container specification](https://www.rfc-editor.org/rfc/rfc9559.html) · [Matroska codec mappings](https://www.matroska.org/technical/codec_specs.html)
+
+PCM samples, including padding bits, are copied byte for byte. Extensible
+speaker assignments travel in CodecPrivate. When the valid bits would
+select a narrower PCM decoder than the actual storage width, the codec
+description uses the storage width and the audio track carries the
+`DMIV_PCM_VALID_BITS` tag with the declared valid-bit count.
+[WAVE parser in FFmpeg](https://github.com/FFmpeg/FFmpeg/blob/n8.1.4/libavformat/riffdec.c)
+
+Windows and Linux x64 use a 1 MiB block buffer and small input pages.
+The writer publishes the destination exclusively after the inputs are
+validated and the seek table is patched. The portable entry reads both
+inputs into memory. `y4m_wave_to_matroska(video, audio, max_output=134217728)`
+returns an owned byte list whose budget includes the container headers.
+Each track must contain data. Supported audio sampling and video frame
+rates are at most one million units per second. Chroma with separate PAL-DV
+siting and interlaced input are rejected.
 
 ## Remux MP4 or MOV to Matroska
 

@@ -27,6 +27,7 @@ Extract the entire bundle. Open a terminal in the extracted directory and use `.
 ./dmiv avc-decode movie.mp4 0 video.y4m 30 1
 ./dmiv flac-decode recording.flac recording.wav
 ./dmiv wav-transition first.wav second.wav joined.wav --samples 48000
+./dmiv mux-mkv clip.y4m audio.wav movie.mkv
 ./dmiv y4m-edit video.y4m clip.y4m --trim 24 48 --crop 32 16 640 360 --flip-v
 ./dmiv y4m-transition first.y4m second.y4m joined.y4m --frames 24
 ./dmiv faststart movie.mp4 movie-web.mp4
@@ -76,6 +77,11 @@ The clips must share their dimensions, frame rate and pixel layout.
 Use zero overlap frames for a cut or choose a directional wipe with `--type`.
 Windows and Linux x64 stream the transition. The portable executable caps buffered
 output at 64 MiB.
+
+`mux-mkv` combines a progressive Y4M video and integer PCM WAVE into
+an indexed Matroska file with one-microsecond timestamps. Windows and
+Linux x64 stream the inputs. The portable build caps buffered output at
+128 MiB.
 
 `flac-decode` converts a native FLAC file to PCM WAVE with the original sample rate, channel ordering and valid sample depth. Windows and Linux x64 stream the decoded blocks and finalize the RIFF header after decoding. The portable CLI caps buffered output at 64 MiB.
 

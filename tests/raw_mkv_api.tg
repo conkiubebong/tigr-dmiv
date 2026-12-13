@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import sys
+from dmiv import y4m_wave_to_matroska
+
+
+def _video() -> list[int]:
+    header: str = "YUV4MPEG2 W2 H2 F24:1 Ip A1:1 Cmono\nFRAME\n"
+    data: list[int] = []
+    for i in range(len(header)):
+        data.append(ord(header[i]))
+    pixels: list[int] = [16, 17, 18, 19]
+    data.extend(pixels)
+    return data
+
+
+def _audio() -> list[int]:
+    return [82, 73, 70, 70, 44, 0, 0, 0, 87, 65, 86, 69,
+            102, 109, 116, 32, 16, 0, 0, 0, 1, 0, 1, 0,
+            128, 187, 0, 0, 0, 119, 1, 0, 2, 0, 16, 0,
+            100, 97, 116, 97, 8, 0, 0, 0, 0, 0, 1, 0, 255, 255, 2, 0]
+
+
+def _rejected(video: list[int], audio: list[int], budget: int) -> None:
+    rejected: bool = False
+    try:
+        output: list[int] = y4m_wave_to_matroska(video, audio, max_output=budget)
+    except ValueError:
+        rejected = True
+    assert rejected
+
+
+def _run(args: list[str]) -> None:
+    repeats: int = 1
+    if len(args) > 1:
+        repeats = int(args[len(args) - 1])
+    video: list[int] = _video()
+    audio: list[int] = _audio()
+    expected: list[int] = y4m_wave_to_matroska(video, audio)
+    exact: list[int] = y4m_wave_to_matroska(video, audio, max_output=len(expected))
+    assert len(expected) > 80 and len(expected) == len(exact)
+    assert expected[0] == 26 and expected[1] == 69 and expected[2] == 223 and expected[3] == 163
+    for i in range(len(expected)):
+        assert exact[i] == expected[i]
+    assert len(audio) == 52 and video[len(video) - 1] == 19
+    for _ in range(repeats):
+        _rejected(video, audio, 0)
+        _rejected(video, audio, 32)
+        _rejected(video, audio, len(expected) - 1)
+    print("PASS public raw Matroska mux and output budgets")
+
+
+_run(sys.argv)

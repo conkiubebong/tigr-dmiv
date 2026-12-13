@@ -49,6 +49,7 @@ _HLS_VOD: int = 30
 _REMUX_MP4: int = 31
 _Y4M_TRANSITION: int = 32
 _WAV_TRANSITION: int = 33
+_MUX_MKV: int = 34
 
 def first_argument(args: list[str]) -> int:
     # Source runs and native Windows builds include an executable slot.
@@ -94,6 +95,7 @@ def command(args: list[str], first: int) -> int:
         print("       dmiv y4m-transition FIRST SECOND OUTPUT --frames COUNT [--start FRAME]")
         print("                           [--type fade|wipe-left|wipe-right|wipe-up|wipe-down]")
         print("       dmiv wav-transition FIRST SECOND OUTPUT --samples COUNT [--start SAMPLE]")
+        print("       dmiv mux-mkv VIDEO.y4m AUDIO.wav OUTPUT.mkv")
         print("       dmiv remux-mkv INPUT OUTPUT [--media-clock]")
         print("Inspect JPEG, PNG, GIF, TIFF, BMP, WAVE, FLAC, MP4, MOV, Matroska or WebM and write JSON.")
         print("Move an unfragmented MP4 movie box before its media data.")
@@ -175,6 +177,8 @@ def command(args: list[str], first: int) -> int:
         return _Y4M_TRANSITION
     if len(args) >= first + 4 and args[first] == "wav-transition":
         return _WAV_TRANSITION
+    if len(args) == first + 4 and args[first] == "mux-mkv":
+        return _MUX_MKV
     if len(args) == first + 3 and args[first] == "flac-decode":
         return _FLAC_DECODE
     if args[first] == "h264-encode" and (len(args) == first + 3 or len(args) == first + 5):
@@ -714,7 +718,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             export_ts: Callable[[str, int, str], None], remux_ts: Callable[[str, str], None],
             package_hls: Callable[[str, str, int], None], remux_mp4: Callable[[str, str, int], None],
             join_y4m: Callable[[str, str, str, Y4mTransition], None],
-            join_wave: Callable[[str, str, str, WavTransition], None]) -> int:
+            join_wave: Callable[[str, str, str, WavTransition], None],
+            mux_raw_mkv: Callable[[str, str, str], None]) -> int:
     first: int = first_argument(args)
     action: int = command(args, first)
     if action == _HELP:
@@ -772,6 +777,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
         elif action == _WAV_TRANSITION:
             wave: WavTransition = wav_transition_options(args, first)
             join_wave(args[first + 1], args[first + 2], args[first + 3], wave)
+        elif action == _MUX_MKV:
+            mux_raw_mkv(args[first + 1], args[first + 2], args[first + 3])
         elif action == _FLAC_DECODE:
             decode_flac(args[first + 1], args[first + 2])
         elif action == _H264_ENCODE:

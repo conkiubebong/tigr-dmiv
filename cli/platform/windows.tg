@@ -10,6 +10,7 @@ from dmiv._y4m_transition import Y4mTransition
 from dmiv._y4m_transition_stream import _Y4M_TRANSITION_BUFFER, _write_y4m_transition
 from dmiv._wav_transition import WavTransition
 from dmiv._wave_stream import _WAV_TRANSITION_BUFFER, _seekable_rf64_probe, _write_wav_transition
+from dmiv._raw_mkv_stream import _RAW_MKV_BUFFER, _write_raw_mkv
 from _dispatch import hls_media_name, hls_require_new
 from dmiv._ts_pes import MpegTsPesIndex
 from dmiv._ts_psi import MpegTsProgram
@@ -403,6 +404,31 @@ def wav_transition_files(first: str, second: str, target: str, options: WavTrans
             _close(b)
     finally:
         _close(a)
+
+
+def mux_raw_mkv_files(video: str, audio: str, target: str) -> None:
+    v: int = _open_input(video)
+    try:
+        a: int = _open_input(audio)
+        try:
+            buffer: int = mem.alloc(_RAW_MKV_BUFFER)
+            try:
+                v_size: int = _input_size(v, buffer)
+                a_size: int = _input_size(a, buffer)
+                output: _Output = _Output(target)
+                try:
+                    _write_raw_mkv(v, v_size, a, a_size, output.handle, buffer, _read_exact, _write_exact, _rewind_output)
+                    if _input_size(v, buffer) != v_size or _input_size(a, buffer) != a_size:
+                        raise ValueError("source size changed during raw Matroska muxing")
+                    output.publish()
+                finally:
+                    output.discard()
+            finally:
+                mem.free(buffer)
+        finally:
+            _close(a)
+    finally:
+        _close(v)
 
 
 def _rewind_output(target: int) -> None:
