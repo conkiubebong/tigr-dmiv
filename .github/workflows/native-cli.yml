@@ -210,26 +210,32 @@ jobs:
           set -euo pipefail
           python -m pip install --no-deps imageio-ffmpeg==0.6.0 Pillow==13.0.0
           ffmpeg="$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')"
-          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-            sudo apt-get -qq update
-            sudo apt-get -qq install ffmpeg
-          fi
-          python tests/mpegts_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --streaming --ffmpeg "$(command -v ffmpeg)" --ffprobe "$(command -v ffprobe)"
-          python tests/remux_ts_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --exclusive --sparse --ffmpeg "$(command -v ffmpeg)" --ffprobe "$(command -v ffprobe)"
-          python tests/remux_mp4_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --exclusive --ffmpeg "$(command -v ffmpeg)" --ffprobe "$(command -v ffprobe)"
-          python tests/hls_vod_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --exclusive --sparse --ffmpeg "$(command -v ffmpeg)"
+          # Use matching, pinned FFmpeg and FFprobe for TS packet positions.
+          media_tools="$RUNNER_TEMP/ffmpeg-gpl"
+          mkdir -p "$media_tools"
+          media_asset="ffmpeg-n8.1.4-18-g22b33bc196-linux64-gpl-8.1.tar.xz"
+          curl --fail --location --retry 3 --output "$media_tools/$media_asset" \
+            "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-12-12-49/$media_asset"
+          (cd "$media_tools" && printf '%s  %s\n' 8bc027d5bb5730fbf28848963c1f77eb86545184ae8f696d4ad08fef95490e75 "$media_asset" | sha256sum -c -)
+          tar -xJf "$media_tools/$media_asset" --strip-components=1 -C "$media_tools"
+          native_ffmpeg="$media_tools/bin/ffmpeg"
+          ffprobe="$media_tools/bin/ffprobe"
+          python tests/mpegts_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --streaming --ffmpeg "$native_ffmpeg" --ffprobe "$ffprobe"
+          python tests/remux_ts_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --exclusive --sparse --ffmpeg "$native_ffmpeg" --ffprobe "$ffprobe"
+          python tests/remux_mp4_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --exclusive --ffmpeg "$native_ffmpeg" --ffprobe "$ffprobe"
+          python tests/hls_vod_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --exclusive --sparse --ffmpeg "$native_ffmpeg"
           python tests/mp4_packets_ffmpeg.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg"
           python tests/h264_decode_ffmpeg.py run "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg" --exclusive
           python tests/h264_encode_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --streaming
           python tests/y4m_edit_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --exclusive --sparse
-          python tests/y4m_transition_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$(command -v ffmpeg)" --exclusive
-          python tests/wav_transition_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$(command -v ffmpeg)" --sparse
+          python tests/y4m_transition_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg" --exclusive
+          python tests/wav_transition_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg" --sparse
           python tests/wav_resample_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg"
-          python tests/raw_mkv_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$(command -v ffmpeg)" --ffprobe "$(command -v ffprobe)" --sparse
+          python tests/raw_mkv_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg" --ffprobe "$ffprobe" --sparse
           python tests/flac_decode_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --exclusive
-          python tests/mp4_fragments_ffprobe.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg" "$(command -v ffprobe)"
-          python tests/matroska_ffprobe.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg" "$(command -v ffprobe)"
-          python tests/remux_mkv_ffprobe.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg" "$(command -v ffprobe)"
+          python tests/mp4_fragments_ffprobe.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg" "$ffprobe"
+          python tests/matroska_ffprobe.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg" "$ffprobe"
+          python tests/remux_mkv_ffprobe.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" "$ffmpeg" "$ffprobe"
           python tests/png_encode_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --pillow
           python tests/transform_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --pillow
           python tests/composite_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --pillow
