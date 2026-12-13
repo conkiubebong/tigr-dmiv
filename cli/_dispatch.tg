@@ -51,6 +51,7 @@ _Y4M_TRANSITION: int = 32
 _WAV_TRANSITION: int = 33
 _MUX_MKV: int = 34
 _FLAC_ENCODE: int = 35
+_WAV_RESAMPLE: int = 36
 
 def first_argument(args: list[str]) -> int:
     # Source runs and native Windows builds include an executable slot.
@@ -93,6 +94,7 @@ def command(args: list[str], first: int) -> int:
         print("       dmiv avc-decode INPUT TRACK OUTPUT FPS_NUM FPS_DEN")
         print("       dmiv flac-decode INPUT OUTPUT")
         print("       dmiv flac-encode INPUT OUTPUT")
+        print("       dmiv wav-resample INPUT OUTPUT --rate HZ")
         print("       dmiv y4m-edit INPUT OUTPUT [--crop X Y WIDTH HEIGHT] [--trim START COUNT] [--flip-v]")
         print("       dmiv y4m-transition FIRST SECOND OUTPUT --frames COUNT [--start FRAME]")
         print("                           [--type fade|wipe-left|wipe-right|wipe-up|wipe-down]")
@@ -186,6 +188,8 @@ def command(args: list[str], first: int) -> int:
         return _FLAC_DECODE
     if len(args) == first + 3 and args[first] == "flac-encode":
         return _FLAC_ENCODE
+    if len(args) == first + 5 and args[first] == "wav-resample" and args[first + 3] == "--rate":
+        return _WAV_RESAMPLE
     if args[first] == "h264-encode" and (len(args) == first + 3 or len(args) == first + 5):
         return _H264_ENCODE
     if len(args) == first + 3 and args[first] == "remux-mkv":
@@ -707,6 +711,20 @@ def wav_transition_options(args: list[str], first: int) -> WavTransition:
     return options
 
 
+def wav_resample_rate(text: str) -> int:
+    rate: int = 0
+    if len(text) == 0:
+        raise ValueError("expected a decimal WAVE sample rate")
+    for i in range(len(text)):
+        digit: int = ord(text[i]) - 48
+        if digit < 0 or digit > 9:
+            raise ValueError("expected a decimal WAVE sample rate")
+        rate = rate * 10 + digit
+        if rate > 768000:
+            raise ValueError("PCM WAVE sample rate must be in 1..768000 Hz")
+    return rate
+
+
 def run_cli(args: list[str], relocate: Callable[[str, str], None],
             export_image: Callable[[str, str], None], packets: Callable[[str, int], None],
             export_avc: Callable[[str, int, str], None], export_jpeg: Callable[[str, str, str, str], None],
@@ -724,7 +742,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             package_hls: Callable[[str, str, int], None], remux_mp4: Callable[[str, str, int], None],
             join_y4m: Callable[[str, str, str, Y4mTransition], None],
             join_wave: Callable[[str, str, str, WavTransition], None],
-            mux_raw_mkv: Callable[[str, str, str], None], encode_flac: Callable[[str, str], None]) -> int:
+            mux_raw_mkv: Callable[[str, str, str], None], encode_flac: Callable[[str, str], None],
+            resample_wave: Callable[[str, str, int], None]) -> int:
     first: int = first_argument(args)
     action: int = command(args, first)
     if action == _HELP:
@@ -788,6 +807,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             decode_flac(args[first + 1], args[first + 2])
         elif action == _FLAC_ENCODE:
             encode_flac(args[first + 1], args[first + 2])
+        elif action == _WAV_RESAMPLE:
+            resample_wave(args[first + 1], args[first + 2], wav_resample_rate(args[first + 4]))
         elif action == _H264_ENCODE:
             encode_h264(args[first + 1], args[first + 2], h264_keyint(args, first))
         elif action == _REMUX_MKV:

@@ -28,6 +28,7 @@ Extract the entire bundle. Open a terminal in the extracted directory and use `.
 ./dmiv flac-decode recording.flac recording.wav
 ./dmiv flac-encode recording.wav archive.flac
 ./dmiv wav-transition first.wav second.wav joined.wav --samples 48000
+./dmiv wav-resample original.wav converted.wav --rate 48000
 ./dmiv mux-mkv clip.y4m audio.wav movie.mkv
 ./dmiv y4m-edit video.y4m clip.y4m --trim 24 48 --crop 32 16 640 360 --flip-v
 ./dmiv y4m-transition first.y4m second.y4m joined.y4m --frames 24
@@ -91,5 +92,7 @@ linear overlap in sample frames and zero selects a hard cut. Use `--start` to
 place the cut or the start of the overlap in the first clip. Windows and
 Linux x64 stream the join and write RF64 when the output exceeds the RIFF
 size field. The portable CLI caps buffered output at 64 MiB.
+
+`wav-resample` converts integer PCM WAVE to a requested sample rate with antialiasing. Windows and Linux x64 stream fixed blocks. The portable CLI caps buffered output at 64 MiB.
 
 The package includes the DMIV and codec dependency license notices. `BUILD.json` identifies the target and source revisions. Match the archive against the SHA-256 provided with the bundles.

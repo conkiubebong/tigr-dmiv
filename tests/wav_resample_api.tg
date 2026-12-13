@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import sys
+from dmiv import wav_resample
+from dmiv._pcm_wave import _WaveLayout, _wave_header
+from dmiv._wave_input import _WaveClip
+from dmiv._wave_resample import _MAX_OFFSET, _ResamplePlan
+
+
+def _repeat(data: list[int], repeats: int) -> None:
+    for i in range(repeats):
+        result: list[int] = wav_resample(data, 16, 48)
+        assert result[46] == 42
+
+
+def _verify(args: list[str]) -> None:
+    # One 16-bit mono sample with value 42.
+    data: list[int] = [
+        82, 73, 70, 70, 38, 0, 0, 0, 87, 65, 86, 69, 102, 109, 116, 32,
+        16, 0, 0, 0, 1, 0, 1, 0, 8, 0, 0, 0, 16, 0, 0, 0,
+        2, 0, 16, 0, 100, 97, 116, 97, 2, 0, 0, 0, 42, 0
+    ]
+    tested: list[int] = wav_resample(data, 16, 48)
+    assert len(tested) == 48
+    assert tested[24] == 16 and tested[40] == 4
+    assert tested[44] == 42 and tested[45] == 0 and tested[46] == 42 and tested[47] == 0
+    rejected: bool = False
+    try:
+        too_large: list[int] = wav_resample(data, 16, 47)
+    except ValueError:
+        rejected = True
+    assert rejected
+    layout: _WaveLayout = _WaveLayout(44100, 2, 16, 3)
+    clip: _WaveClip = _WaveClip(layout, 44, 1073741824)
+    plan: _ResamplePlan = _ResamplePlan(clip, 48000, _MAX_OFFSET)
+    header: list[int] = _wave_header(plan.layout, plan.frames, plan.rf64)
+    assert plan.frames == 1168698584
+    assert plan.rf64 and len(header) == 80 and header[0] == 82 and header[1] == 70
+    assert plan.output_bytes == 80 + 4 * plan.frames
+    _repeat(data, int(args[-1]))
+    print("PASS native WAV resampling API, exact budget and RF64 output plan")
+
+
+_verify(sys.argv)

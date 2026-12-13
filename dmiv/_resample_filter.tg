@@ -1,0 +1,142 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Q30 Blackman-windowed sinc bank and PCM convolution."""
+
+_SCALE: int = 1 << 30
+_HALF: int = 1 << 29
+_PI: float = 3.141592653589793
+_HALF_PI: float = 1.5707963267948966
+_TAU: float = 6.283185307179586
+_PHASES: int = 1024
+
+
+def _sine(angle: float) -> float:
+    # Reduce to [-pi/2, pi/2]. The degree-15 Taylor remainder there is
+    # below 4e-12, well inside the resolution of the Q30 coefficient bank.
+    x: float = angle - _TAU * float(round(angle / _TAU))
+    if x > _HALF_PI:
+        x = _PI - x
+    elif x < -_HALF_PI:
+        x = -_PI - x
+    z: float = x * x
+    p: float = -7.647163731819816e-13
+    p = 1.6059043836821613e-10 + z * p
+    p = -2.505210838544172e-8 + z * p
+    p = 2.7557319223985893e-6 + z * p
+    p = -0.0001984126984126984 + z * p
+    p = 0.008333333333333333 + z * p
+    p = -0.16666666666666666 + z * p
+    return x + x * z * p
+
+
+def _gcd(a: int, b: int) -> int:
+    while b != 0:
+        remainder: int = a % b
+        a = b
+        b = remainder
+    return a
+
+
+class _ResampleFilter:
+    numerator: int
+    denominator: int
+    radius: int
+    taps: int
+    phases: int
+    weights: list[int]
+    ready: list[int]
+    shape: list[float]
+    cutoff: float
+
+    def __init__(self, source: int, target: int) -> None:
+        common: int = _gcd(source, target)
+        self.numerator = source // common
+        self.denominator = target // common
+        self.radius = max(24, (24 * source + target - 1) // target)
+        self.taps = 2 * self.radius
+        self.phases = min(self.denominator, _PHASES)
+        entries: int = self.phases if self.denominator <= _PHASES else self.phases + 1
+        self.cutoff = 0.90 * float(min(source, target)) / float(source)
+        self.weights = []
+        self.weights.resize(entries * self.taps)
+        self.ready = []
+        self.ready.resize(entries)
+        self.shape = []
+        self.shape.resize(self.taps)
+
+    def _fill(self, phase: int, start: int) -> None:
+        fraction: float = float(phase) / float(self.phases)
+        length: float = float(self.radius)
+        taps: int = self.taps
+        shape: list[float] = self.shape
+        weights: list[int] = self.weights
+        cutoff: float = self.cutoff
+        sum_weights: float = 0.0
+        first: float = float(1 - self.radius) - fraction
+        sinc_step: float = _PI * cutoff
+        window_step: float = _PI / length
+        sinc_s: float = _sine(sinc_step * first)
+        sinc_c: float = _sine(_HALF_PI + sinc_step * first)
+        sinc_ds: float = _sine(sinc_step)
+        sinc_dc: float = _sine(_HALF_PI + sinc_step)
+        win_s: float = _sine(window_step * first)
+        win_c: float = _sine(_HALF_PI + window_step * first)
+        win_ds: float = _sine(window_step)
+        win_dc: float = _sine(_HALF_PI + window_step)
+        for tap in range(taps):
+            x: float = first + float(tap)
+            window: float = 0.34 + 0.50 * win_c + 0.16 * win_c * win_c
+            gain: float = cutoff
+            if x != 0.0:
+                gain = sinc_s / (_PI * x)
+            value: float = gain * window
+            shape[tap] = value
+            sum_weights += value
+            next_sinc_s: float = sinc_s * sinc_dc + sinc_c * sinc_ds
+            sinc_c = sinc_c * sinc_dc - sinc_s * sinc_ds
+            sinc_s = next_sinc_s
+            next_win_s: float = win_s * win_dc + win_c * win_ds
+            win_c = win_c * win_dc - win_s * win_ds
+            win_s = next_win_s
+        scale: float = float(_SCALE) / sum_weights
+        total: int = 0
+        magnitude: int = 0
+        for i in range(taps):
+            weight: int = round(shape[i] * scale)
+            weights[start + i] = weight
+            total += weight
+            magnitude += abs(weight)
+        # Preserve unity DC exactly. The strict L1 bound also guarantees that
+        # every partial sum fits signed 64 bits with signed 32-bit input.
+        fix: int = _SCALE - total
+        if magnitude + abs(fix) >= 4 * _SCALE:
+            raise ValueError("resampling coefficient magnitude exceeds PCM accumulator")
+        weights[start + self.radius - 1] += fix
+        self.ready[phase] = 1
+
+    def bank_offset(self, fraction: int) -> int:
+        phase: int = fraction
+        if self.denominator > self.phases:
+            phase = (fraction * self.phases + self.denominator // 2) // self.denominator
+        start: int = phase * self.taps
+        if self.ready[phase] == 0:
+            self._fill(phase, start)
+        return start
+
+
+def _rounded_pcm(sum_weights: int, lower: int, upper: int) -> int:
+    value: int = (sum_weights + _HALF) >> 30
+    if sum_weights < 0:
+        value = -(((-sum_weights) + _HALF) >> 30)
+    return min(upper, max(lower, value))
+
+
+def _resample_frame(samples: list[int], weights: list[int], output: list[int],
+                    base: int, at: int, start: int, taps: int, channels: int,
+                    lower: int, upper: int) -> None:
+    for channel in range(channels):
+        source: int = base + channel
+        total: int = 0
+        for tap in range(start, start + taps):
+            total += samples[source] * weights[tap]
+            source += channels
+        output[at + channel] = _rounded_pcm(total, lower, upper)

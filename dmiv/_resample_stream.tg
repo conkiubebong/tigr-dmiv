@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from ._media_stream import _PagedMediaInput
+from ._pcm_wave import _WaveLayout
+from ._wave_input import _WaveClip, _read_wave_clip
+from ._wave_resample import _MAX_OFFSET, _ResampleIo, _ResamplePlan, _write_resampled_wave
+
+
+class _FileResampleIo(_ResampleIo):
+    source: int
+    target: int
+    buffer: int
+    read: Callable[[int, int, int, int], None]
+    write: Callable[[int, int, int], None]
+
+    def __init__(self, source: int, target: int, buffer: int,
+                 read: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
+        super().__init__()
+        self.source = source
+        self.target = target
+        self.buffer = buffer
+        self.read = read
+        self.write = write
+
+    def header(self, value: list[int], dest: list[int]) -> None:
+        mem.write_u8s(self.buffer, value, 0, len(value))
+        self.write(self.target, self.buffer, len(value))
+
+    def copy_pcm(self, data: list[int], dest: list[int], first: int, length: int) -> None:
+        self.read(self.source, self.buffer, first, length)
+        self.write(self.target, self.buffer, length)
+
+    def load(self, data: list[int], first: int, count: int, layout: _WaveLayout,
+             output: list[int], base: int) -> None:
+        self.read(self.source, self.buffer, first, count * layout.stride)
+        width: int = layout.width
+        limit: int = base + count * layout.channels
+        cursor: int = self.buffer
+        shift: int = layout.shift
+        if width == 2 and shift == 0:
+            for i in range(base, limit):
+                output[i] = mem.read_i16(cursor)
+                cursor += 2
+            return
+        pad: int = (1 << shift) - 1
+        for j in range(base, limit):
+            word: int = 0
+            if width == 1:
+                word = mem.read_u8(cursor) - 128
+            elif width == 2:
+                word = mem.read_i16(cursor)
+            elif width == 3:
+                word = (mem.read_i8(cursor + 2) << 16) | mem.read_u16(cursor)
+            else:
+                word = mem.read_i32(cursor)
+            if (word & pad) != 0:
+                raise ValueError("WAVE sample has nonzero bits below its declared precision")
+            output[j] = word >> shift
+            cursor += width
+
+    def emit(self, samples: list[int], count: int, layout: _WaveLayout, dest: list[int]) -> None:
+        width: int = layout.width
+        cursor: int = self.buffer
+        total: int = count * layout.channels
+        shift: int = layout.shift
+        if width == 2 and shift == 0:
+            for i in range(total):
+                mem.write_i16(cursor, samples[i])
+                cursor += 2
+        else:
+            for j in range(total):
+                word: int = samples[j] << shift
+                if width == 1:
+                    mem.write_u8(cursor, word + 128)
+                elif width == 2:
+                    mem.write_i16(cursor, word)
+                elif width == 3:
+                    mem.write_u16(cursor, word & 0xffff)
+                    mem.write_u8(cursor + 2, (word >> 16) & 255)
+                else:
+                    mem.write_i32(cursor, word)
+                cursor += width
+        self.write(self.target, self.buffer, total * width)
+
+    def finish(self, dest: list[int], padded: bool) -> None:
+        if padded:
+            mem.write_u8(self.buffer, 0)
+            self.write(self.target, self.buffer, 1)
+
+
+def _write_wave_resample(source: int, target: int, size: int, buffer: int, rate: int,
+                         read: Callable[[int, int, int, int], None],
+                         write: Callable[[int, int, int], None]) -> None:
+    input: _PagedMediaInput = _PagedMediaInput(source, size, buffer, read, 8192)
+    empty: list[int] = []
+    clip: _WaveClip = _read_wave_clip(input, empty)
+    plan: _ResamplePlan = _ResamplePlan(clip, rate, _MAX_OFFSET)
+    # The caller's 1 MiB transfer buffer covers up to (8192 + 768) frames
+    # of eight-channel 32-bit PCM during input staging.
+    io: _FileResampleIo = _FileResampleIo(source, target, buffer, read, write)
+    output: list[int] = []
+    _write_resampled_wave(empty, output, clip, plan, io)

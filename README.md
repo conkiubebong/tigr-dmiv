@@ -34,6 +34,7 @@ daomai build --release --strict --path . cli/linux.tg -o out/dmiv
 ./out/dmiv flac-decode recording.flac recording.wav
 ./out/dmiv flac-encode recording.wav archive.flac
 ./out/dmiv wav-transition first.wav second.wav joined.wav --samples 48000
+./out/dmiv wav-resample original.wav converted.wav --rate 48000
 ./out/dmiv y4m-edit video.y4m clip.y4m --trim 24 48 --crop 32 16 640 360 --flip-v
 ./out/dmiv y4m-transition first.y4m second.y4m joined.y4m --frames 24
 ./out/dmiv h264-encode clip.y4m clip.h264 --keyint 60
@@ -171,6 +172,32 @@ max_output=67108864)`, which returns an owned octet list. The API accepts
 block lengths from 16 to 4,608 PCM frames, with a shorter last block as needed.
 Use a new destination. Run `tests/flac_encode_smoke.py DMIV --ffmpeg FFMPEG` for
 lossless PCM checks and `tests/flac_encode_api.tg` for the byte budget.
+
+### PCM WAVE sample-rate conversion
+
+`dmiv wav-resample INPUT OUTPUT --rate HZ` converts integer PCM in RIFF or
+RF64 WAVE. It keeps channel order, speaker mask, sample container width and
+valid-bit depth. It emits a new PCM header and the audio data. The sample-rate
+range is 1–768,000 Hz with conversion ratios between 1:16 and 16:1 and up to
+eight channels. Output contains the ceiling of input frames times the rate
+ratio. Keeping the same rate copies the PCM bytes exactly.
+
+The converter uses a unity-gain Blackman-windowed sinc bank with Q30
+coefficients and exact rational sample positions. The bank uses exact
+phases when the reduced output denominator is at most 1,024 and a nearest
+phase on a 1,024-interval grid otherwise. The cutoff is 90% of the smaller
+Nyquist frequency. It extends the first and last sample at the boundaries,
+rounds to the nearest integer with half ties away from zero, and clips to valid
+PCM range. Output dithering, float PCM and dynamic clock correction are
+outside this interface.
+
+Windows and Linux x64 stream fixed blocks, switch to RF64 when needed and
+publish to a new destination exclusively. The public
+`wav_resample(data, rate, max_output_bytes=67108864)` returns an owned WAVE
+byte list within the caller's budget. The portable CLI uses this buffered
+path. Run `tests/wav_resample_smoke.py DMIV --ffmpeg FFMPEG` for signal
+comparison and `tests/wav_resample_api.tg` for the budget and RF64 layout.
+[FFmpeg resampler](https://ffmpeg.org/ffmpeg-resampler.html) · [RF64 specification](https://tech.ebu.ch/docs/tech/tech3306.pdf)
 
 ### PCM WAVE cuts and crossfades
 
