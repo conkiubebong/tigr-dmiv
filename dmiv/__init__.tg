@@ -32,3 +32,4 @@ from ._wav_transition import WavTransition, wav_transition
 from ._raw_mkv_mux import y4m_wave_to_matroska
 from ._flac_meta import FlacInfo, probe_flac
 from ._flac_wave import flac_to_wave
+from ._flac_encode import wave_to_flac

@@ -1,0 +1,155 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._flac_encode_bits import _FlacWriter
+
+
+def _fold(value: int) -> int:
+    return (value << 1) ^ (value >> 63)
+
+
+def _rice_parameter(sum_folded: int, count: int) -> int:
+    mean: int = sum_folded // count
+    param: int = 0
+    while mean >= 2 and param < 30:
+        mean >>= 1
+        param += 1
+    return param
+
+
+def _fixed_delta(samples: list[int], i: int, order: int) -> int:
+    x: int = samples[i]
+    if order == 0:
+        return x
+    a: int = samples[i - 1]
+    if order == 1:
+        return x - a
+    b: int = samples[i - 2]
+    if order == 2:
+        return x - 2 * a + b
+    c: int = samples[i - 3]
+    if order == 3:
+        return x - 3 * a + 3 * b - c
+    return x - 4 * a + 6 * b - 4 * c + samples[i - 4]
+
+
+class _FlacPredictor:
+    folded: list[int]
+    sums: list[int]
+    peaks: list[int]
+    params: list[int]
+
+    def __init__(self, capacity: int) -> None:
+        self.folded = []
+        self.folded.resize(capacity)
+        self.sums = [0, 0, 0, 0, 0]
+        self.peaks = [0, 0, 0, 0, 0]
+        self.params = [0, 0, 0, 0, 0]
+
+    def _analyze(self, samples: list[int], at: int, count: int) -> None:
+        for order in range(5):
+            self.sums[order] = 0
+            self.peaks[order] = 0
+        a: int = 0
+        b: int = 0
+        c: int = 0
+        d: int = 0
+        for i in range(count):
+            x: int = samples[at + i]
+            d1: int = x - a
+            d2: int = d1 - b
+            d3: int = d2 - c
+            d4: int = d3 - d
+            a = x
+            b = d1
+            c = d2
+            d = d3
+            self._add(0, x)
+            if i >= 1:
+                self._add(1, d1)
+            if i >= 2:
+                self._add(2, d2)
+            if i >= 3:
+                self._add(3, d3)
+            if i >= 4:
+                self._add(4, d4)
+
+    def _add(self, order: int, value: int) -> None:
+        folded: int = _fold(value)
+        self.sums[order] += folded
+        self.peaks[order] = max(self.peaks[order], folded)
+
+    def _order(self, count: int, depth: int) -> int:
+        best: int = count * depth
+        chosen: int = -1
+        for order in range(min(5, count)):
+            if self.peaks[order] < 4294967294:
+                length: int = count - order
+                sum_folded: int = self.sums[order]
+                param: int = _rice_parameter(sum_folded, length)
+                cost: int = order * depth + 11 + length * (1 + param) + (sum_folded >> param)
+                if cost < best:
+                    best = cost
+                    chosen = order
+        return chosen
+
+    def _partition(self, at: int, end: int, slot: int) -> int:
+        total: int = 0
+        for i in range(at, end):
+            total += self.folded[i]
+        param: int = _rice_parameter(total, end - at)
+        self.params[slot] = param
+        bits: int = (end - at) * (1 + param)
+        for j in range(at, end):
+            bits += self.folded[j] >> param
+        return bits
+
+    def _fixed(self, writer: _FlacWriter, samples: list[int], at: int, count: int, depth: int,
+               order: int) -> bool:
+        for i in range(order, count):
+            self.folded[i] = _fold(_fixed_delta(samples, at + i, order))
+        whole: int = self._partition(order, count, 0)
+        wide: bool = self.params[0] >= 15
+        slots: int = 1
+        slot: int = 0
+        size: int = count
+        best: int = whole + (5 if wide else 4)
+        if count >= 128 and count % 4 == 0:
+            part: int = count // 4
+            split: int = self._partition(order, part, 1) + self._partition(part, 2 * part, 2)
+            split += self._partition(2 * part, 3 * part, 3) + self._partition(3 * part, count, 4)
+            split_wide: bool = max(max(self.params[1], self.params[2]), max(self.params[3], self.params[4])) >= 15
+            split += 20 if split_wide else 16
+            if split < best:
+                slots = 4
+                slot = 1
+                size = part
+                best = split
+                wide = split_wide
+        if order * depth + 6 + best >= count * depth:
+            return False
+        writer.put((8 + order) << 1, 8)
+        for warm in range(order):
+            writer.put(samples[at + warm], depth)
+        writer.put(1 if wide else 0, 2)
+        writer.put(2 if slots == 4 else 0, 4)
+        start: int = order
+        for section in range(slots):
+            param: int = self.params[slot + section]
+            writer.put(param, 5 if wide else 4)
+            end: int = (section + 1) * size
+            for index in range(start, end):
+                writer.rice(self.folded[index], param)
+            start = end
+        return True
+
+    def subframe(self, writer: _FlacWriter, samples: list[int], at: int, count: int, depth: int) -> None:
+        self._analyze(samples, at, count)
+        if self.sums[1] == 0:
+            writer.put(0, 8)
+            writer.put(samples[at], depth)
+            return
+        order: int = self._order(count, depth)
+        if order >= 0 and self._fixed(writer, samples, at, count, depth, order):
+            return
+        writer.put(2, 8)
+        for i in range(at, at + count):
+            writer.put(samples[i], depth)

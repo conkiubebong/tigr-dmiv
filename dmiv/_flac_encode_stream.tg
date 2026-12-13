@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from ._flac_encode import _FlacSink, _encode_wave_flac, _FLAC_BLOCK_FRAMES
+from ._media_stream import _PagedMediaInput
+from ._stream import _COPY_BYTES
+from ._wave_input import _WaveClip, _read_wave_clip
+
+
+class _FileFlacSink(_FlacSink):
+    target: int
+    buffer: int
+    write: Callable[[int, int, int], None]
+
+    def __init__(self, target: int, buffer: int, write: Callable[[int, int, int], None]) -> None:
+        super().__init__(0)
+        self.target = target
+        self.buffer = buffer
+        self.write = write
+
+    def emit(self, frame: bytearray, count: int) -> None:
+        for i in range(count):
+            mem.write_u8(self.buffer + i, int(frame[i]))
+        self.write(self.target, self.buffer, count)
+
+
+def _write_wave_flac(source: int, target: int, size: int, buffer: int,
+                     read_at: Callable[[int, int, int, int], None],
+                     write: Callable[[int, int, int], None]) -> None:
+    input: _PagedMediaInput = _PagedMediaInput(source, size, buffer, read_at, _COPY_BYTES)
+    empty: list[int] = []
+    clip: _WaveClip = _read_wave_clip(input, empty)
+    if clip.layout.channels > 8:
+        raise ValueError("PCM format exceeds the FLAC channel limit")
+    packet: int = mem.alloc(128 + _FLAC_BLOCK_FRAMES * clip.layout.stride)
+    try:
+        sink: _FileFlacSink = _FileFlacSink(target, packet, write)
+        _encode_wave_flac(input, empty, clip, _FLAC_BLOCK_FRAMES, sink)
+    finally:
+        mem.free(packet)

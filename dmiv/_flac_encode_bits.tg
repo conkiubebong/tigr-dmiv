@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._flac_bits import _CRC8, _CRC16
+
+
+class _FlacWriter:
+    """MSB-first writer backed by one reusable frame buffer."""
+    data: bytearray
+    count: int
+    cache: int
+    bits: int
+
+    def __init__(self, capacity: int) -> None:
+        self.data = bytearray(capacity)
+        self.count = 0
+        self.cache = 0
+        self.bits = 0
+
+    def start(self) -> None:
+        self.count = 0
+        self.cache = 0
+        self.bits = 0
+
+    def byte(self, word: int) -> None:
+        self.data[self.count] = u8(word & 255)
+        self.count += 1
+
+    def big(self, word: int, width: int) -> None:
+        for i in range(width):
+            self.byte(word >> (8 * (width - 1 - i)))
+
+    def small(self, word: int, width: int) -> None:
+        for i in range(width):
+            self.byte(word >> (8 * i))
+
+    def text(self, value: str) -> None:
+        for i in range(len(value)):
+            self.byte(ord(value[i]))
+
+    def put(self, word: int, width: int) -> None:
+        cache: int = (self.cache << width) | (word & ((1 << width) - 1))
+        bits: int = self.bits + width
+        while bits >= 8:
+            bits -= 8
+            self.byte(cache >> bits)
+        self.cache = cache & ((1 << bits) - 1)
+        self.bits = bits
+
+    def rice(self, folded: int, param: int) -> None:
+        zeros: int = folded >> param
+        if zeros + self.bits >= 8:
+            self.byte(self.cache << (8 - self.bits))
+            zeros -= 8 - self.bits
+            self.cache = 0
+            self.bits = 0
+            while zeros >= 8:
+                self.byte(0)
+                zeros -= 8
+        self.cache <<= zeros
+        self.bits += zeros
+        self.put((1 << param) | (folded & ((1 << param) - 1)), param + 1)
+
+    def number(self, value: int) -> None:
+        if value < 128:
+            self.byte(value)
+            return
+        following: int = 1
+        while value >= (1 << (5 * following + 6)):
+            following += 1
+        leading: int = (255 << (7 - following)) & 255
+        self.byte(leading | (value >> (6 * following)))
+        for i in range(following):
+            self.byte(128 | ((value >> (6 * (following - 1 - i))) & 63))
+
+    def header_crc(self) -> None:
+        crc: int = 0
+        for i in range(self.count):
+            crc = _CRC8[crc ^ int(self.data[i])]
+        self.byte(crc)
+
+    def frame_crc(self) -> None:
+        if self.bits != 0:
+            self.byte(self.cache << (8 - self.bits))
+        crc: int = 0
+        for i in range(self.count):
+            crc = ((crc << 8) & 65535) ^ _CRC16[(crc >> 8) ^ int(self.data[i])]
+        self.big(crc, 2)
