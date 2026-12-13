@@ -23,29 +23,37 @@ class _WaveJoin:
     rf64: bool
 
     def __init__(self, a: _WaveClip, b: _WaveClip, options: WavTransition) -> None:
-        if options.samples < 0 or options.samples > 0x7fffffff or options.start < -1:
-            raise ValueError("invalid WAVE transition sample range")
-        left: _WaveLayout = a.layout
-        right: _WaveLayout = b.layout
-        if (left.rate != right.rate or left.channels != right.channels or left.width != right.width
-                or left.depth != right.depth or left.mask != right.mask):
-            raise ValueError("WAVE inputs require matching sample rate, channels, PCM depth and speaker mask")
-        if options.samples > a.frames or options.samples > b.frames:
-            raise ValueError("WAVE input is shorter than the requested overlap")
-        start: int = a.frames - options.samples if options.start == -1 else options.start
-        if start > a.frames - options.samples:
-            raise ValueError("WAVE transition start or overlap lies after the first input")
-        if start > (0x7fffffffffffffff - left.header_size - 37) // left.stride - b.frames:
-            raise ValueError("WAVE output exceeds signed file offsets")
-        self.prefix = start * left.stride
-        self.overlap = options.samples * left.stride
-        self.tail = (b.frames - options.samples) * left.stride
-        self.frames = start + b.frames
-        payload: int = self.frames * left.stride
-        self.size = left.header_size + payload + (payload & 1)
+        layout: _WaveLayout = a.layout
+        overlap: int = options.samples
+        start: int = a.frames - overlap if options.start == -1 else options.start
+        second: int = b.frames
+        self.prefix = start * layout.stride
+        self.overlap = overlap * layout.stride
+        self.tail = (second - overlap) * layout.stride
+        self.frames = start + second
+        payload: int = self.frames * layout.stride
+        self.size = layout.header_size + payload + (payload & 1)
         self.rf64 = self.size - 8 > 0xffffffff
         if self.rf64:
             self.size += 36
+
+
+def _wave_join_issue(a: _WaveClip, b: _WaveClip, options: WavTransition) -> str:
+    if options.samples < 0 or options.samples > 0x7fffffff or options.start < -1:
+        return "invalid WAVE transition sample range"
+    left: _WaveLayout = a.layout
+    right: _WaveLayout = b.layout
+    if (left.rate != right.rate or left.channels != right.channels or left.width != right.width
+            or left.depth != right.depth or left.mask != right.mask):
+        return "WAVE inputs require matching sample rate, channels, PCM depth and speaker mask"
+    if options.samples > a.frames or options.samples > b.frames:
+        return "WAVE input is shorter than the requested overlap"
+    start: int = a.frames - options.samples if options.start == -1 else options.start
+    if start > a.frames - options.samples:
+        return "WAVE transition start or overlap lies after the first input"
+    if start > (0x7fffffffffffffff - left.header_size - 37) // left.stride - b.frames:
+        return "WAVE output exceeds signed file offsets"
+    return ""
 
 
 def _pcm_value(word: int, width: int, shift: int) -> int:
@@ -90,26 +98,56 @@ def _blend_buffer(left: _MediaInput, first: list[int], right: _MediaInput, secon
             pos += layout.width
 
 
+def _add_buffered_clip(source: _MediaInput, data: list[int], clips: list[_WaveClip]) -> bool:
+    try:
+        clip: _WaveClip = _read_wave_clip(source, data)
+        clips.append(clip)
+        return True
+    except ValueError:
+        return False
+
+
+def _write_buffered_wave(left: _MediaInput, a_data: list[int], right: _MediaInput, b_data: list[int],
+                         a: _WaveClip, b: _WaveClip, plan: _WaveJoin, out: list[int], header: int) -> bool:
+    try:
+        left.read_into(a_data, a.payload, plan.prefix, out, header)
+        _blend_buffer(left, a_data, right, b_data, a, b, plan, out, header)
+        right.read_into(b_data, b.payload + plan.overlap, plan.tail, out, header + plan.prefix + plan.overlap)
+        return True
+    except ValueError:
+        return False
+
+
 def _buffer_wave_transition(left: list[int], right: list[int], options: WavTransition,
                             max_output: int) -> list[int]:
+    # Short results carry rejection status across the ownership boundary.
+    # A complete WAVE file always has at least 44 bytes.
     a_source: _MediaInput = _MediaInput(len(left))
     b_source: _MediaInput = _MediaInput(len(right))
-    a: _WaveClip = _read_wave_clip(a_source, left)
-    b: _WaveClip = _read_wave_clip(b_source, right)
+    clips: list[_WaveClip] = []
+    if not _add_buffered_clip(a_source, left, clips) or not _add_buffered_clip(b_source, right, clips):
+        return [0]
+    b: _WaveClip = clips.pop()
+    a: _WaveClip = clips.pop()
+    if _wave_join_issue(a, b, options) != "":
+        return [0]
     plan: _WaveJoin = _WaveJoin(a, b, options)
     if plan.size > max_output:
         return []
     out: list[int] = _wave_header(a.layout, plan.frames, plan.rf64)
     header: int = len(out)
     out.resize(plan.size)
-    a_source.read_into(left, a.payload, plan.prefix, out, header)
-    _blend_buffer(a_source, left, b_source, right, a, b, plan, out, header)
-    b_source.read_into(right, b.payload + plan.overlap, plan.tail, out, header + plan.prefix + plan.overlap)
+    if not _write_buffered_wave(a_source, left, b_source, right, a, b, plan, out, header):
+        return [0]
     return out
 
 
 def _wave_budget_error() -> list[int]:
     raise ValueError("buffered WAVE exceeds its output budget")
+
+
+def _wave_input_error() -> list[int]:
+    raise ValueError("invalid or incompatible PCM WAVE transition input")
 
 
 def wav_transition(left: list[int], right: list[int], options: WavTransition,
@@ -126,4 +164,7 @@ def wav_transition(left: list[int], right: list[int], options: WavTransition,
     if len(output) == 0:
         del output
         return _wave_budget_error()
+    if len(output) == 1:
+        del output
+        return _wave_input_error()
     return output

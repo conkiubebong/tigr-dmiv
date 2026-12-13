@@ -33,7 +33,8 @@ def _speaker_count(mask: int) -> int:
     return count
 
 
-def _wave_format(source: _MediaInput, data: list[int], at: int, size: int) -> _WaveLayout:
+def _wave_format(source: _MediaInput, data: list[int], at: int, size: int,
+                 payload_size: int, rf_frames: int) -> _WaveLayout:
     if size < 16:
         raise ValueError("truncated WAVE format")
     tag: int = _wave_u16(source, data, at)
@@ -47,6 +48,10 @@ def _wave_format(source: _MediaInput, data: list[int], at: int, size: int) -> _W
     width: int = bits // 8
     if channels == 0 or rate == 0 or stride != channels * width or byte_rate != rate * stride:
         raise ValueError("invalid WAVE channel count, sample rate or alignment")
+    if payload_size % stride != 0:
+        raise ValueError("incomplete WAVE sample frame")
+    if rf_frames != 0 and rf_frames != payload_size // stride:
+        raise ValueError("RF64 sample count disagrees with ds64")
     depth: int = bits
     mask: int = 0
     if tag == 0xfffe:
@@ -134,10 +139,6 @@ def _read_wave_clip(source: _MediaInput, data: list[int]) -> _WaveClip:
         at = body + length + (length & 1)
     if fmt_at == 0 or payload == 0 or table != table_end:
         raise ValueError("missing WAVE format, data or RF64 table chunk")
-    layout: _WaveLayout = _wave_format(source, data, fmt_at, fmt_size)
-    if payload_size % layout.stride != 0:
-        raise ValueError("incomplete WAVE sample frame")
+    layout: _WaveLayout = _wave_format(source, data, fmt_at, fmt_size, payload_size, rf_frames)
     frames: int = payload_size // layout.stride
-    if rf_frames != 0 and rf_frames != frames:
-        raise ValueError("RF64 sample count disagrees with ds64")
     return _WaveClip(layout, payload, frames)

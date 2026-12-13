@@ -4,7 +4,7 @@ from ._media_stream import _PagedMediaInput
 from ._pcm_wave import _WaveLayout, _wave_header
 from ._probe import MediaInfo, _pcm_wave_info
 from ._stream import _COPY_BYTES
-from ._wav_transition import WavTransition, _WaveJoin
+from ._wav_transition import WavTransition, _WaveJoin, _wave_join_issue
 from ._wave_input import _WaveClip, _read_wave_clip
 
 
@@ -103,6 +103,9 @@ def _write_wav_transition(a: int, a_size: int, b: int, b_size: int, target: int,
     empty: list[int] = []
     first: _WaveClip = _read_wave_clip(a_source, empty)
     second: _WaveClip = _read_wave_clip(b_source, empty)
+    issue: str = _wave_join_issue(first, second, options)
+    if issue != "":
+        raise ValueError(issue)
     plan: _WaveJoin = _WaveJoin(first, second, options)
     header: list[int] = _wave_header(first.layout, plan.frames, plan.rf64)
     mem.write_u8s(buffer, header, 0, len(header))

@@ -23,13 +23,28 @@ def _check(a: list[int], b: list[int], options: WavTransition) -> None:
     assert len(a) == 52 and len(b) == 52
 
 
-def _reject(a: list[int], b: list[int], options: WavTransition) -> None:
+def _reject(a: list[int], b: list[int], options: WavTransition, budget: int = 55) -> None:
     rejected: bool = False
     try:
-        result: list[int] = wav_transition(a, b, options, max_output=55)
+        result: list[int] = wav_transition(a, b, options, max_output=budget)
     except ValueError:
         rejected = True
     assert rejected
+
+
+def _reject_inputs(first: list[int], second: list[int], options: WavTransition, count: int) -> None:
+    truncated: list[int] = []
+    misaligned: list[int] = _clip([0, 0, 0, 0])
+    misaligned[40] = 7
+    bad_sample: list[int] = _clip([23, -40, 52, -52])
+    bad_sample[50] = 256
+    bad_range: WavTransition = WavTransition(6)
+    for i in range(count):
+        _reject(first, second, options)
+        _reject(first, truncated, options, 100)
+        _reject(first, misaligned, options, 100)
+        _reject(first, bad_sample, options, 100)
+        _reject(first, second, bad_range, 100)
 
 
 def _run(args: list[str]) -> None:
@@ -40,12 +55,11 @@ def _run(args: list[str]) -> None:
     second: list[int] = _clip([23, -40, 52, -52])
     options: WavTransition = WavTransition(2)
     if count < 0:
-        for i in range(1 - count):
-            _reject(first, second, options)
+        _reject_inputs(first, second, options, -count)
     else:
         for i in range(count + 1):
             _check(first, second, options)
-        _reject(first, second, options)
+        _reject_inputs(first, second, options, 1)
     print("PASS public PCM WAVE transition API")
 
 
