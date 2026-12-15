@@ -4,8 +4,17 @@
   "summary": "Native Tigr toolkit for media probing, IMA ADPCM and G.711 WAVE, image codecs, and MP4, Matroska and MPEG-TS workflows.",
   "domain": "video-audio",
   "use_when": "Probe, decode or transform local media with the DMIV library or CLI.",
-  "keywords": ["media", "adpcm", "wave", "g711", "mp4", "matroska", "mpegts", "codecs"],
-  "latest": "v0.2.0",
+  "keywords": [
+    "media",
+    "adpcm",
+    "wave",
+    "g711",
+    "mp4",
+    "matroska",
+    "mpegts",
+    "codecs"
+  ],
+  "latest": "v0.3.0",
   "versions": {
     "v0.1.0": {
       "url": "https://github.com/conkiubebong/tigr-dmiv/releases/download/v0.1.0/tigr-dmiv-v0.1.0.zip",
@@ -29,6 +38,12 @@
       "url": "https://github.com/conkiubebong/tigr_dmiv/releases/download/v0.2.0/tigr_dmiv-v0.2.0.zip",
       "sha256": "778be3f22416c71bf58ea453bd2603b77be54e52dce9f3c32e74c73dbdd17229",
       "date": "2026-12-15",
+      "dependencies": {}
+    },
+    "v0.3.0": {
+      "url": "https://github.com/conkiubebong/tigr_dmiv/releases/download/v0.3.0/tigr_dmiv-v0.3.0.zip",
+      "sha256": "3125d1ff1e17c5611d1c62c89e05a62eb1ea509eecd15d464ff8c3aeea785db0",
+      "date": "2026-12-16",
       "dependencies": {}
     }
   },
