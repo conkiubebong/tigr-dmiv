@@ -1,0 +1,251 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
+# Benchmark of the hot paths of the library API. Not a test.
+#     bench_dmiv <dir> [passes]
+# <dir> holds a48.wav (16-bit stereo 48 kHz), a48.flac, a8.wav (16-bit mono
+# 8 kHz), a8_alaw.wav, a8_mulaw.wav, v.mp4 (H.264 Baseline + AAC) and v.mkv
+# (the same streams remuxed); work/ in this repository is where the
+# commands in the commit messages put them (ffmpeg generated).
+# Prints, for each operation, the best time of the passes and a rate, then a
+# CHECKSUM line (FNV-1a over every output) that must not change when the
+# code is optimised.
+
+import sys
+import time
+import fs
+from dmiv import probe_bytes, mp4_track_packets, matroska_track_packets, probe_matroska
+from dmiv import flac_to_wave, wave_to_flac, wav_resample, wave_to_g711, g711_to_wave, probe_flac
+from dmiv import G711Codec, mp4_avc_y4m
+from dmiv import mp4_to_matroska, mp4_faststart
+
+def fnv(h: int, v: int) -> int:
+    return ((h ^ v) * 16777619) & 0xFFFFFFFF
+
+def fnv_list(h: int, xs: list[int]) -> int:
+    for v in xs:
+        h = fnv(h, v)
+    return h
+
+def report(name: str, best: float, units: float, unit_name: str):
+    print(name + " " + str(best * 1000.0) + " ms  " + str(units / best / 1000000.0) + " M" + unit_name + "/s")
+
+def main():
+    dirp = sys.argv[1]
+    passes = 3
+    if len(sys.argv) > 2:
+        passes = int(sys.argv[2])
+    wav: list[int] = fs.read_bytes(dirp + "/a48.wav")
+    flac: list[int] = fs.read_bytes(dirp + "/a48.flac")
+    wav8: list[int] = fs.read_bytes(dirp + "/a8.wav")
+    alaw: list[int] = fs.read_bytes(dirp + "/a8_alaw.wav")
+    mulaw: list[int] = fs.read_bytes(dirp + "/a8_mulaw.wav")
+    mp4: list[int] = fs.read_bytes(dirp + "/v.mp4")
+    mkv: list[int] = fs.read_bytes(dirp + "/v.mkv")
+    hsh = 2166136261
+    out: list[int] = []
+
+    k = 0
+    best = 1000000.0
+    while k < passes:
+        t0 = time.monotonic()
+        out = flac_to_wave(flac)
+        dt = time.monotonic() - t0
+        if dt < best:
+            best = dt
+        k = k + 1
+    report("flac_decode   ", best, len(out), "B")
+    hsh = fnv_list(hsh, out)
+
+    k = 0
+    best = 1000000.0
+    while k < passes:
+        t0 = time.monotonic()
+        out = wave_to_flac(wav)
+        dt = time.monotonic() - t0
+        if dt < best:
+            best = dt
+        k = k + 1
+    report("flac_encode   ", best, len(wav), "B")
+    hsh = fnv_list(hsh, out)
+
+    k = 0
+    best = 1000000.0
+    while k < passes:
+        t0 = time.monotonic()
+        out = wav_resample(wav, 44100)
+        dt = time.monotonic() - t0
+        if dt < best:
+            best = dt
+        k = k + 1
+    report("resample 48>44.1", best, len(wav), "B")
+    hsh = fnv_list(hsh, out)
+
+    k = 0
+    best = 1000000.0
+    while k < passes:
+        t0 = time.monotonic()
+        out = wav_resample(wav, 16000)
+        dt = time.monotonic() - t0
+        if dt < best:
+            best = dt
+        k = k + 1
+    report("resample 48>16", best, len(wav), "B")
+    hsh = fnv_list(hsh, out)
+
+    k = 0
+    best = 1000000.0
+    while k < passes:
+        t0 = time.monotonic()
+        out = wave_to_g711(wav8, "alaw")
+        dt = time.monotonic() - t0
+        if dt < best:
+            best = dt
+        k = k + 1
+    report("g711_encode a-law", best, len(wav8), "B")
+    hsh = fnv_list(hsh, out)
+
+    k = 0
+    best = 1000000.0
+    while k < passes:
+        t0 = time.monotonic()
+        out = wave_to_g711(wav8, "mulaw")
+        dt = time.monotonic() - t0
+        if dt < best:
+            best = dt
+        k = k + 1
+    report("g711_encode mu-law", best, len(wav8), "B")
+    hsh = fnv_list(hsh, out)
+
+    k = 0
+    best = 1000000.0
+    while k < passes:
+        t0 = time.monotonic()
+        out = g711_to_wave(alaw)
+        dt = time.monotonic() - t0
+        if dt < best:
+            best = dt
+        k = k + 1
+    report("g711_decode a-law", best, len(out), "B")
+    hsh = fnv_list(hsh, out)
+
+    k = 0
+    best = 1000000.0
+    while k < passes:
+        t0 = time.monotonic()
+        out = g711_to_wave(mulaw)
+        dt = time.monotonic() - t0
+        if dt < best:
+            best = dt
+        k = k + 1
+    report("g711_decode mu-law", best, len(out), "B")
+    hsh = fnv_list(hsh, out)
+
+    # raw buffer codec (bytearray), 1 MiB of samples
+    codec = G711Codec("alaw")
+    pcm: bytearray = bytearray(1048576)
+    i = 0
+    while i < 1048576:
+        pcm[i] = u8((i * 37 + (i >> 8) * 11) & 255)
+        i = i + 1
+    enc: bytearray = bytearray(524288)
+    dec: bytearray = bytearray(1048576)
+    k = 0
+    best = 1000000.0
+    while k < passes:
+        t0 = time.monotonic()
+        codec.encode_into(pcm, enc)
+        dt = time.monotonic() - t0
+        if dt < best:
+            best = dt
+        k = k + 1
+    report("g711 encode_into", best, 1048576, "B")
+    k = 0
+    best = 1000000.0
+    while k < passes:
+        t0 = time.monotonic()
+        codec.decode_into(enc, dec)
+        dt = time.monotonic() - t0
+        if dt < best:
+            best = dt
+        k = k + 1
+    report("g711 decode_into", best, 1048576, "B")
+    j = 0
+    while j < 1048576:
+        hsh = fnv(hsh, int(enc[j >> 1]))
+        hsh = fnv(hsh, int(dec[j]))
+        j = j + 997
+
+    k = 0
+    best = 1000000.0
+    while k < passes:
+        t0 = time.monotonic()
+        info = probe_bytes(mp4)
+        dt = time.monotonic() - t0
+        if dt < best:
+            best = dt
+        k = k + 1
+    report("probe mp4", best, len(mp4), "B")
+    hsh = fnv(hsh, len(info.tracks))
+
+    k = 0
+    best = 1000000.0
+    while k < passes:
+        t0 = time.monotonic()
+        idx = mp4_track_packets(mp4, 0)
+        dt = time.monotonic() - t0
+        if dt < best:
+            best = dt
+        k = k + 1
+    report("mp4 packets (video)", best, len(mp4), "B")
+    hsh = fnv(hsh, len(idx.packets))
+
+    k = 0
+    best = 1000000.0
+    while k < passes:
+        t0 = time.monotonic()
+        midx = matroska_track_packets(mkv, 0)
+        dt = time.monotonic() - t0
+        if dt < best:
+            best = dt
+        k = k + 1
+    report("mkv packets (video)", best, len(mkv), "B")
+    hsh = fnv(hsh, len(midx.packets))
+
+    k = 0
+    best = 1000000.0
+    while k < passes:
+        t0 = time.monotonic()
+        mk = mp4_to_matroska(mp4)
+        dt = time.monotonic() - t0
+        if dt < best:
+            best = dt
+        k = k + 1
+    report("mp4 -> mkv remux", best, len(mp4), "B")
+    hsh = fnv_list(hsh, mk)
+
+    k = 0
+    best = 1000000.0
+    while k < passes:
+        t0 = time.monotonic()
+        fsx = mp4_faststart(mp4)
+        dt = time.monotonic() - t0
+        if dt < best:
+            best = dt
+        k = k + 1
+    report("mp4 faststart", best, len(mp4), "B")
+    hsh = fnv_list(hsh, fsx)
+
+    k = 0
+    best = 1000000.0
+    while k < 2:
+        t0 = time.monotonic()
+        y4m = mp4_avc_y4m(mp4, 0, 30)
+        dt = time.monotonic() - t0
+        if dt < best:
+            best = dt
+        k = k + 1
+    print("mp4 avc -> y4m (120 pictures 640x360) " + str(best * 1000.0 / 120.0) + " ms/picture")
+    hsh = fnv_list(hsh, y4m)
+    print("CHECKSUM " + str(hsh))
+
+main()

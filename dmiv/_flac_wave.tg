@@ -9,12 +9,14 @@ from ._pcm_wave import _MAX_BUFFERED_WAVE_BYTES, _WaveLayout, _wave_header
 class _WaveSink:
     storage: list[list[int]]
     budget: int
+    used: int
 
     def __init__(self, budget: int) -> None:
         self.storage = []
         out: list[int] = []
         self.storage.append(out)
         self.budget = budget
+        self.used = 0
 
     def validate(self, layout: _WaveLayout, frames: int) -> None:
         payload: int = frames * layout.stride
@@ -27,11 +29,16 @@ class _WaveSink:
     def begin(self, layout: _WaveLayout) -> None:
         header: list[int] = _wave_header(layout, 0)
         self.storage[0].extend(header)
+        self.used = len(header)
 
     def emit(self, layout: _WaveLayout, samples: list[int], frames: int) -> None:
         out: list[int] = self.storage[0]
-        at: int = len(out)
-        out.resize(at + frames * layout.stride)
+        at: int = self.used
+        need: int = at + frames * layout.stride
+        if need > len(out):
+            # resize() copies the whole list, so grow geometrically.
+            out.resize(max(need, 2 * len(out)))
+        self.used = need
         for i in range(frames):
             for channel in range(layout.channels):
                 word: int = (samples[channel * frames + i] << layout.shift) + layout.bias
@@ -42,6 +49,7 @@ class _WaveSink:
     def finish(self, layout: _WaveLayout, frames: int) -> None:
         header: list[int] = _wave_header(layout, frames)
         out: list[int] = self.storage[0]
+        out.resize(self.used)
         if ((frames * layout.stride) & 1) != 0:
             out.append(0)
         out.copy_from(header)
