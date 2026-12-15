@@ -49,7 +49,21 @@ def _aiff_swap_bytes(buffer: int, count: int, width: int) -> None:
             word: int = mem.read_u16(at)
             mem.write_u16(at, ((word & 255) << 8) | (word >> 8))
     elif width == 3:
-        for i in range(0, count, 3):
+        bulk: int = count - count % 12
+        # Four packed samples occupy three words. The middle samples span word boundaries.
+        for i in range(0, bulk, 12):
+            at: int = buffer + i
+            first_word: int = mem.read_u32(at)
+            middle_word: int = mem.read_u32(at + 4)
+            last_word: int = mem.read_u32(at + 8)
+            # Byte indices in the three output words are 2 1 0 5, 4 3 8 7, and 6 11 10 9.
+            first_out: int = ((first_word >> 16) & 0xff) | (first_word & 0xff00) | ((first_word & 0xff) << 16) | ((middle_word & 0xff00) << 16)
+            middle_out: int = (middle_word & 0xff0000ff) | ((first_word >> 16) & 0xff00) | ((last_word & 0xff) << 16)
+            last_out: int = ((middle_word >> 16) & 0xff) | ((last_word >> 16) & 0xff00) | (last_word & 0xff0000) | ((last_word & 0xff00) << 16)
+            mem.write_u32(at, first_out)
+            mem.write_u32(at + 4, middle_out)
+            mem.write_u32(at + 8, last_out)
+        for i in range(bulk, count, 3):
             at: int = buffer + i
             first: int = mem.read_u8(at)
             last: int = mem.read_u8(at + 2)

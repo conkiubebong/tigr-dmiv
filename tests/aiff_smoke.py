@@ -137,6 +137,10 @@ def main():
             (8, 8000, 1, 35, b"raw ", "big", "pcm_u8"),
             (24, 48000, 1, 39, b"in24", "big", "pcm_s24be"),
             (32, 48000, 1, 37, b"in32", "big", "pcm_s32be"),
+            (24, 48000, 1, 4, None, "big", "pcm_s24be"),
+            (24, 48000, 1, 5, None, "big", "pcm_s24be"),
+            (24, 48000, 1, 6, None, "big", "pcm_s24be"),
+            (24, 48000, 1, 7, None, "big", "pcm_s24be"),
         )
         for i, (depth, clock, channels, frames, compression, order, codec) in enumerate(cases):
             data, expected = pcm(depth, frames, channels, order, compression == b"raw ")
