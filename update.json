@@ -1,17 +1,7 @@
 {
   "name": "tigr_dmiv",
   "description": "Bit-exact G.711 A-law and mu-law WAVE conversion, RF64 and reusable packed byte buffers, with Tigr module and portable CLI archives.",
-  "imports": [
-    "dmiv"
-  ],
-  "verified_targets": [
-    "windows-x64",
-    "linux-x64",
-    "macos-x64",
-    "macos-arm64",
-    "android-arm64",
-    "android-armv7"
-  ],
+  "latest": "v0.2.0",
   "versions": {
     "v0.1.0": {
       "url": "https://github.com/conkiubebong/tigr-dmiv/releases/download/v0.1.0/tigr-dmiv-v0.1.0.zip",
@@ -30,7 +20,18 @@
       "sha256": "ef4f7e16930c21e02e214f6d76f81fb76ae76f00ae76d7c055d96c4acb7ef176",
       "date": "2026-12-13",
       "dependencies": {}
+    },
+    "v0.2.0": {
+      "url": "https://github.com/conkiubebong/tigr_dmiv/releases/download/v0.2.0/tigr_dmiv-v0.2.0.zip",
+      "sha256": "778be3f22416c71bf58ea453bd2603b77be54e52dce9f3c32e74c73dbdd17229",
+      "date": "2026-12-15",
+      "dependencies": {}
     }
   },
-  "latest": "v0.1.2"
+  "imports": [
+    "dmiv"
+  ],
+  "verified_targets": [
+    "windows-x64"
+  ]
 }
