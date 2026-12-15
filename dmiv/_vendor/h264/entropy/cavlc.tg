@@ -1,4 +1,4 @@
-# tigr-h264 / h264_cavlc.tg
+# tigr_h264 / h264_cavlc.tg
 #
 # CAVLC residual block parsing (H.264 9.2): coeff_token, trailing ones,
 # level_prefix / level_suffix, total_zeros, run_before.

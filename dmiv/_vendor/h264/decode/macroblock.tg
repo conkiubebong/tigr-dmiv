@@ -1,4 +1,4 @@
-# tigr-h264 / h264_mb.tg
+# tigr_h264 / h264_mb.tg
 #
 # Slice data and macroblock layer for CAVLC I and P slices (H.264 7.3.4,
 # 7.3.5): macroblock types, intra prediction modes, reference indices and

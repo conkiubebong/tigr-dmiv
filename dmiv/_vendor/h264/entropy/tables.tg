@@ -1,4 +1,4 @@
-# tigr-h264 / h264_tables.tg
+# tigr_h264 / h264_tables.tg
 #
 # Constant tables of ITU-T H.264, written from the specification. Every
 # table that can be checked structurally is checked in test_tables.tg

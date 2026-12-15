@@ -44,7 +44,7 @@ jobs:
           Push-Location tigr
           try {
             $paths = @('compiler', 'compiler/native', 'compiler/pipeline', 'compiler/interp', 'compiler/rt', 'compiler/wasm',
-                       'vendor/tigr-pe', 'vendor/tigr-bytesutil', 'vendor/tigr-sha256') |
+                       'vendor/tigr_pe', 'vendor/tigr_bytesutil', 'vendor/tigr_sha256') |
               ForEach-Object { '--path'; $_ }
             & "$homeDir/daomai.exe" build cli/daomai.tg @paths -o "$env:RUNNER_TEMP/daomai.exe"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -57,7 +57,7 @@ jobs:
           $module = Join-Path $env:RUNNER_TEMP 'dmiv-module'
           $consumer = Join-Path $env:RUNNER_TEMP 'dmiv-consumer'
           $null = New-Item -ItemType Directory -Path $module, $consumer
-          $filename = if ($env:GITHUB_REF_TYPE -eq 'tag') { "tigr-dmiv-$env:GITHUB_REF_NAME.zip" } else { 'tigr-dmiv-source.zip' }
+          $filename = if ($env:GITHUB_REF_TYPE -eq 'tag') { "tigr_dmiv-$env:GITHUB_REF_NAME.zip" } else { 'tigr_dmiv-source.zip' }
           $archive = Join-Path $module $filename
           $options = @{ Repo = $PWD.Path; Rev = 'HEAD'; Out = $archive }
           if ($env:GITHUB_REF_TYPE -eq 'tag') { $options.Tag = $env:GITHUB_REF_NAME }
@@ -330,7 +330,7 @@ jobs:
         run: |
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
-          source_asset="tigr-dmiv-$tag.zip"
+          source_asset="tigr_dmiv-$tag.zip"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           expected="$(jq -er --arg tag "$tag" '.versions[$tag].sha256' update.json)"
           printf '%s  %s\n' "$expected" "module/$source_asset" | sha256sum -c -

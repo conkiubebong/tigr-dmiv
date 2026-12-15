@@ -35,7 +35,7 @@ Extract the entire bundle. Open a terminal in the extracted directory and use `.
 ./dmiv faststart movie.mp4 movie-web.mp4
 ```
 
-Use a new destination for export. Baseline or progressive JPEG and PNG decode to binary PGM for opaque grayscale, PPM for opaque RGB, or PAM for PNG with alpha. PNG export preserves individual 16-bit samples. See the [project README](https://github.com/conkiubebong/tigr-dmiv/blob/main/README.md) for the supported profiles and I/O behavior.
+Use a new destination for export. Baseline or progressive JPEG and PNG decode to binary PGM for opaque grayscale, PPM for opaque RGB, or PAM for PNG with alpha. PNG export preserves individual 16-bit samples. See the [project README](https://github.com/conkiubebong/tigr_dmiv/blob/main/README.md) for the supported profiles and I/O behavior.
 
 Use a binary PGM or PPM with maxval 255 for JPEG encoding. Give quality from 1 through 100 and specify `444` for grayscale or full-chroma RGB, or `420` for RGB with chroma subsampling.
 

@@ -1,4 +1,4 @@
-# tigr-h264 / h264_state.tg
+# tigr_h264 / h264_state.tg
 #
 # Data definitions shared by all decoder modules: error codes, parameter
 # sets, slice header, and the decoder object. No decoding logic lives here.

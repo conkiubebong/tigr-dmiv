@@ -1,0 +1,39 @@
+# Command line reference
+
+```text
+dmiv probe FILE
+dmiv faststart INPUT OUTPUT
+dmiv image-decode INPUT OUTPUT
+dmiv packets FILE TRACK
+dmiv avc-extract FILE TRACK OUTPUT
+dmiv avc-frame FILE TRACK SAMPLE OUTPUT
+```
+
+Run `dmiv --help` (or `-h`, or no arguments) to print this usage.
+
+| Command | What it does | Details |
+| --- | --- | --- |
+| `probe` | Inspect a JPEG, PNG, WAVE or ISO BMFF file and write JSON to stdout | [Probing media](probe.md) |
+| `faststart` | Move an unfragmented MP4 movie box before its media data | [MP4 and MOV](mp4.md#fast-start) |
+| `image-decode` | Decode baseline JPEG or the default PNG raster to PGM, PPM or PAM | [Still images](images.md) |
+| `packets` | List a track's compressed samples as newline-delimited JSON | [MP4 and MOV](mp4.md#packet-index) |
+| `avc-extract` | Extract an AVC track as an Annex B elementary stream | [MP4 and MOV](mp4.md#avc-annex-b-extraction) |
+| `avc-frame` | Decode one AVC sample to cropped I420 and print frame metadata | [MP4 and MOV](mp4.md#avc-frame-decode) |
+
+`TRACK` and `SAMPLE` are nonnegative decimal integers. `TRACK` is the zero-based position of the track in the movie.
+
+## Output and exit codes
+
+The probe result, packet records and frame metadata are written to stdout. Diagnostics go to stderr. The CLI returns 0 for success, 1 for rejected media or a missing path, and 2 for an invalid command or arguments. A lower-level I/O failure may exit with the DaoMai runtime status.
+
+Commands that write a file (`faststart`, `image-decode`, `avc-extract`, `avc-frame`) require a new output path and fail with "already exists" if it exists.
+
+## Entry points
+
+| Entry point | Targets | I/O |
+| --- | --- | --- |
+| `cli/main.tg` | Portable: any DaoMai target, including Android and macOS | Whole-file I/O |
+| `cli/windows.tg` | Windows x64 | Seekable handles, bounded buffers, exclusive publication |
+| `cli/linux.tg` | Linux x64 | Same as Windows; publication needs a filesystem with hard links |
+
+See [Building, testing and packaging](developers/build.md).

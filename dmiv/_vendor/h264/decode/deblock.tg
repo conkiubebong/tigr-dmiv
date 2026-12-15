@@ -1,4 +1,4 @@
-# tigr-h264 / h264_deblock.tg
+# tigr_h264 / h264_deblock.tg
 #
 # In-loop deblocking filter (H.264 8.7) for frame pictures without 8x8
 # transform: boundary strength derivation, luma and chroma edge filtering,

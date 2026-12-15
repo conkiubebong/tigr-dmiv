@@ -1,4 +1,4 @@
-# tigr-h264 / h264_bits.tg
+# tigr_h264 / h264_bits.tg
 #
 # Bit reader over one NAL unit's RBSP (emulation prevention bytes removed),
 # Exp-Golomb codes ue/se/te/me (H.264 9.1), Annex-B byte stream splitting

@@ -1,4 +1,4 @@
-# tigr-bytesutil / hexcodec.tg
+# tigr_bytesutil / hexcodec.tg
 #
 # Canonical hex-nibble <-> byte <-> list[int] codec.
 #
@@ -8,13 +8,13 @@
 # coding styles) in at least 7 places across today's pure-Tigr library
 # ports: tigr-ed25519 (ed25519_api.tg/combined_and_verified.tg -
 # hex_char_value/hex_to_bytes/bytes_to_hex, byte-for-byte identical to...),
-# tigr-zip (zip_reader.tg/combined_and_verified.tg - literally the same
+# tigr_zip (zip_reader.tg/combined_and_verified.tg - literally the same
 # code, confirmed by direct text comparison), tigr-binformat (binformat.tg -
 # byte_to_hex/hex_digit_value/hex_byte_at, same algorithm via ord()
-# arithmetic instead of string indexing), tigr-deflate (deflate.tg -
+# arithmetic instead of string indexing), tigr_deflate (deflate.tg -
 # hexval/byte_to_hex/hex_to_byte/bytes_to_hex, same algorithm via an
 # if/elif chain and string slicing), tigr-minidb (minidb.tg - hexval/
-# byte_to_hex, byte-for-byte identical to tigr-deflate's versions), and
+# byte_to_hex, byte-for-byte identical to tigr_deflate's versions), and
 # the encode-only direction (nibble_to_hex/to_hex, an if/elif chain) in
 # tigr-argon2 (argon2.tg, blake2b.tg) and tigr-yescrypt (sha256.tg) -
 # those last two files are themselves byte-for-byte identical to each

@@ -1,4 +1,4 @@
-# tigr-h264 / h264_decoder.tg
+# tigr_h264 / h264_decoder.tg
 #
 # Public entry points of the decoder and picture-level control: NAL unit
 # dispatch, parameter set storage, picture start / end, picture order count

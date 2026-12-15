@@ -1,4 +1,4 @@
-# tigr-h264 / h264_recon.tg
+# tigr_h264 / h264_recon.tg
 #
 # Residual reconstruction (H.264 8.5: inverse scan is done by the caller,
 # here: Intra16x16 DC and chroma DC transforms with their scaling, the 4x4

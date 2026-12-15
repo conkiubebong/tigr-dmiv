@@ -1,4 +1,4 @@
-# tigr-h264 / h264_params.tg
+# tigr_h264 / h264_params.tg
 #
 # Sequence parameter set (7.3.2.1.1), picture parameter set (7.3.2.2) and
 # slice header (7.3.3) parsing.

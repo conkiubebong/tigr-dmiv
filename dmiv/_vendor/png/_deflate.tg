@@ -1,4 +1,4 @@
-# tigr-deflate: a pure-Tigr DEFLATE (RFC 1951) decompressor.
+# tigr_deflate: a pure-Tigr DEFLATE (RFC 1951) decompressor.
 #
 # Ported by hand from the algorithm described in RFC 1951 and from the
 # structure of zlib's "puff.c" (Mark Adler's minimal reference inflate
@@ -31,7 +31,7 @@
 #     regardless of whether Tigr's own `<<`/`>>` operators share the bug.
 #   - gap #2 (multi-file import) is resolved: this file is library code
 #     only; the self-test lives in test_deflate.tg, and hexcodec comes
-#     from tigr-bytesutil through TIGR_PATH.
+#     from tigr_bytesutil through TIGR_PATH.
 #   - malformed-input error paths (invalid block type, over-subscribed
 #     Huffman code, bad back-reference symbol, running out of input bytes
 #     mid-stream) set `state.error = 1` internally and stop decoding; the
@@ -82,9 +82,9 @@ CLC_ORDER: list[int] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13,
 # CONSOLIDATION (2026-12-02 cross-repo duplication audit): hexval and
 # byte_to_hex here were byte-for-byte identical to independent copies in
 # tigr-minidb. hex_to_byte/bytes_to_hex are the same algorithm under a
-# different name than tigr-ed25519/tigr-zip's hex_to_bytes/bytes_to_hex
+# different name than tigr-ed25519/tigr_zip's hex_to_bytes/bytes_to_hex
 # (single-byte-at-a-time here vs. whole-buffer there, same underlying
-# nibble math). Now imported from the canonical `tigr-bytesutil/
+# nibble math). Now imported from the canonical `tigr_bytesutil/
 # hexcodec.tg` via TIGR_PATH (the same-directory copy was removed
 # 2026-12-02: two identical hexcodec.tg files in one program collide, E0907).
 # `hex_to_byte`/`bytes_to_hex` kept as thin aliases so every call site
@@ -706,7 +706,7 @@ class Inflater:
         part of the output and do not count against max_output.
         """
         if self.status != 0 or self.hist_base != 0 or self.hn != 0 or self.in_total != 0:
-            raise ValueError("tigr-deflate: dictionary must be set before decoding starts")
+            raise ValueError("tigr_deflate: dictionary must be set before decoding starts")
         start: int = 0
         if len(dictionary) > 32768:
             start = len(dictionary) - 32768
@@ -718,15 +718,15 @@ class Inflater:
 
 def _raise_inflate(err: int) -> None:
     if err == 2:
-        raise ValueError("tigr-deflate: output limit exceeded")
+        raise ValueError("tigr_deflate: output limit exceeded")
     if err == 3:
-        raise ValueError("tigr-deflate: expansion ratio limit exceeded")
-    raise ValueError("tigr-deflate: corrupt or truncated DEFLATE stream")
+        raise ValueError("tigr_deflate: expansion ratio limit exceeded")
+    raise ValueError("tigr_deflate: corrupt or truncated DEFLATE stream")
 
 def inflater(max_output: int) -> Inflater:
     """Create a streaming decoder that refuses to produce more than max_output bytes."""
     if max_output < 0:
-        raise ValueError("tigr-deflate: invalid output limit")
+        raise ValueError("tigr_deflate: invalid output limit")
     st: Inflater = Inflater()
     st.max_output = max_output
     st.cl_count.resize(16)
@@ -1258,7 +1258,7 @@ def inflate_at_window(state: State, start: int, max_output: int, max_distance: i
     or a stream exceeding either bound raise ValueError.
     """
     if start < 0 or start >= len(state.data) or max_output < 0 or max_distance < 1 or max_distance > 32768:
-        raise ValueError("tigr-deflate: invalid input offset or decode limits")
+        raise ValueError("tigr_deflate: invalid input offset or decode limits")
     state.pos = start
     state.bitbuf = 0
     state.bitcnt = 0
@@ -1277,7 +1277,7 @@ def inflate_into(data: list[int], start: int, end: int, output: bytearray, max_d
     mismatched output size. On failure the output may contain a partial decode.
     """
     if start < 0 or end <= start or end > len(data) or max_distance < 1 or max_distance > 32768:
-        raise ValueError("tigr-deflate: invalid input range or window")
+        raise ValueError("tigr_deflate: invalid input range or window")
     st: Inflater = inflater(len(output))
     st.max_distance = max_distance
     unused: list[int] = []
@@ -1290,7 +1290,7 @@ def inflate_into(data: list[int], start: int, end: int, output: bytearray, max_d
 def inflate_all(data: list[int], max_output: int) -> list[int]:
     """Decode a whole raw DEFLATE buffer; trailing bytes after the stream are ignored."""
     if max_output < 0:
-        raise ValueError("tigr-deflate: invalid input offset or decode limits")
+        raise ValueError("tigr_deflate: invalid input offset or decode limits")
     st: Inflater = inflater(max_output)
     st.keep_all = 1
     output: list[int] = []

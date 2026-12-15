@@ -282,7 +282,7 @@ class Deflater:
         stream can be decoded from this point. FLUSH_FINISH (4) ends the stream.
         """
         if mode != 2 and mode != 3 and mode != 4:
-            raise ValueError("tigr-deflate: invalid flush mode")
+            raise ValueError("tigr_deflate: invalid flush mode")
         return self._step([], mode)
 
     def finish(self) -> list[int]:
@@ -299,7 +299,7 @@ class Deflater:
         Must be called before the first feed. The dictionary is not output.
         """
         if self.total_in != 0 or self.strstart != 0:
-            raise ValueError("tigr-deflate: dictionary must be set before compression starts")
+            raise ValueError("tigr_deflate: dictionary must be set before compression starts")
         start: int = 0
         if len(dictionary) > _WSIZE:
             start = len(dictionary) - _WSIZE
@@ -319,7 +319,7 @@ class Deflater:
     def _step(self, data: list[int], flush: int) -> list[int]:
         if self.finished_flag == 1:
             if len(data) != 0 or flush != 0:
-                raise ValueError("tigr-deflate: stream already finished")
+                raise ValueError("tigr_deflate: stream already finished")
             return []
         for b in data:
             if b < 0 or b > 255:
@@ -346,7 +346,7 @@ def deflater(level: int) -> Deflater:
     if level == -1:
         level = 6
     if level < 0 or level > 9:
-        raise ValueError("tigr-deflate: compression level must be -1 or 0 to 9")
+        raise ValueError("tigr_deflate: compression level must be -1 or 0 to 9")
     en: Deflater = Deflater()
     en.level = level
     en.good = _CFG_GOOD[level]

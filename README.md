@@ -5,10 +5,10 @@ DaoMai Image & Video is an independently developed multimedia toolkit written in
 ## Install the module
 
 On Windows x64 and Linux x64, install the package in a project with DaoMai.
-Use `daomai install tigr-dmiv-0.1.1` to pin this release.
+Use `daomai install tigr_dmiv-0.1.1` to pin this release.
 
 ```sh
-daomai install tigr-dmiv
+daomai install tigr_dmiv
 ```
 
 This program reads the media clock from a two-sample PCM WAVE file.
@@ -33,7 +33,7 @@ source ZIP into the consumer's `modules/` directory before building.
 ## Run the portable CLI
 
 Download the archive for your operating system and CPU from
-[GitHub Releases](https://github.com/conkiubebong/tigr-dmiv/releases).
+[GitHub Releases](https://github.com/conkiubebong/tigr_dmiv/releases).
 Check the archive against `SHA256SUMS`, extract it and run `./dmiv --help`
 from a terminal. Use `.\dmiv.exe --help` from PowerShell. See the
 [portable guide](packaging/PORTABLE.md) for examples.
@@ -181,7 +181,7 @@ The parser handles local MP4 and MOV with `stco` or `co64`, fixed or variable `s
 
 Fragmented input may contain an initialization movie and multiple `moof` boxes, including a movie with ordinary samples before the first fragment. The reader handles `trex` defaults, `tfhd` overrides, explicit and fragment-relative data bases, consecutive runs and optional `tfdt` decode times. An absent `tfdt` continues that track's decode clock from the previous sample. Signed version-1 composition offsets are used as stored. An initialization-only file reports zero packets for an empty track. Supply the initialization and media fragments in the same local file. [ISO BMFF byte stream format](https://www.w3.org/TR/mse-byte-stream-format-isobmff/)
 
-`dmiv avc-extract movie.mp4 0 video.h264` writes Annex B from `avc1` and `avc3` tracks. It converts 1-, 2- and 4-byte NAL lengths and emits configuration parameter sets at the start and when the sample description changes. The output is still compressed AVC and can be passed into [Tigr H.264](https://github.com/conkiubebong/tigr-h264). [ISO AVC carriage specification](https://www.iso.org/standard/89118.html)
+`dmiv avc-extract movie.mp4 0 video.h264` writes Annex B from `avc1` and `avc3` tracks. It converts 1-, 2- and 4-byte NAL lengths and emits configuration parameter sets at the start and when the sample description changes. The output is still compressed AVC and can be passed into [Tigr H.264](https://github.com/conkiubebong/tigr_h264). [ISO AVC carriage specification](https://www.iso.org/standard/89118.html)
 
 `dmiv h264-decode INPUT OUTPUT FPS_NUM FPS_DEN` reads Annex B. `dmiv avc-decode INPUT TRACK OUTPUT FPS_NUM FPS_DEN` reads an `avc1` or `avc3` track from conventional or fragmented MP4/MOV directly. Both write progressive YUV4MPEG2 with cropped 8-bit I420 planes. The caller specifies a constant output rate. The Y4M header uses MPEG-2 chroma siting and leaves the sample aspect ratio unspecified. Container edits, presentation clocks and color metadata are outside this output path. [H.264 specification](https://www.itu.int/rec/T-REC-H.264)
 

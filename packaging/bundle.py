@@ -18,29 +18,29 @@ TARGETS = (
     "windows-x64", "linux-x64", "macos-x64", "macos-arm64",
     "android-arm64", "android-armv7",
 )
-PNG_DEPENDENCIES = ("tigr-image", "tigr-deflate", "tigr-checksums", "tigr-bytesutil")
+PNG_DEPENDENCIES = ("tigr_image", "tigr_deflate", "tigr_checksums", "tigr_bytesutil")
 DOCUMENTS = {
     "README.md": "packaging/PORTABLE.md",
     "LICENSE-MIT": "LICENSE-MIT",
     "LICENSE-APACHE": "LICENSE-APACHE",
     "TRADEMARKS.md": "TRADEMARKS.md",
-    "licenses/tigr-jpeg/NOTICE.md": "dmiv/_vendor/README.md",
-    "licenses/tigr-jpeg/LICENSE-MIT": "dmiv/_vendor/LICENSE-MIT",
-    "licenses/tigr-jpeg/LICENSE-APACHE": "dmiv/_vendor/LICENSE-APACHE",
+    "licenses/tigr_jpeg/NOTICE.md": "dmiv/_vendor/README.md",
+    "licenses/tigr_jpeg/LICENSE-MIT": "dmiv/_vendor/LICENSE-MIT",
+    "licenses/tigr_jpeg/LICENSE-APACHE": "dmiv/_vendor/LICENSE-APACHE",
     "licenses/PNG-DEPENDENCIES.md": "dmiv/_vendor/png/README.md",
-    "licenses/tigr-image/GIF.md": "dmiv/_vendor/gif/README.md",
-    "licenses/tigr-image/BMP.md": "dmiv/_vendor/bmp/README.md",
-    "licenses/tigr-h264/NOTICE.md": "dmiv/_vendor/h264/README.md",
-    "licenses/tigr-h264/LICENSE-MIT": "dmiv/_vendor/h264/LICENSE-MIT",
-    "licenses/tigr-h264/LICENSE-APACHE": "dmiv/_vendor/h264/LICENSE-APACHE",
+    "licenses/tigr_image/GIF.md": "dmiv/_vendor/gif/README.md",
+    "licenses/tigr_image/BMP.md": "dmiv/_vendor/bmp/README.md",
+    "licenses/tigr_h264/NOTICE.md": "dmiv/_vendor/h264/README.md",
+    "licenses/tigr_h264/LICENSE-MIT": "dmiv/_vendor/h264/LICENSE-MIT",
+    "licenses/tigr_h264/LICENSE-APACHE": "dmiv/_vendor/h264/LICENSE-APACHE",
     "licenses/tigr-vision/NOTICE.md": "dmiv/_vendor/vision/README.md",
     "licenses/tigr-vision/LICENSE-MIT": "dmiv/_vendor/vision/LICENSE-MIT",
     "licenses/tigr-vision/LICENSE-APACHE": "dmiv/_vendor/vision/LICENSE-APACHE",
-    "licenses/tigr-image/TIFF.md": "dmiv/_vendor/tiff/README.md",
-    "licenses/tigr-pixels/NOTICE.md": "dmiv/_vendor/pixels/README.md",
-    "licenses/tigr-pixels/LICENSE-MIT": "dmiv/_vendor/pixels/LICENSE-MIT",
-    "licenses/tigr-pixels/LICENSE-APACHE": "dmiv/_vendor/pixels/LICENSE-APACHE",
-    "licenses/tigr-deflate/LICENSE-UPSTREAM": "dmiv/_vendor/png/licenses/tigr-deflate/LICENSE-UPSTREAM",
+    "licenses/tigr_image/TIFF.md": "dmiv/_vendor/tiff/README.md",
+    "licenses/tigr_pixels/NOTICE.md": "dmiv/_vendor/pixels/README.md",
+    "licenses/tigr_pixels/LICENSE-MIT": "dmiv/_vendor/pixels/LICENSE-MIT",
+    "licenses/tigr_pixels/LICENSE-APACHE": "dmiv/_vendor/pixels/LICENSE-APACHE",
+    "licenses/tigr_deflate/LICENSE-UPSTREAM": "dmiv/_vendor/png/licenses/tigr_deflate/LICENSE-UPSTREAM",
     **{
         f"licenses/{module}/{license_name}": f"dmiv/_vendor/png/licenses/{module}/{license_name}"
         for module in PNG_DEPENDENCIES

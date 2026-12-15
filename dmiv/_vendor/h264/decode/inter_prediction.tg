@@ -1,4 +1,4 @@
-# tigr-h264 / h264_inter.tg
+# tigr_h264 / h264_inter.tg
 #
 # Inter prediction for P macroblocks: motion vector prediction (H.264
 # 8.4.1.1 P_Skip, 8.4.1.3 median / directional, 8.4.1.3.2 neighbouring
