@@ -55,6 +55,14 @@ def main():
         k = k + 1
     report("flac_decode   ", best, len(out), "B")
     hsh = fnv_list(hsh, out)
+    # lossless: the decoded PCM is the PCM of the source WAVE (last 1920000 bytes)
+    diff = 0
+    q = 1
+    while q <= 1920000:
+        if out[len(out) - q] != wav[len(wav) - q]:
+            diff = diff + 1
+        q = q + 1
+    print("flac_decode payload differences vs source wav: " + str(diff))
 
     k = 0
     best = 1000000.0
