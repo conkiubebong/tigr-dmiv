@@ -106,7 +106,7 @@ For Windows x64, create `out/` and build `cli/windows.tg` with `-o out/dmiv.exe`
 
 For Android and macOS, build the portable entry point `cli/main.tg` with `--release --strict --path .` and one of `--target android-arm64`, `--target android-armv7`, `--target macos-arm64` or `--target macos-x64`. ARM builds need the buffer operations in Tigr `5b61942` or a later compiler build.
 
-The [Native CLI workflow](.github/workflows/native-cli.yml) packages all six targets from a pinned Tigr revision. It builds a Windows ZIP and tar.gz archives for Linux, both macOS targets and both Android targets. Tagged releases publish these archives alongside the source ZIP. The bundle set includes SHA-256 checksums, and each archive includes build identity and license notices. The desktop jobs run the CLI, JPEG, PNG and fast-start smoke tests using the verified, extracted executable.
+The [Native CLI workflow](.github/workflows/release.yml) packages all six targets from a pinned Tigr revision. It builds a Windows ZIP and tar.gz archives for Linux, both macOS targets and both Android targets. Tagged releases publish these archives alongside the source ZIP. The bundle set includes SHA-256 checksums, and each archive includes build identity and license notices. The desktop jobs run the CLI, JPEG, PNG and fast-start smoke tests using the verified, extracted executable.
 
 ## Public API
 

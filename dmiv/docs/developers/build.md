@@ -27,4 +27,4 @@ python3 tests/faststart_ffmpeg.py out/dmiv /path/to/ffmpeg
 
 ## Portable bundles
 
-`.github/workflows/native-cli.yml` builds six targets from a pinned Tigr revision. `packaging/bundle.py` creates a Windows ZIP and tar.gz archives for the other targets, with build identity, license notices and SHA-256 checksums. See [capability matrix](capabilities.md).
+`.github/workflows/release.yml` builds six targets from a pinned Tigr revision and publishes the verified archives together from the tag. The Tigr module release command detects this workflow and waits for GitHub Actions to publish. `packaging/bundle.py` creates a Windows ZIP and tar.gz archives for the other targets, with build identity, license notices and SHA-256 checksums. See [capability matrix](capabilities.md).
