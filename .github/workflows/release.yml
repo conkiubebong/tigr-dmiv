@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  TIGR_REVISION: c791860144c0c83062117c0988ad66ae15a694ad
+  TIGR_REVISION: f83980cf077ebbef3aa3282614cab1b2c553985f
 
 jobs:
   build:
@@ -35,22 +35,24 @@ jobs:
         run: |
           $seed = Join-Path $env:RUNNER_TEMP 'seed.zip'
           $homeDir = Join-Path $env:RUNNER_TEMP 'seed'
-          $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.6'
-          Invoke-WebRequest "$release/tigr-v0.2.6-windows-x64-embeddable.zip" -OutFile $seed
-          if ((Get-FileHash $seed).Hash -ne '3E32AD4D0FCFCA656C54D8E59F46B002123B08996F47D5FCB31509AE3ECC5439') {
+          $compiler = Join-Path $env:RUNNER_TEMP 'daomai.exe'
+          $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.12'
+          Invoke-WebRequest "$release/tigr-v0.2.12-windows-x64-embeddable.zip" -OutFile $seed
+          if ((Get-FileHash $seed).Hash -ne 'C3BBEF70C930314A986007E480C0C0C21981E488D8B96DF05B14B426358BAECC') {
             throw 'DaoMai seed checksum mismatch'
           }
           Expand-Archive $seed $homeDir
           Push-Location tigr
           try {
             $paths = @('compiler', 'compiler/native', 'compiler/pipeline', 'compiler/interp', 'compiler/rt', 'compiler/wasm',
-                       'vendor/tigr-pe', 'vendor/tigr-bytesutil', 'vendor/tigr-sha256') |
+                       'vendor/tigr_pe', 'vendor/tigr_bytesutil', 'vendor/tigr_sha256', 'vendor/tigr_checksums') |
               ForEach-Object { '--path'; $_ }
-            & "$homeDir/daomai.exe" build cli/daomai.tg @paths -o "$env:RUNNER_TEMP/daomai.exe"
+            & "$homeDir/daomai.exe" build cli/daomai.tg @paths --release -o $compiler
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
             Pop-Location
           }
+          Write-Host "DaoMai revision $env:TIGR_REVISION SHA-256 $((Get-FileHash $compiler).Hash)"
       - name: Build the source ZIP and test it in an independent consumer
         shell: pwsh
         run: |
@@ -67,13 +69,8 @@ jobs:
           Copy-Item tests/*.tg $consumer
           $stdlib = Join-Path $PWD 'tigr/compiler'
           $compiler = Join-Path $env:RUNNER_TEMP 'daomai.exe'
-          $stock = Join-Path $env:RUNNER_TEMP 'seed/daomai.exe'
           Push-Location $consumer
           try {
-            & $stock build probe.tg --path (Split-Path $stock) --release --strict -o stock-probe.exe
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & ./stock-probe.exe
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             foreach ($check in ('probe', 'matroska_api', 'mpegts_api', 'hls_api', 'remux_mp4_api', 'y4m_transition_api', 'wav_transition_api', 'raw_mkv_api', 'flac_encode_api')) {
               & $compiler run --strict --path $stdlib "$check.tg"
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -153,7 +150,7 @@ jobs:
             target: linux-x64
           - runner: macos-15-intel
             target: macos-x64
-          - runner: macos-15
+          - runner: macos-26
             target: macos-arm64
     runs-on: ${{ matrix.runner }}
     steps:
