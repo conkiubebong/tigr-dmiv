@@ -21,9 +21,9 @@ TARGETS = (
 PNG_DEPENDENCIES = ("tigr_image", "tigr_deflate", "tigr_checksums", "tigr_bytesutil")
 DOCUMENTS = {
     "README.md": "packaging/PORTABLE.md",
-    "LICENSE-MIT": "LICENSE-MIT",
-    "LICENSE-APACHE": "LICENSE-APACHE",
-    "TRADEMARKS.md": "TRADEMARKS.md",
+    "LICENSE-MIT": "dmiv/LICENSE-MIT",
+    "LICENSE-APACHE": "dmiv/LICENSE-APACHE",
+    "TRADEMARKS.md": "dmiv/TRADEMARKS.md",
     "licenses/tigr_jpeg/NOTICE.md": "dmiv/_vendor/README.md",
     "licenses/tigr_jpeg/LICENSE-MIT": "dmiv/_vendor/LICENSE-MIT",
     "licenses/tigr_jpeg/LICENSE-APACHE": "dmiv/_vendor/LICENSE-APACHE",
