@@ -61,7 +61,9 @@ class _WaveSink:
 def _decode_flac_wave(source: _MediaInput, data: list[int], info: FlacInfo, layout: _WaveLayout, sink: _WaveSink) -> None:
     sink.validate(layout, info.sample_count)
     sink.begin(layout)
-    bits: _FlacBits = _FlacBits(info.first_frame)
+    # An in-memory input (the whole file is in `data`) is read directly; a paged
+    # input has an empty `data` and is read through source.octet().
+    bits: _FlacBits = _FlacBits(info.first_frame, source.size > 0 and len(data) == source.size)
     frame: _FlacFrame = _FlacFrame()
     samples: list[int] = []
     samples.resize(info.max_block * info.channels)

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-from ._flac_bits import _FlacBits
+from ._flac_bits import _FlacBits, _CRC16, _ZERO_PREFIX
 from ._flac_meta import FlacInfo
 from ._media_input import _MediaInput
 
@@ -119,13 +119,64 @@ def _read_residual(bits: _FlacBits, source: _MediaInput, data: list[int], sample
             for i in range(at, end):
                 samples[i] = bits.signed(source, data, raw_width)
         else:
+            # The bit reader state lives in locals for the whole partition;
+            # this is _FlacBits.unary + unsigned expanded in place.
             limit: int = 4294967294 >> rice
+            cache: int = bits.cache
+            held: int = bits.bits
+            pos: int = bits.at
+            crc: int = bits.crc16
+            input_size: int = source.size
+            direct: bool = bits.direct
             for i in range(at, end):
-                quotient: int = bits.unary(source, data, limit)
-                folded: int = (quotient << rice) | bits.unsigned(source, data, rice)
+                zeros: int = 0
+                while cache == 0:
+                    zeros += held
+                    if zeros > limit:
+                        raise ValueError("FLAC unary value exceeds its allowed range")
+                    if pos >= input_size:
+                        raise ValueError("truncated FLAC frame")
+                    octet: int = 0
+                    if direct:
+                        octet = data[pos]
+                        if octet < 0 or octet > 255:
+                            raise ValueError("media input contains a value outside the byte range")
+                    else:
+                        octet = source.octet(data, pos)
+                    pos += 1
+                    cache = octet
+                    held = 8
+                    crc = ((crc << 8) & 65535) ^ _CRC16[(crc >> 8) ^ octet]
+                leading: int = _ZERO_PREFIX[cache << (8 - held)]
+                zeros += leading
+                if zeros > limit:
+                    raise ValueError("FLAC unary value exceeds its allowed range")
+                held -= leading + 1
+                cache &= (1 << held) - 1
+                while held < rice:
+                    if pos >= input_size:
+                        raise ValueError("truncated FLAC frame")
+                    octet2: int = 0
+                    if direct:
+                        octet2 = data[pos]
+                        if octet2 < 0 or octet2 > 255:
+                            raise ValueError("media input contains a value outside the byte range")
+                    else:
+                        octet2 = source.octet(data, pos)
+                    pos += 1
+                    cache = (cache << 8) | octet2
+                    held += 8
+                    crc = ((crc << 8) & 65535) ^ _CRC16[(crc >> 8) ^ octet2]
+                held -= rice
+                folded: int = (zeros << rice) | (cache >> held)
+                cache &= (1 << held) - 1
                 if folded > 4294967294:
                     raise ValueError("FLAC residual exceeds signed 32-bit magnitude")
                 samples[i] = (folded >> 1) ^ -(folded & 1)
+            bits.cache = cache
+            bits.bits = held
+            bits.at = pos
+            bits.crc16 = crc
         at = end
 
 
