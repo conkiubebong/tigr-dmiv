@@ -34,9 +34,10 @@ class _FlacBlockIO:
         start: int = len(output)
         if count > self.budget - start:
             raise ValueError("FLAC output exceeds the byte budget")
-        output.resize(start + count)
+        # append() grows geometrically; resize() would copy the whole output
+        # for every frame.
         for i in range(count):
-            output[start + i] = int(frame[i])
+            output.append(int(frame[i]))
 
 
 def _stream_header(writer: _FlacWriter, layout: _WaveLayout, total: int, block: int) -> None:
