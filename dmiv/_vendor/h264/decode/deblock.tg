@@ -9,7 +9,7 @@
 # edges are filtered left to right, then the horizontal edges top to bottom
 # (8.7), luma and chroma independently.
 
-from dmiv._vendor.h264.decode.state import H264Decoder, MB_I4x4, MB_I16x16, MB_IPCM, MB_P
+from dmiv._vendor.h264.decode.state import H264Decoder, MB_I4x4, MB_I16x16, MB_IPCM, MB_P, MB_PSKIP
 from dmiv._vendor.h264.entropy.tables import DB_ALPHA, DB_BETA, DB_TC0_1, DB_TC0_2, DB_TC0_3, CHROMA_QP
 
 def db_tc0(index_a: int, bs: int) -> int:
@@ -201,6 +201,9 @@ def deblock_mb(d: H264Decoder, mb: int):
         left_intra = d.mb_kind[mb - 1] < MB_P
     if filter_top:
         top_intra = d.mb_kind[mb - d.mbw] < MB_P
+    # A P_Skip macroblock has no coefficients and a single motion vector and
+    # reference, so every inner edge has bS 0.
+    inner_zero = kind == MB_PSKIP
     e = 0
     while e < 4:
         s = 0
@@ -216,7 +219,7 @@ def deblock_mb(d: H264Decoder, mb: int):
                         bs = bs_inner(d, g, g - 1)
             elif intra:
                 bs = 3
-            else:
+            elif not inner_zero:
                 g = gbase + s * d.b4w + e
                 bs = bs_inner(d, g, g - 1)
             d.bs_v[e * 4 + s] = bs
@@ -231,7 +234,7 @@ def deblock_mb(d: H264Decoder, mb: int):
                         bs = bs_inner(d, g, g - d.b4w)
             elif intra:
                 bs = 3
-            else:
+            elif not inner_zero:
                 g = gbase + e * d.b4w + s
                 bs = bs_inner(d, g, g - d.b4w)
             d.bs_h[e * 4 + s] = bs

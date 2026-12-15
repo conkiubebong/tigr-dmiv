@@ -174,21 +174,7 @@ def mc_copy(src: list[int], sb: int, ss: int, out: list[int], w: int, h: int):
 
 def mc_filt_h(src: list[int], sb: int, ss: int, out: list[int], w: int, h: int):
     """Horizontal half-sample values b (6-tap, rounded and clipped)."""
-    y = 0
-    while y < h:
-        p = sb + y * ss
-        o = y * w
-        x = 0
-        while x < w:
-            q = p + x
-            v = (src[q - 2] + src[q + 3] - 5 * (src[q - 1] + src[q + 2]) + 20 * (src[q] + src[q + 1]) + 16) >> 5
-            if v < 0:
-                v = 0
-            elif v > 255:
-                v = 255
-            out[o + x] = v
-            x = x + 1
-        y = y + 1
+    mcf_h_put(src, sb, ss, out, 0, w, w, h)
 
 def mc_filt_v(src: list[int], sb: int, ss: int, out: list[int], w: int, h: int):
     """Vertical half-sample values h."""
@@ -213,30 +199,7 @@ def mc_filt_v(src: list[int], sb: int, ss: int, out: list[int], w: int, h: int):
 def mc_filt_hv(src: list[int], sb: int, ss: int, mid: list[int], out: list[int], w: int, h: int):
     """Centre half-sample values j: unrounded horizontal sums for rows
     -2 .. h+2, then the vertical 6-tap filter on them, (x + 512) >> 10."""
-    r = 0
-    while r < h + 5:
-        p = sb + (r - 2) * ss
-        o = r * w
-        x = 0
-        while x < w:
-            q = p + x
-            mid[o + x] = src[q - 2] + src[q + 3] - 5 * (src[q - 1] + src[q + 2]) + 20 * (src[q] + src[q + 1])
-            x = x + 1
-        r = r + 1
-    y = 0
-    while y < h:
-        o = y * w
-        x = 0
-        while x < w:
-            m = o + x
-            v = (mid[m] + mid[m + 5 * w] - 5 * (mid[m + w] + mid[m + 4 * w]) + 20 * (mid[m + 2 * w] + mid[m + 3 * w]) + 512) >> 10
-            if v < 0:
-                v = 0
-            elif v > 255:
-                v = 255
-            out[o + x] = v
-            x = x + 1
-        y = y + 1
+    mcf_hv_put(src, sb, ss, mid, out, 0, w, w, h)
 
 def mc_put(dst: list[int], db: int, ds: int, a: list[int], w: int, h: int):
     y = 0
@@ -296,6 +259,269 @@ def mc_copy_within(pool: list[int], sb: int, db: int, stride: int, w: int, h: in
             x = x + 1
         y = y + 1
 
+# Fused fractional-sample kernels. Each writes the final prediction straight
+# into the current picture; the "avg" forms average the filtered sample with
+# a second prediction sample ((a + b + 1) >> 1, 8.4.2.2.1) without the
+# temporary planes and copy passes of mc_filt_* / mc_put_avg.
+
+def mcf_h_put(src: list[int], sb: int, ss: int, dst: list[int], db: int, ds: int, w: int, h: int):
+    y = 0
+    while y < h:
+        q = sb + y * ss
+        p = db + y * ds
+        a = src[q - 2]
+        b = src[q - 1]
+        c = src[q]
+        dd = src[q + 1]
+        e = src[q + 2]
+        x = 0
+        while x < w:
+            f = src[q + x + 3]
+            v = (a + f - 5 * (b + e) + 20 * (c + dd) + 16) >> 5
+            if v < 0:
+                v = 0
+            elif v > 255:
+                v = 255
+            dst[p + x] = v
+            a = b
+            b = c
+            c = dd
+            dd = e
+            e = f
+            x = x + 1
+        y = y + 1
+
+def mcf_h_avg_src(src: list[int], sb: int, ss: int, dst: list[int], db: int, ds: int, w: int, h: int, o: int):
+    y = 0
+    while y < h:
+        q = sb + y * ss
+        p = db + y * ds
+        a = src[q - 2]
+        b = src[q - 1]
+        c = src[q]
+        dd = src[q + 1]
+        e = src[q + 2]
+        x = 0
+        while x < w:
+            f = src[q + x + 3]
+            v = (a + f - 5 * (b + e) + 20 * (c + dd) + 16) >> 5
+            if v < 0:
+                v = 0
+            elif v > 255:
+                v = 255
+            dst[p + x] = (v + src[q + x + o] + 1) >> 1
+            a = b
+            b = c
+            c = dd
+            dd = e
+            e = f
+            x = x + 1
+        y = y + 1
+
+def mcf_h_avg_tmp(src: list[int], sb: int, ss: int, tmp: list[int], dst: list[int], db: int, ds: int, w: int, h: int):
+    y = 0
+    while y < h:
+        q = sb + y * ss
+        p = db + y * ds
+        t = y * w
+        a = src[q - 2]
+        b = src[q - 1]
+        c = src[q]
+        dd = src[q + 1]
+        e = src[q + 2]
+        x = 0
+        while x < w:
+            f = src[q + x + 3]
+            v = (a + f - 5 * (b + e) + 20 * (c + dd) + 16) >> 5
+            if v < 0:
+                v = 0
+            elif v > 255:
+                v = 255
+            dst[p + x] = (v + tmp[t + x] + 1) >> 1
+            a = b
+            b = c
+            c = dd
+            dd = e
+            e = f
+            x = x + 1
+        y = y + 1
+
+def mcf_v_put(src: list[int], sb: int, ss: int, dst: list[int], db: int, ds: int, w: int, h: int):
+    x = 0
+    while x < w:
+        q = sb + x
+        p = db + x
+        a = src[q - 2 * ss]
+        b = src[q - ss]
+        c = src[q]
+        dd = src[q + ss]
+        e = src[q + 2 * ss]
+        q = q + 3 * ss
+        y = 0
+        while y < h:
+            f = src[q]
+            v = (a + f - 5 * (b + e) + 20 * (c + dd) + 16) >> 5
+            if v < 0:
+                v = 0
+            elif v > 255:
+                v = 255
+            dst[p] = v
+            a = b
+            b = c
+            c = dd
+            dd = e
+            e = f
+            q = q + ss
+            p = p + ds
+            y = y + 1
+        x = x + 1
+
+def mcf_v_avg_src(src: list[int], sb: int, ss: int, dst: list[int], db: int, ds: int, w: int, h: int, o: int):
+    x = 0
+    while x < w:
+        q = sb + x
+        p = db + x
+        a = src[q - 2 * ss]
+        b = src[q - ss]
+        c = src[q]
+        dd = src[q + ss]
+        e = src[q + 2 * ss]
+        q = q + 3 * ss
+        y = 0
+        while y < h:
+            f = src[q]
+            v = (a + f - 5 * (b + e) + 20 * (c + dd) + 16) >> 5
+            if v < 0:
+                v = 0
+            elif v > 255:
+                v = 255
+            dst[p] = (v + src[q - 3 * ss + o] + 1) >> 1
+            a = b
+            b = c
+            c = dd
+            dd = e
+            e = f
+            q = q + ss
+            p = p + ds
+            y = y + 1
+        x = x + 1
+
+def mcf_v_avg_tmp(src: list[int], sb: int, ss: int, tmp: list[int], dst: list[int], db: int, ds: int, w: int, h: int):
+    x = 0
+    while x < w:
+        q = sb + x
+        p = db + x
+        t = x
+        a = src[q - 2 * ss]
+        b = src[q - ss]
+        c = src[q]
+        dd = src[q + ss]
+        e = src[q + 2 * ss]
+        q = q + 3 * ss
+        y = 0
+        while y < h:
+            f = src[q]
+            v = (a + f - 5 * (b + e) + 20 * (c + dd) + 16) >> 5
+            if v < 0:
+                v = 0
+            elif v > 255:
+                v = 255
+            dst[p] = (v + tmp[t] + 1) >> 1
+            t = t + w
+            a = b
+            b = c
+            c = dd
+            dd = e
+            e = f
+            q = q + ss
+            p = p + ds
+            y = y + 1
+        x = x + 1
+
+def mcf_hv_put(src: list[int], sb: int, ss: int, mid: list[int], dst: list[int], db: int, ds: int, w: int, h: int):
+    """Centre half-sample j straight into the picture."""
+    mc_hmid(src, sb, ss, mid, w, h)
+    x = 0
+    while x < w:
+        m = x
+        p = db + x
+        a = mid[m]
+        b = mid[m + w]
+        c = mid[m + 2 * w]
+        dd = mid[m + 3 * w]
+        e = mid[m + 4 * w]
+        m = m + 5 * w
+        y = 0
+        while y < h:
+            f = mid[m]
+            v = (a + f - 5 * (b + e) + 20 * (c + dd) + 512) >> 10
+            if v < 0:
+                v = 0
+            elif v > 255:
+                v = 255
+            dst[p] = v
+            a = b
+            b = c
+            c = dd
+            dd = e
+            e = f
+            m = m + w
+            p = p + ds
+            y = y + 1
+        x = x + 1
+
+def mc_hmid(src: list[int], sb: int, ss: int, mid: list[int], w: int, h: int):
+    """Unrounded horizontal 6-tap sums for rows -2 .. h+2 into mid (stride w)."""
+    r = 0
+    while r < h + 5:
+        q = sb + (r - 2) * ss
+        o = r * w
+        a = src[q - 2]
+        b = src[q - 1]
+        c = src[q]
+        dd = src[q + 1]
+        e = src[q + 2]
+        x = 0
+        while x < w:
+            f = src[q + x + 3]
+            mid[o + x] = a + f - 5 * (b + e) + 20 * (c + dd)
+            a = b
+            b = c
+            c = dd
+            dd = e
+            e = f
+            x = x + 1
+        r = r + 1
+
+def mc_luma_frac(d: H264Decoder, src: list[int], g0: int, ss: int, db: int, w: int, h: int, fx: int, fy: int):
+    """Quarter-sample luma prediction (fx, fy in 0..3, not both 0) of the
+    w x h block whose integer-position sample is src[g0] (row stride ss),
+    written to the current picture at pool_y[db]."""
+    dst = d.pool_y
+    ds = d.width
+    if fy == 0:
+        if fx == 2:
+            mcf_h_put(src, g0, ss, dst, db, ds, w, h)
+        else:
+            mcf_h_avg_src(src, g0, ss, dst, db, ds, w, h, fx >> 1)
+    elif fx == 0:
+        if fy == 2:
+            mcf_v_put(src, g0, ss, dst, db, ds, w, h)
+        else:
+            mcf_v_avg_src(src, g0, ss, dst, db, ds, w, h, (fy >> 1) * ss)
+    elif fx == 2:
+        if fy == 2:
+            mcf_hv_put(src, g0, ss, d.tm, dst, db, ds, w, h)
+        else:
+            mc_filt_hv(src, g0, ss, d.tm, d.ta, w, h)
+            mcf_h_avg_tmp(src, g0 + (fy >> 1) * ss, ss, d.ta, dst, db, ds, w, h)
+    elif fy == 2:
+        mc_filt_hv(src, g0, ss, d.tm, d.ta, w, h)
+        mcf_v_avg_tmp(src, g0 + (fx >> 1), ss, d.ta, dst, db, ds, w, h)
+    else:
+        mc_filt_h(src, g0 + (fy >> 1) * ss, ss, d.ta, w, h)
+        mcf_v_avg_tmp(src, g0 + (fx >> 1), ss, d.ta, dst, db, ds, w, h)
+
 def mc_luma(d: H264Decoder, slot: int, x0: int, y0: int, w: int, h: int, mx: int, my: int):
     """Predict the w x h luma block at (x0, y0) of the current picture from
     reference slot `slot` with motion vector (mx, my) in quarter samples."""
@@ -317,51 +543,11 @@ def mc_luma(d: H264Decoder, slot: int, x0: int, y0: int, w: int, h: int, mx: int
     d.st_frac_mv = d.st_frac_mv + 1
     inside = ix >= 2 and iy >= 2 and ix + w + 3 <= pw and iy + h + 3 <= ph
     if inside:
-        g0 = sbase + iy * pw + ix
-        if fy == 0:
-            mc_filt_h(d.pool_y, g0, pw, d.ta, w, h)
-            if fx != 2:
-                mc_copy(d.pool_y, g0 + (fx >> 1), pw, d.tb, w, h)
-        elif fx == 0:
-            mc_filt_v(d.pool_y, g0, pw, d.ta, w, h)
-            if fy != 2:
-                mc_copy(d.pool_y, g0 + (fy >> 1) * pw, pw, d.tb, w, h)
-        elif fx == 2:
-            mc_filt_hv(d.pool_y, g0, pw, d.tm, d.ta, w, h)
-            if fy != 2:
-                mc_filt_h(d.pool_y, g0 + (fy >> 1) * pw, pw, d.tb, w, h)
-        elif fy == 2:
-            mc_filt_hv(d.pool_y, g0, pw, d.tm, d.ta, w, h)
-            mc_filt_v(d.pool_y, g0 + (fx >> 1), pw, d.tb, w, h)
-        else:
-            mc_filt_h(d.pool_y, g0 + (fy >> 1) * pw, pw, d.ta, w, h)
-            mc_filt_v(d.pool_y, g0 + (fx >> 1), pw, d.tb, w, h)
+        mc_luma_frac(d, d.pool_y, sbase + iy * pw + ix, pw, dst, w, h, fx, fy)
     else:
         qw = w + 5
         mc_fetch_patch(d.pool_y, sbase, pw, ph, ix - 2, iy - 2, d.patch, qw, h + 5)
-        g0 = 2 * qw + 2
-        if fy == 0:
-            mc_filt_h(d.patch, g0, qw, d.ta, w, h)
-            if fx != 2:
-                mc_copy(d.patch, g0 + (fx >> 1), qw, d.tb, w, h)
-        elif fx == 0:
-            mc_filt_v(d.patch, g0, qw, d.ta, w, h)
-            if fy != 2:
-                mc_copy(d.patch, g0 + (fy >> 1) * qw, qw, d.tb, w, h)
-        elif fx == 2:
-            mc_filt_hv(d.patch, g0, qw, d.tm, d.ta, w, h)
-            if fy != 2:
-                mc_filt_h(d.patch, g0 + (fy >> 1) * qw, qw, d.tb, w, h)
-        elif fy == 2:
-            mc_filt_hv(d.patch, g0, qw, d.tm, d.ta, w, h)
-            mc_filt_v(d.patch, g0 + (fx >> 1), qw, d.tb, w, h)
-        else:
-            mc_filt_h(d.patch, g0 + (fy >> 1) * qw, qw, d.ta, w, h)
-            mc_filt_v(d.patch, g0 + (fx >> 1), qw, d.tb, w, h)
-    if (fx == 2 and fy == 0) or (fx == 0 and fy == 2) or (fx == 2 and fy == 2):
-        mc_put(d.pool_y, dst, pw, d.ta, w, h)
-    else:
-        mc_put_avg(d.pool_y, dst, pw, d.ta, d.tb, w, h)
+        mc_luma_frac(d, d.patch, 2 * qw + 2, qw, dst, w, h, fx, fy)
 
 # ---------------------------------------------------------------------------
 # Chroma interpolation (4:2:0: the luma vector is in units of 1/8 chroma
