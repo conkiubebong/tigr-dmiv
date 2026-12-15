@@ -40,6 +40,14 @@ class _Y4mSink:
         output.copy_from(octets, start, at, count)
         self.used = needed
 
+    def reserve(self, total: int) -> None:
+        """Size the buffer once for an expected output of `total` octets (never
+        beyond the budget), so that appending does not regrow and copy it."""
+        output: list[int] = self.storage[0]
+        wanted: int = min(self.limit, total)
+        if wanted > len(output):
+            output.resize(wanted)
+
     def take(self) -> list[int]:
         output: list[int] = self.storage.pop()
         output.resize(self.used)

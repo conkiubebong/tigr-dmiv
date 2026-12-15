@@ -31,6 +31,7 @@ class _H264Frames:
     denominator: int
     width: int
     height: int
+    expected: int
 
     def __init__(self, numerator: int, denominator: int) -> None:
         _validate_y4m_rate(numerator, denominator)
@@ -41,6 +42,7 @@ class _H264Frames:
         self.denominator = denominator
         self.width = 0
         self.height = 0
+        self.expected = 0
 
     def _picture(self, sink: _Y4mSink) -> None:
         d: H264Decoder = self.decoder
@@ -51,6 +53,11 @@ class _H264Frames:
                       str(self.numerator) + ":" + str(self.denominator) + " Ip A0:0 C420mpeg2\n")
         elif d.out_width != self.width or d.out_height != self.height:
             raise ValueError("Y4M frame dimensions changed")
+        if self.expected > 0:
+            # one picture per sample is the usual case: size the output once
+            frame_bytes: int = 6 + self.width * self.height + 2 * ((self.width + 1) >> 1) * ((self.height + 1) >> 1)
+            sink.reserve(sink.used + self.expected * frame_bytes)
+            self.expected = 0
         sink.line("FRAME\n")
         luma: int = d.out_slot * d.ysize + d.crop_t * d.width + d.crop_l
         chroma: int = d.out_slot * d.csize + (d.crop_t >> 1) * d.cwidth + (d.crop_l >> 1)
@@ -165,6 +172,7 @@ def mp4_avc_y4m(data: list[int], track: int, fps_num: int, fps_den: int = 1,
     source: _MediaInput = _MediaInput(len(data))
     frames: _H264Frames = _H264Frames(fps_num, fps_den)
     sink: _Y4mSink = _Y4mSink(max_output)
+    frames.expected = len(index.packets)
     _feed_mp4_avc(source, data, index, configs, frames, sink)
     frames.finish()
     return sink.take()
