@@ -56,6 +56,7 @@ _WAV_RESAMPLE: int = 36
 _G711_ENCODE: int = 37
 _G711_DECODE: int = 38
 _IMA_DECODE: int = 39
+_AIFF_DECODE: int = 40
 
 def first_argument(args: list[str]) -> int:
     # Source runs and native Windows builds include an executable slot.
@@ -102,6 +103,7 @@ def command(args: list[str], first: int) -> int:
         print("       dmiv g711-encode INPUT.wav OUTPUT.wav --law alaw|mulaw")
         print("       dmiv g711-decode INPUT.wav OUTPUT.wav")
         print("       dmiv ima-decode INPUT.wav OUTPUT.wav")
+        print("       dmiv aiff-decode INPUT.aiff OUTPUT.wav")
         print("       dmiv y4m-edit INPUT OUTPUT [--crop X Y WIDTH HEIGHT] [--trim START COUNT] [--flip-v]")
         print("       dmiv y4m-transition FIRST SECOND OUTPUT --frames COUNT [--start FRAME]")
         print("                           [--type fade|wipe-left|wipe-right|wipe-up|wipe-down]")
@@ -201,6 +203,8 @@ def command(args: list[str], first: int) -> int:
         return _G711_DECODE
     if len(args) == first + 3 and args[first] == "ima-decode":
         return _IMA_DECODE
+    if len(args) == first + 3 and args[first] == "aiff-decode":
+        return _AIFF_DECODE
     if len(args) == first + 5 and args[first] == "wav-resample" and args[first + 3] == "--rate":
         return _WAV_RESAMPLE
     if args[first] == "h264-encode" and (len(args) == first + 3 or len(args) == first + 5):
@@ -758,7 +762,7 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             mux_raw_mkv: Callable[[str, str, str], None], encode_flac: Callable[[str, str], None],
             resample_wave: Callable[[str, str, int], None],
             g711_wave: Callable[[str, str, int], None],
-            decode_ima: Callable[[str, str], None]) -> int:
+            decode_ima: Callable[[str, str], None], decode_aiff: Callable[[str, str], None]) -> int:
     first: int = first_argument(args)
     action: int = command(args, first)
     if action == _HELP:
@@ -828,6 +832,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             g711_wave(args[first + 1], args[first + 2], 0)
         elif action == _IMA_DECODE:
             decode_ima(args[first + 1], args[first + 2])
+        elif action == _AIFF_DECODE:
+            decode_aiff(args[first + 1], args[first + 2])
         elif action == _WAV_RESAMPLE:
             resample_wave(args[first + 1], args[first + 2], wav_resample_rate(args[first + 4]))
         elif action == _H264_ENCODE:

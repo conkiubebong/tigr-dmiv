@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import fs
+from ._aiff import _AIFC, _AIFF, _FORM, _AiffClip, _parse_aiff
 from ._media_input import _MediaInput
 from ._wave_input import _WaveChunks, _WaveClip, _pcm_clip, _read_wave_chunks
 from ._ima_wave import _ImaWave, _ima_wave_format, _is_ima_wave
@@ -332,8 +333,44 @@ def _flac_media_info(header: FlacInfo, size: int) -> MediaInfo:
     return info
 
 
+def _aiff_media_info(clip: _AiffClip, size: int) -> MediaInfo:
+    info: MediaInfo = MediaInfo("aiff", size)
+    track: MediaTrack = MediaTrack()
+    track.kind = "audio"
+    track.number = 1
+    track.timescale = clip.rate
+    track.sample_rate = clip.rate
+    track.channels = clip.channels
+    track.sample_depth = clip.depth
+    track.duration_ticks = clip.frames
+    if clip.law == _ALAW:
+        track.codec = "pcm_alaw"
+    elif clip.law == _MULAW:
+        track.codec = "pcm_mulaw"
+    elif clip.width == 1:
+        track.codec = "pcm_u8" if clip.unsigned else "pcm_s8"
+    else:
+        track.codec = "pcm_s" + str(8 * clip.width) + ("le" if clip.little else "be")
+    info.tracks.append(track)
+    return info
+
+
+def _aiff_probe_error() -> MediaInfo:
+    raise ValueError("invalid or unsupported AIFF audio")
+
+
+def _probe_aiff_bytes(data: list[int], kind: int) -> MediaInfo:
+    input: _MediaInput = _MediaInput(len(data))
+    clip: _AiffClip = _parse_aiff(input, data, kind)
+    if not clip.valid:
+        del clip
+        del input
+        return _aiff_probe_error()
+    return _aiff_media_info(clip, len(data))
+
+
 def probe_bytes(data: list[int]) -> MediaInfo:
-    """Inspect JPEG, PNG, GIF, TIFF, BMP, WAVE, FLAC, Matroska, WebM and ISO BMFF."""
+    """Inspect native audio, still-image, Matroska, WebM and ISO BMFF containers."""
     if len(data) >= 2 and data[0] == 255 and data[1] == 216:
         header: JpegInfo = jpeg_probe(data)
         info: MediaInfo = MediaInfo("jpeg", len(data))
@@ -377,6 +414,10 @@ def probe_bytes(data: list[int]) -> MediaInfo:
     if len(data) >= 12 and _u32(data, 0) == 0x52463634 and _u32(data, 8) == 0x57415645:
         source: _MediaInput = _MediaInput(len(data))
         return _probe_rf64_wave(source, data)
+    if len(data) >= 12 and _u32(data, 0) == _FORM:
+        kind: int = _u32(data, 8)
+        if kind == _AIFF or kind == _AIFC:
+            return _probe_aiff_bytes(data, kind)
     if _has_ebml_signature(data):
         return _matroska_media_info(probe_matroska(data))
     if len(data) >= 8:

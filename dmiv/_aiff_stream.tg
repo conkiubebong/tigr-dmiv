@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from ._aiff import _AiffClip, _aiff_form, _aiff_wav_header, _parse_aiff
+from ._g711 import _g711_decoder_table
+from ._g711_stream import _decode_g711_block
+from ._media_stream import _PagedMediaInput
+from ._probe import MediaInfo, _aiff_media_info, _aiff_probe_error
+
+
+_AIFF_BLOCK: int = 65536
+_AIFF_BUFFER: int = _AIFF_BLOCK + 512
+
+
+def _seekable_aiff_probe(source: int, size: int, buffer: int,
+                         read: Callable[[int, int, int, int], None]) -> MediaInfo:
+    parser: _PagedMediaInput = _PagedMediaInput(source, size, buffer, read, 8192)
+    empty: list[int] = []
+    kind: int = _aiff_form(parser, empty)
+    if kind == 0:
+        return MediaInfo("", size)
+    clip: _AiffClip = _parse_aiff(parser, empty, kind)
+    if not clip.valid:
+        del clip
+        del empty
+        del parser
+        return _aiff_probe_error()
+    return _aiff_media_info(clip, size)
+
+
+def _aiff_unsigned_bytes(buffer: int, count: int) -> None:
+    bulk: int = count & -4
+    for i in range(0, bulk, 4):
+        at: int = buffer + i
+        mem.write_u32(at, mem.read_u32(at) ^ 0x80808080)
+    for i in range(bulk, count):
+        at: int = buffer + i
+        mem.write_u8(at, mem.read_u8(at) ^ 128)
+
+
+def _aiff_swap_bytes(buffer: int, count: int, width: int) -> None:
+    if width == 2:
+        bulk: int = count & -4
+        for i in range(0, bulk, 4):
+            at: int = buffer + i
+            word: int = mem.read_u32(at)
+            mem.write_u32(at, ((word & 0x00ff00ff) << 8) | ((word >> 8) & 0x00ff00ff))
+        if bulk < count:
+            at: int = buffer + bulk
+            word: int = mem.read_u16(at)
+            mem.write_u16(at, ((word & 255) << 8) | (word >> 8))
+    elif width == 3:
+        for i in range(0, count, 3):
+            at: int = buffer + i
+            first: int = mem.read_u8(at)
+            last: int = mem.read_u8(at + 2)
+            mem.write_u8(at, last)
+            mem.write_u8(at + 2, first)
+    else:
+        for i in range(0, count, 4):
+            at: int = buffer + i
+            word: int = mem.read_u32(at)
+            pairs: int = ((word & 0x00ff00ff) << 8) | ((word >> 8) & 0x00ff00ff)
+            mem.write_u32(at, ((pairs & 0xffff) << 16) | (pairs >> 16))
+
+
+def _write_aiff_wave(source: int, target: int, size: int, buffer: int,
+                     read: Callable[[int, int, int, int], None],
+                     write: Callable[[int, int, int], None]) -> None:
+    parser: _PagedMediaInput = _PagedMediaInput(source, size, buffer, read, 8192)
+    empty: list[int] = []
+    kind: int = _aiff_form(parser, empty)
+    clip: _AiffClip = _parse_aiff(parser, empty, kind)
+    if not clip.valid:
+        del clip
+        del empty
+        del parser
+        _aiff_stream_error("invalid or unsupported AIFF audio")
+        return
+    header: list[int] = _aiff_wav_header(clip)
+    if len(header) == 0:
+        del header
+        del clip
+        del empty
+        del parser
+        _aiff_stream_error("AIFF audio layout cannot be represented in WAVE")
+        return
+    mem.write_u8s(buffer, header, 0, len(header))
+    write(target, buffer, len(header))
+    samples: int = clip.frames * clip.channels
+    if clip.law != 0:
+        table: list[int] = _g711_decoder_table(clip.law)
+        lookup: int = buffer + _AIFF_BLOCK
+        for i in range(256):
+            mem.write_u16(lookup + i * 2, table[i])
+        for i in range(0, samples, _AIFF_BLOCK // 2):
+            count: int = min(_AIFF_BLOCK // 2, samples - i)
+            read(source, buffer + count, clip.data_at + i, count)
+            _decode_g711_block(buffer, lookup, count)
+            write(target, buffer, count * 2)
+    else:
+        width: int = clip.width
+        remaining: int = samples * width
+        block: int = _AIFF_BLOCK - _AIFF_BLOCK % width
+        for i in range(0, remaining, block):
+            count: int = min(block, remaining - i)
+            read(source, buffer, clip.data_at + i, count)
+            if width == 1 and not clip.unsigned:
+                _aiff_unsigned_bytes(buffer, count)
+            elif width > 1 and not clip.little:
+                _aiff_swap_bytes(buffer, count, width)
+            write(target, buffer, count)
+        if (remaining & 1) != 0:
+            mem.write_u8(buffer, 0)
+            write(target, buffer, 1)
+
+
+def _aiff_stream_error(message: str) -> None:
+    raise ValueError(message)

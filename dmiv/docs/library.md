@@ -29,6 +29,12 @@ See [MP4 and MOV](mp4.md).
 
 ## Audio
 
+- `aiff_to_wave(data, max_output=67108864) -> list[int]` returns owned PCM
+  WAVE from AIFF or supported AIFF-C. The budget includes the RIFF or RF64
+  header and the pad byte. It raises `ValueError` for invalid input,
+  unsupported compression or a result larger than the budget. See [AIFF
+  and AIFF-C](audio.md#aiff-and-aiff-c) for the accepted formats.
+
 - `ima_adpcm_to_wave(data, max_output=67108864)` decodes 2- through 5-bit
   IMA ADPCM from a complete RIFF or RF64 WAVE byte list. It returns a new
   interleaved PCM16LE WAVE byte list. Count the header in the output budget.

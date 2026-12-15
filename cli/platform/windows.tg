@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import mem
+from dmiv._aiff_stream import _AIFF_BUFFER, _seekable_aiff_probe, _write_aiff_wave
 from dmiv._flac_stream import _seekable_flac_probe, _write_flac_wave
 from dmiv._flac_encode_stream import _write_wave_flac
 from dmiv._resample_stream import _write_wave_resample
@@ -213,6 +214,12 @@ def probe_media_file(path: str) -> None:
                 if _input_size(source, buffer) != size:
                     raise ValueError("BMP source size changed during probe")
                 print_probe(bmp)
+                return
+            aiff: MediaInfo = _seekable_aiff_probe(source, size, buffer, _read_exact)
+            if aiff.container == "aiff":
+                if _input_size(source, buffer) != size:
+                    raise ValueError("AIFF source size changed during probe")
+                print_probe(aiff)
                 return
         finally:
             mem.free(buffer)
@@ -531,6 +538,26 @@ def ima_decode_file(path: str, target: str) -> None:
                 _write_ima_wave(source, output.handle, size, buffer, _read_exact, _write_exact)
                 if _input_size(source, buffer) != size:
                     raise ValueError("WAVE source size changed during IMA ADPCM decoding")
+                output.publish()
+            finally:
+                output.discard()
+        finally:
+            mem.free(buffer)
+    finally:
+        _close(source)
+
+
+def aiff_decode_file(path: str, target: str) -> None:
+    source: int = _open_input(path)
+    try:
+        buffer: int = mem.alloc(_AIFF_BUFFER)
+        try:
+            size: int = _input_size(source, buffer)
+            output: _Output = _Output(target)
+            try:
+                _write_aiff_wave(source, output.handle, size, buffer, _read_exact, _write_exact)
+                if _input_size(source, buffer) != size:
+                    raise ValueError("AIFF source size changed during decoding")
                 output.publish()
             finally:
                 output.discard()

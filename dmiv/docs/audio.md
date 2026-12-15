@@ -1,5 +1,26 @@
 # Audio processing
 
+## AIFF and AIFF-C
+
+`dmiv probe INPUT.aiff` reports the audio codec, channel count, sample depth
+and duration in sample frames. `dmiv aiff-decode INPUT.aiff OUTPUT.wav`
+converts mono or multichannel integer PCM to interleaved RIFF or RF64 WAVE.
+It accepts 1–32 significant bits in AIFF and the integer AIFF-C FourCCs
+`NONE`, `twos`, `sowt`, `in24`, `in32` and `raw `. The A-law and μ-law
+variants produce signed 16-bit samples. Sampling rates must be positive
+integers that fit the WAVE byte rate field.
+
+WAVE preserves the source channel order and the number of significant bits.
+The extensible header leaves speaker positions unspecified. The reader
+honors the sound data offset and declared frame count, including padding
+beyond the last frame.
+
+The Windows and Linux x64 CLI streams through a 64 KiB payload buffer and
+publishes the result only after successful conversion. The portable CLI
+uses `aiff_to_wave` with a 64 MiB default output limit. AIFF-C floating-point
+and other compressed codecs, markers and metadata transfer, and AIFF output
+remain outside this implementation. [AIFF specification](https://mmsp.ece.mcgill.ca/Documents/AudioFormats/AIFF/Docs/AIFF-1.3.pdf) · [Apple Sound Manager](https://developer.apple.com/library/archive/documentation/mac/pdf/Sound/Sound_Manager.pdf)
+
 ## IMA ADPCM WAVE
 
 ```sh

@@ -4,7 +4,8 @@
 | --- | --- |
 | `dmiv/__init__.tg` | Public import `dmiv` |
 | `dmiv/_bmff.tg` | Shared ISO BMFF bounds, media spans and local sample descriptions |
-| `dmiv/_probe.tg` | JPEG, PNG, GIF, TIFF, BMP, WAVE, FLAC, ISO BMFF and Matroska/WebM metadata dispatch |
+| `dmiv/_probe.tg` | JPEG, PNG, GIF, TIFF, BMP, AIFF, WAVE, FLAC, ISO BMFF and Matroska/WebM metadata dispatch |
+| `dmiv/_aiff.tg`, `dmiv/_aiff_stream.tg` | AIFF and AIFF-C chunk bounds, integer PCM and G.711 conversion, and bounded native file I/O |
 | `dmiv/_flac_meta.tg` | Native FLAC metadata and STREAMINFO shared with the Matroska remux path |
 | `dmiv/_flac_bits.tg`, `dmiv/_flac_frames.tg` | FLAC frame integrity, predictors, residuals and sample reconstruction |
 | `dmiv/_flac_wave.tg`, `dmiv/_flac_stream.tg` | FLAC decoding to buffered or blockwise PCM WAVE |
@@ -72,6 +73,7 @@
 | `cli/platform/_gray_resize.tg` | Packed row-pair averaging and buffered Gray8 and Gray16 Netpbm resizing |
 | `packaging/bundle.py` | Portable archives, identity and checksum verification |
 | `tests/probe.tg` | Public API fixtures for metadata and malformed files |
+| `tests/aiff_api.tg`, `tests/aiff_smoke.py` | AIFF metadata, PCM and G.711 payloads, budget, RF64, lifetime, and FFmpeg checks |
 | `tests/cli_smoke.py` | Native CLI contract and Unicode filename checks |
 | `tests/jpeg_smoke.py` | Baseline and progressive JPEG probe, PNM sample bytes, limits and concurrent publication |
 | `tests/jpeg_encode_smoke.py` | PNM import, JPEG sampling, decoded pixels and exclusive publication |

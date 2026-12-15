@@ -1,0 +1,219 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._g711 import _ALAW, _MULAW, _g711_decoder_table
+from ._media_input import _MediaInput
+from ._pcm_wave import _MAX_BUFFERED_WAVE_BYTES, _WaveLayout, _wave_header
+
+_FORM: int = 0x464f524d
+_AIFF: int = 0x41494646
+_AIFC: int = 0x41494643
+_COMM: int = 0x434f4d4d
+_SSND: int = 0x53534e44
+_FVER: int = 0x46564552
+_NONE: int = 0x4e4f4e45
+_TWOS: int = 0x74776f73
+_SOWT: int = 0x736f7774
+_RAW: int = 0x72617720
+
+
+class _AiffClip:
+    aifc: bool
+    valid: bool
+    channels: int
+    rate: int
+    frames: int
+    depth: int
+    width: int
+    law: int
+    data_at: int
+    data_bytes: int
+    little: bool
+    unsigned: bool
+
+    def __init__(self, aifc: bool) -> None:
+        self.aifc = aifc
+        self.valid = False
+        self.channels = 0
+        self.rate = 0
+        self.frames = 0
+        self.depth = 0
+        self.width = 0
+        self.law = 0
+        self.data_at = 0
+        self.data_bytes = 0
+        self.little = False
+        self.unsigned = False
+
+
+def _aiff_u32(source: _MediaInput, data: list[int], at: int) -> int:
+    return (source.be16(data, at) << 16) | source.be16(data, at + 2)
+
+
+def _aiff_form(source: _MediaInput, data: list[int]) -> int:
+    if source.size < 12 or _aiff_u32(source, data, 0) != _FORM:
+        return 0
+    kind: int = _aiff_u32(source, data, 8)
+    return kind if kind == _AIFF or kind == _AIFC else 0
+
+
+def _aiff_rate(source: _MediaInput, data: list[int], at: int) -> int:
+    exponent: int = source.be16(data, at) - 16383
+    if exponent < 0 or exponent > 31:
+        raise ValueError("AIFF sample rate is not a positive 32-bit integer")
+    upper: int = _aiff_u32(source, data, at + 2)
+    drop: int = 31 - exponent
+    if upper < 0x80000000 or (upper & ((1 << drop) - 1)) != 0 or _aiff_u32(source, data, at + 6) != 0:
+        raise ValueError("AIFF sample rate is not a positive 32-bit integer")
+    return upper >> drop
+
+
+def _aiff_common(source: _MediaInput, data: list[int], at: int, size: int, clip: _AiffClip) -> None:
+    if size < (22 if clip.aifc else 18):
+        raise ValueError("truncated AIFF common chunk")
+    clip.channels = source.be16(data, at)
+    clip.frames = _aiff_u32(source, data, at + 2)
+    clip.depth = source.be16(data, at + 6)
+    clip.rate = _aiff_rate(source, data, at + 8)
+    if clip.channels == 0 or clip.depth == 0 or clip.depth > 32:
+        raise ValueError("invalid AIFF channel count or sample depth")
+    if clip.aifc:
+        compression: int = _aiff_u32(source, data, at + 18)
+        if size > 22 and source.octet(data, at + 22) > size - 23:
+            raise ValueError("truncated AIFF-C compression name")
+        if compression == _SOWT:
+            clip.little = True
+        elif compression == _RAW and clip.depth == 8:
+            clip.unsigned = True
+        elif compression == 0x696e3234:  # in24
+            clip.depth = 24
+        elif compression == 0x696e3332:  # in32
+            clip.depth = 32
+        elif compression == 0x616c6177 or compression == 0x414c4157:  # alaw or ALAW
+            clip.law = _ALAW
+        elif compression == 0x756c6177 or compression == 0x554c4157:  # ulaw or ULAW
+            clip.law = _MULAW
+        elif compression != _NONE and compression != _TWOS:
+            raise ValueError("unsupported AIFF-C compression")
+    clip.width = (clip.depth + 7) // 8
+    if clip.law != 0:
+        clip.width = 1
+        clip.depth = 16
+
+
+def _read_aiff(source: _MediaInput, data: list[int], clip: _AiffClip) -> None:
+    end: int = 8 + _aiff_u32(source, data, 4)
+    if end < 12 or end > source.size:
+        raise ValueError("invalid AIFF FORM length")
+    at: int = 12
+    common: bool = False
+    version: bool = False
+    while at < end:
+        if end - at < 8:
+            raise ValueError("truncated AIFF chunk header")
+        tag: int = _aiff_u32(source, data, at)
+        size: int = _aiff_u32(source, data, at + 4)
+        body: int = at + 8
+        at = body + size + (size & 1)
+        if at > end:
+            raise ValueError("AIFF chunk extends past FORM")
+        if tag == _COMM:
+            if common:
+                raise ValueError("duplicate AIFF common chunk")
+            _aiff_common(source, data, body, size, clip)
+            common = True
+        elif tag == _SSND:
+            if size < 8 or clip.data_at != 0:
+                raise ValueError("invalid or duplicate AIFF sound data chunk")
+            offset: int = _aiff_u32(source, data, body)
+            if offset > size - 8:
+                raise ValueError("AIFF sound data offset is outside its chunk")
+            clip.data_at = body + 8 + offset
+            clip.data_bytes = size - 8 - offset
+        elif tag == _FVER and clip.aifc:
+            if version or size != 4 or _aiff_u32(source, data, body) != 0xa2805140:
+                raise ValueError("invalid or unsupported AIFF-C format version")
+            version = True
+    if not common:
+        raise ValueError("AIFF common chunk is missing")
+    if clip.frames * clip.channels * clip.width > clip.data_bytes:
+        raise ValueError("AIFF sound data is shorter than the declared frames")
+
+
+def _aiff_read_status(source: _MediaInput, data: list[int], clip: _AiffClip) -> bool:
+    try:
+        _read_aiff(source, data, clip)
+        return True
+    except ValueError:
+        return False
+
+
+def _parse_aiff(source: _MediaInput, data: list[int], kind: int) -> _AiffClip:
+    clip: _AiffClip = _AiffClip(kind == _AIFC)
+    clip.valid = kind != 0 and _aiff_read_status(source, data, clip)
+    return clip
+
+
+def _aiff_wav_header(clip: _AiffClip) -> list[int]:
+    stride: int = clip.channels * ((clip.depth + 7) // 8)
+    if stride == 0 or stride > 0xffff or clip.rate > 0xffffffff // stride:
+        return []
+    # Preserve channel order. The source may use an AIFF speaker convention
+    # which cannot be inferred solely from the channel count.
+    layout: _WaveLayout = _WaveLayout(clip.rate, clip.channels, clip.depth, 0)
+    count: int = clip.frames * layout.stride
+    return _wave_header(layout, clip.frames, layout.header_size - 8 + count + (count & 1) > 0xffffffff)
+
+
+def _aiff_buffered(data: list[int], max_output: int) -> list[int]:
+    if max_output < 44:
+        return [1]
+    for octet in data:
+        if octet < 0 or octet > 255:
+            return []
+    source: _MediaInput = _MediaInput(len(data))
+    clip: _AiffClip = _parse_aiff(source, data, _aiff_form(source, data))
+    if not clip.valid:
+        return []
+    out: list[int] = _aiff_wav_header(clip)
+    header: int = len(out)
+    if header == 0:
+        return out
+    samples: int = clip.channels * clip.frames
+    width: int = (clip.depth + 7) // 8
+    payload: int = samples * width
+    length: int = header + payload + (payload & 1)
+    if length > max_output:
+        return [1]
+    out.resize(length)
+    if clip.law != 0:
+        table: list[int] = _g711_decoder_table(clip.law)
+        for i in range(samples):
+            word: int = table[source.octet(data, clip.data_at + i)]
+            out[header + 2 * i] = word & 255
+            out[header + 2 * i + 1] = word >> 8
+    elif width == 1:
+        flip: int = 0 if clip.unsigned else 128
+        for i in range(payload):
+            out[header + i] = source.octet(data, clip.data_at + i) ^ flip
+    elif clip.little:
+        source.read_into(data, clip.data_at, payload, out, header)
+    else:
+        for at in range(0, payload, width):
+            for byte in range(width):
+                out[header + at + byte] = source.octet(data, clip.data_at + at + width - 1 - byte)
+    return out
+
+
+def aiff_to_wave(data: list[int], max_output: int = _MAX_BUFFERED_WAVE_BYTES) -> list[int]:
+    """Convert AIFF or integer PCM/G.711 AIFF-C bytes into owned PCM WAVE bytes."""
+    result: list[int] = _aiff_buffered(data, max_output)
+    count: int = len(result)
+    if count < 2:
+        del result
+        return _aiff_conversion_error(count == 1)
+    return result
+
+
+def _aiff_conversion_error(over_budget: bool) -> list[int]:
+    if over_budget:
+        raise ValueError("buffered WAVE exceeds its output budget")
+    raise ValueError("invalid or unsupported AIFF audio")

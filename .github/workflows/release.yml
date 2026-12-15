@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  TIGR_REVISION: f83980cf077ebbef3aa3282614cab1b2c553985f
+  TIGR_REVISION: 872e4aa9552dce9a4d2f196bc4ef5e9cc43b171f
 
 jobs:
   build:
@@ -36,9 +36,9 @@ jobs:
           $seed = Join-Path $env:RUNNER_TEMP 'seed.zip'
           $homeDir = Join-Path $env:RUNNER_TEMP 'seed'
           $compiler = Join-Path $env:RUNNER_TEMP 'daomai.exe'
-          $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.12'
-          Invoke-WebRequest "$release/tigr-v0.2.12-windows-x64-embeddable.zip" -OutFile $seed
-          if ((Get-FileHash $seed).Hash -ne 'C3BBEF70C930314A986007E480C0C0C21981E488D8B96DF05B14B426358BAECC') {
+          $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.13'
+          Invoke-WebRequest "$release/tigr-v0.2.13-windows-x64-embeddable.zip" -OutFile $seed
+          if ((Get-FileHash $seed).Hash -ne 'F983317C798E36F545E31BAAB1CDDCE7E8A530BABF68672C37D85C90F28A058F') {
             throw 'DaoMai seed checksum mismatch'
           }
           Expand-Archive $seed $homeDir
@@ -75,7 +75,7 @@ jobs:
               & $compiler run --strict --path $stdlib "$check.tg"
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
-            foreach ($audioCheck in ('wav_resample_api', 'g711_api', 'ima_api')) {
+            foreach ($audioCheck in ('wav_resample_api', 'g711_api', 'ima_api', 'aiff_api')) {
               & $compiler run --strict --path $stdlib "$audioCheck.tg" -- 8
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               $driver = Join-Path $PWD "$audioCheck.exe"
@@ -150,7 +150,7 @@ jobs:
             target: linux-x64
           - runner: macos-15-intel
             target: macos-x64
-          - runner: macos-26
+          - runner: macos-15
             target: macos-arm64
     runs-on: ${{ matrix.runner }}
     steps:
@@ -191,6 +191,7 @@ jobs:
           tests="$PWD/tests"
           cd "$RUNNER_TEMP"
           python "$tests/cli_smoke.py" "$executable"
+          python "$tests/aiff_smoke.py" "$executable"
           python "$tests/image_find_smoke.py" "$executable"
           python "$tests/png_smoke.py" "$executable"
           python "$tests/mp4_avc_smoke.py" "$executable"
@@ -293,6 +294,7 @@ jobs:
           python tests/wav_resample_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg"
           python tests/g711_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg" --exclusive
           python tests/ima_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg" --exclusive --sparse
+          python tests/aiff_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg" --ffprobe "$ffprobe"
           python tests/raw_mkv_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg" --ffprobe "$ffprobe" --sparse
           python tests/flac_decode_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --exclusive
           python tests/flac_encode_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg"

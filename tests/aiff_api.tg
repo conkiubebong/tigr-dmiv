@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import sys
+from dmiv import MediaInfo, aiff_to_wave, probe_bytes
+from dmiv._aiff import _AiffClip, _aiff_wav_header
+
+
+def convert(source: list[int], budget: int) -> None:
+    result: list[int] = aiff_to_wave(source, budget)
+    assert len(result) == 48 and result[4] == 40
+    assert result[40] == 3 and result[44] == 0 and result[45] == 128 and result[46] == 255 and result[47] == 0
+
+
+def reject_output_budget(source: list[int]) -> bool:
+    try:
+        unused: list[int] = aiff_to_wave(source, 47)
+        return False
+    except ValueError:
+        return True
+
+
+def reject_bad_probe(source: list[int]) -> bool:
+    try:
+        unused: MediaInfo = probe_bytes(source)
+        return False
+    except ValueError:
+        return True
+
+
+def check(rounds: int) -> None:
+    source: list[int] = [
+        70, 79, 82, 77, 0, 0, 0, 50, 65, 73, 70, 70,
+        67, 79, 77, 77, 0, 0, 0, 18, 0, 1, 0, 0, 0, 3, 0, 8,
+        64, 11, 250, 0, 0, 0, 0, 0, 0, 0,
+        83, 83, 78, 68, 0, 0, 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 128, 0, 127, 0
+    ]
+    info: MediaInfo = probe_bytes(source)
+    assert info.container == "aiff" and info.tracks[0].codec == "pcm_s8"
+    assert info.tracks[0].duration_ticks == 3 and info.tracks[0].sample_rate == 8000
+    assert reject_output_budget(source)
+    malformed: list[int] = []
+    malformed.resize(len(source))
+    malformed.copy_from(source)
+    malformed[49] = 255
+    for i in range(rounds + 1):
+        convert(source, 48)
+        assert reject_output_budget(source)
+        assert reject_bad_probe(malformed)
+    assert len(source) == 58 and source[54] == 128
+    huge: _AiffClip = _AiffClip(True)
+    huge.frames = 0x80000000
+    huge.channels = 2
+    huge.depth = 16
+    huge.rate = 8000
+    header: list[int] = _aiff_wav_header(huge)
+    assert len(header) == 80 and header[0] == 82 and header[1] == 70
+    assert header[32] == 2 and header[39] == 128
+    print("PASS AIFF PCM API, output budget, reuse and RF64 header")
+
+
+def main(args: list[str]) -> None:
+    check(int(args[len(args) - 1]))
+
+
+main(sys.argv)
