@@ -2,6 +2,7 @@
 import fs
 from ._media_input import _MediaInput
 from ._wave_input import _WaveChunks, _WaveClip, _pcm_clip, _read_wave_chunks
+from ._ima_wave import _ImaWave, _ima_wave_format, _is_ima_wave
 from ._g711 import _ALAW, _MULAW
 from ._g711_wave import _G711Wave, _g711_wave_pcm, _g711_wave_tag
 from ._bmff import _Box, _read_box, _u32
@@ -188,6 +189,8 @@ def _probe_wave(data: list[int]) -> MediaInfo:
             if tag == _ALAW or tag == _MULAW or tag == 0xfffe:
                 if _g711_wave_tag(input, data, body, size) != 0:
                     return _probe_g711_input(input, data)
+            if _is_ima_wave(input, data, body, size):
+                return _probe_ima_input(input, data)
             extensible_pcm: bool = tag == 0xfffe and _wave_extensible_pcm(data, body, size)
             if tag == 1 or tag == 3 or extensible_pcm:
                 alignment = data[body + 12] | (data[body + 13] << 8)
@@ -228,10 +231,33 @@ def _probe_g711_input(source: _MediaInput, data: list[int]) -> MediaInfo:
     return _g711_wave_info(source, data, chunks)
 
 
+def _ima_wave_info(source: _MediaInput, data: list[int], chunks: _WaveChunks) -> MediaInfo:
+    media: _ImaWave = _ima_wave_format(source, data, chunks)
+    track: MediaTrack = MediaTrack()
+    track.kind = "audio"
+    track.codec = "adpcm_ima_wav"
+    track.number = 1
+    track.channels = media.channels
+    track.sample_rate = media.rate
+    track.sample_depth = media.bits
+    track.timescale = media.rate
+    track.duration_ticks = media.frames
+    info: MediaInfo = MediaInfo("wave", source.size)
+    info.tracks.append(track)
+    return info
+
+
+def _probe_ima_input(source: _MediaInput, data: list[int]) -> MediaInfo:
+    chunks: _WaveChunks = _read_wave_chunks(source, data)
+    return _ima_wave_info(source, data, chunks)
+
+
 def _probe_rf64_wave(source: _MediaInput, data: list[int]) -> MediaInfo:
     chunks: _WaveChunks = _read_wave_chunks(source, data)
     if _g711_wave_tag(source, data, chunks.format_at, chunks.format_size) != 0:
         return _g711_wave_info(source, data, chunks)
+    if _is_ima_wave(source, data, chunks.format_at, chunks.format_size):
+        return _ima_wave_info(source, data, chunks)
     clip: _WaveClip = _pcm_clip(source, data, chunks)
     return _pcm_wave_info(clip, source.size)
 

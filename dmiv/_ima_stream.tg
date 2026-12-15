@@ -1,0 +1,99 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from ._ima_adpcm import _ima_signed16, _ima_stripe_bytes, _ima_transitions
+from ._ima_wave import _IMA_BAD_STEP, _IMA_MAX_OUTPUT, _ImaWave, _ima_error, _ima_pcm_header, _read_ima_wave
+from ._media_stream import _PagedMediaInput
+
+
+_IMA_PAGE: int = 65536
+# Two-bit IMA can expand by up to 8×. The table has at most 89 * 32 entries.
+_IMA_PCM_LIMIT: int = 8 * _IMA_PAGE
+_IMA_BUFFER: int = _IMA_PAGE + _IMA_PCM_LIMIT + 89 * 32 * 4
+
+
+def _decode_ima_native(input: int, output: int, channels: int, bits: int,
+                       frames: int, table: int) -> bool:
+    stripe: int = _ima_stripe_bytes(bits)
+    samples: int = stripe * 8 // bits
+    mask: int = (1 << bits) - 1
+    step: i64 = i64(2 * channels)
+    interleave: i64 = i64(4 * channels)
+    group_bytes: i64 = i64(stripe * channels)
+    lookup: i64 = i64(table)
+    for channel in range(channels):
+        header: i64 = i64(input).wrapping_add(i64(4 * channel))
+        word: int = mem.read_u32(int(header))
+        initial: int = (word >> 16) & 255
+        if initial > 88:
+            return False
+        value: i64 = i64(_ima_signed16(word & 65535))
+        row: int = initial << bits
+        dest: i64 = i64(output).wrapping_add(i64(2 * channel))
+        mem.write_u16(int(dest), int(value))
+        group: i64 = header.wrapping_add(interleave)
+        for base in range(1, frames, samples):
+            count: int = min(samples, frames - base)
+            if stripe == 4:
+                # Each group is a single word for the two- and four-bit modes.
+                codes: int = mem.read_u32(int(group))
+                for _ in range(count):
+                    transition: int = mem.read_i32(int(lookup.wrapping_add(i64((row | (codes & mask)) << 2))))
+                    value = value.wrapping_add(i64(transition >> 12))
+                    value = i64(min(32767, max(-32768, int(value))))
+                    row = transition & 4095
+                    codes >>= bits
+                    dest = dest.wrapping_add(step)
+                    mem.write_u16(int(dest), int(value))
+            else:
+                available: int = 0
+                window: int = 0
+                at: i64 = group
+                for _2 in range(count):
+                    if available < bits:
+                        window |= mem.read_u32(int(at)) << available
+                        available += 32
+                        at = at.wrapping_add(interleave)
+                    entry: int = mem.read_i32(int(lookup.wrapping_add(i64((row | (window & mask)) << 2))))
+                    value = value.wrapping_add(i64(entry >> 12))
+                    value = i64(min(32767, max(-32768, int(value))))
+                    row = entry & 4095
+                    window >>= bits
+                    available -= bits
+                    dest = dest.wrapping_add(step)
+                    mem.write_u16(int(dest), int(value))
+            group = group.wrapping_add(group_bytes)
+    return True
+
+
+def _write_ima_wave(source: int, target: int, size: int, buffer: int,
+                    read: Callable[[int, int, int, int], None],
+                    write: Callable[[int, int, int], None]) -> None:
+    input: _PagedMediaInput = _PagedMediaInput(source, size, buffer, read, 8192)
+    empty: list[int] = []
+    media: _ImaWave = _read_ima_wave(input, empty)
+    header: list[int] = _ima_pcm_header(media, _IMA_MAX_OUTPUT)
+    if len(header) == 1:
+        _ima_error(header[0])
+    mem.write_u8s(buffer, header, 0, len(header))
+    write(target, buffer, len(header))
+
+    pcm: int = buffer + _IMA_PAGE
+    lut: int = pcm + _IMA_PCM_LIMIT
+    entries: list[int] = _ima_transitions(media.bits)
+    for at in range(len(entries)):
+        mem.write_u32(lut + 4 * at, entries[at] & 0xffffffff)
+
+    stride: int = 2 * media.channels
+    page: int = (_IMA_PAGE // media.align) * media.align
+    left: int = media.frames
+    for offset in range(0, media.data_size, page):
+        size_in: int = min(page, media.data_size - offset)
+        read(source, buffer, media.data_at + offset, size_in)
+        dest: int = pcm
+        for within in range(0, size_in, media.align):
+            frames: int = min(media.block_frames, left)
+            if not _decode_ima_native(buffer + within, dest, media.channels, media.bits, frames, lut):
+                _ima_error(_IMA_BAD_STEP)
+            left -= frames
+            dest += frames * stride
+        write(target, pcm, dest - pcm)

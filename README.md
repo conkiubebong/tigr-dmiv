@@ -1,6 +1,6 @@
 # Tigr DMIV
 
-DaoMai Image & Video is an independently developed multimedia toolkit written in Tigr. The CLI and library share PNG, JPEG, GIF, TIFF and BMP decoding, JPEG, PNG, GIF and BMP encoding, media inspection, MP4 and Matroska/WebM packet indexing, MP4 AVC extraction, and MP4-to-Matroska stream copy from regular and fragmented files.
+DaoMai Image & Video is an independently developed multimedia toolkit written in Tigr. The CLI and library share IMA ADPCM and G.711 WAVE conversion, PNG, JPEG, GIF, TIFF and BMP decoding, JPEG, PNG, GIF and BMP encoding, media inspection, MP4 and Matroska/WebM packet indexing, MP4 AVC extraction, and MP4-to-Matroska stream copy from regular and fragmented files.
 
 ## Install the module
 
@@ -41,7 +41,7 @@ from a terminal. Use `.\dmiv.exe --help` from PowerShell. See the
 ## Build and use
 
 The native build workflow bootstraps the cross-compiler with DaoMai 0.2.6
-and pins the compiler source at `c3ab3b3`. From the checkout, run:
+and pins the compiler source at `c791860`. From the checkout, run:
 
 ```sh
 daomai run --path . cli/main.tg -- probe sample.mp4

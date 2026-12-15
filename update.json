@@ -1,6 +1,10 @@
 {
   "name": "tigr_dmiv",
   "description": "Bit-exact G.711 A-law and mu-law WAVE conversion, RF64 and reusable packed byte buffers, with Tigr module and portable CLI archives.",
+  "summary": "Native Tigr toolkit for media probing, IMA ADPCM and G.711 WAVE, image codecs, and MP4, Matroska and MPEG-TS workflows.",
+  "domain": "video-audio",
+  "use_when": "Probe, decode or transform local media with the DMIV library or CLI.",
+  "keywords": ["media", "adpcm", "wave", "g711", "mp4", "matroska", "mpegts", "codecs"],
   "latest": "v0.2.0",
   "versions": {
     "v0.1.0": {

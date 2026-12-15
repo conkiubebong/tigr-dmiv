@@ -7,6 +7,7 @@ dmiv image-decode INPUT OUTPUT
 dmiv packets FILE TRACK
 dmiv avc-extract FILE TRACK OUTPUT
 dmiv avc-frame FILE TRACK SAMPLE OUTPUT
+dmiv ima-decode INPUT.wav OUTPUT.wav
 ```
 
 Run `dmiv --help` (or `-h`, or no arguments) to print this usage.
@@ -16,6 +17,7 @@ Run `dmiv --help` (or `-h`, or no arguments) to print this usage.
 | `probe` | Inspect a JPEG, PNG, WAVE or ISO BMFF file and write JSON to stdout | [Probing media](probe.md) |
 | `faststart` | Move an unfragmented MP4 movie box before its media data | [MP4 and MOV](mp4.md#fast-start) |
 | `image-decode` | Decode baseline JPEG or the default PNG raster to PGM, PPM or PAM | [Still images](images.md) |
+| `ima-decode` | Decode IMA ADPCM WAVE to signed 16-bit PCM WAVE | [IMA ADPCM audio](audio.md#ima-adpcm-wave) |
 | `packets` | List a track's compressed samples as newline-delimited JSON | [MP4 and MOV](mp4.md#packet-index) |
 | `avc-extract` | Extract an AVC track as an Annex B elementary stream | [MP4 and MOV](mp4.md#avc-annex-b-extraction) |
 | `avc-frame` | Decode one AVC sample to cropped I420 and print frame metadata | [MP4 and MOV](mp4.md#avc-frame-decode) |

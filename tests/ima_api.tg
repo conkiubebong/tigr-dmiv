@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import sys
+from dmiv import ima_adpcm_to_wave, probe_bytes
+
+
+def _source() -> list[int]:
+    return [
+        82, 73, 70, 70, 60, 0, 0, 0, 87, 65, 86, 69,
+        102, 109, 116, 32, 20, 0, 0, 0, 17, 0, 1, 0, 64, 31, 0, 0,
+        199, 27, 0, 0, 8, 0, 4, 0, 2, 0, 9, 0,
+        102, 97, 99, 116, 4, 0, 0, 0, 5, 0, 0, 0,
+        100, 97, 116, 97, 8, 0, 0, 0, 0, 0, 0, 0, 17, 17, 17, 17,
+    ]
+
+
+def _deny(data: list[int], budget: int) -> bool:
+    rejected: bool = False
+    try:
+        pcm: list[int] = ima_adpcm_to_wave(data, budget)
+    except ValueError:
+        rejected = True
+    return rejected
+
+
+def _check(rounds: int) -> None:
+    input: list[int] = _source()
+    for _ in range(rounds):
+        pcm: list[int] = ima_adpcm_to_wave(input, 54)
+        assert len(pcm) == 54
+        for i in range(5):
+            assert pcm[44 + 2 * i] == i
+            assert pcm[45 + 2 * i] == 0
+        assert _deny(input, 53)
+        input[62] = 89
+        assert _deny(input, 54)
+        input[62] = 0
+        input[62] = 256
+        assert _deny(input, 54)
+        input[62] = 0
+        input[16] = 255
+        assert _deny(input, 54)
+        input[16] = 20
+    info = probe_bytes(input)
+    assert len(info.tracks) == 1
+    assert info.tracks[0].codec == "adpcm_ima_wav"
+    assert info.tracks[0].duration_ticks == 5
+    print("PASS IMA ADPCM buffer, trimming, byte limits and validation")
+
+
+def _main(args: list[str]) -> None:
+    _check(int(args[len(args) - 1]))
+
+
+_main(sys.argv)

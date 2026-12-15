@@ -1,0 +1,199 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._ima_adpcm import _decode_ima_block, _ima_stripe_bytes, _ima_transitions
+from ._media_input import _MediaInput
+from ._pcm_wave import _MAX_BUFFERED_WAVE_BYTES, _PCM_GUID, _WaveLayout, _wave_header
+from ._wave_input import _WaveChunks, _read_wave_chunks, _speaker_count, _wave_u16
+
+
+_IMA_WAVE_TAG: int = 17
+_IMA_MAX_OUTPUT: int = 0x7ffffffffffff000
+_IMA_BAD_INPUT: int = 1
+_IMA_BAD_BUDGET: int = 2
+_IMA_BAD_STEP: int = 3
+
+
+class _ImaWave:
+    rate: int
+    channels: int
+    bits: int
+    mask: int
+    extended: bool
+    align: int
+    block_frames: int
+    frames: int
+    data_at: int
+    data_size: int
+
+    def __init__(self, rate: int, channels: int, bits: int, mask: int,
+                 extended: bool, align: int, block_frames: int, frames: int,
+                 data_at: int, data_size: int) -> None:
+        self.rate = rate
+        self.channels = channels
+        self.bits = bits
+        self.mask = mask
+        self.extended = extended
+        self.align = align
+        self.block_frames = block_frames
+        self.frames = frames
+        self.data_at = data_at
+        self.data_size = data_size
+
+
+def _is_ima_wave(source: _MediaInput, data: list[int], fmt: int, length: int) -> bool:
+    if length < 16:
+        return False
+    tag: int = _wave_u16(source, data, fmt)
+    if tag == _IMA_WAVE_TAG:
+        return True
+    if tag != 0xfffe or length < 40 or _wave_u16(source, data, fmt + 24) != _IMA_WAVE_TAG:
+        return False
+    for i in range(2, 16):
+        if source.octet(data, fmt + 24 + i) != _PCM_GUID[i]:
+            return False
+    return True
+
+
+def _ima_block_frames(bytes: int, channels: int, bits: int) -> int:
+    stripe: int = _ima_stripe_bytes(bits)
+    rest: int = bytes - 4 * channels
+    group: int = stripe * channels
+    if rest < 0 or rest % group != 0:
+        return 0
+    return 1 + rest // group * (stripe * 8 // bits)
+
+
+def _ima_sample_count(source: _MediaInput, data: list[int], chunks: _WaveChunks,
+                      align: int, channels: int, bits: int, samples: int) -> int:
+    full: int = chunks.payload_size // align
+    remainder: int = chunks.payload_size % align
+    tail: int = 0
+    if remainder != 0:
+        tail = _ima_block_frames(remainder, channels, bits)
+        if tail == 0:
+            raise ValueError("incomplete IMA ADPCM channel group")
+    if full > (_IMA_MAX_OUTPUT - tail) // samples:
+        raise ValueError("IMA ADPCM frame count exceeds the supported range")
+    capacity: int = full * samples + tail
+    if chunks.fact_at < 0 or (chunks.fact_at > 0 and chunks.fact_size < 4):
+        raise ValueError("invalid IMA ADPCM fact chunk")
+    frames: int = chunks.rf_frames
+    if chunks.fact_at > 0:
+        fact: int = source.le32(data, chunks.fact_at)
+        if frames != 0 and fact != 0 and fact != min(frames, 0xffffffff):
+            raise ValueError("RF64 and fact sample counts disagree")
+        if frames == 0:
+            frames = fact
+    if frames == 0:
+        return capacity
+    last: int = tail if tail != 0 else samples
+    if frames > capacity or frames <= capacity - last:
+        raise ValueError("IMA ADPCM sample count is outside the final block")
+    return frames
+
+
+def _ima_wave_format(source: _MediaInput, data: list[int], chunks: _WaveChunks) -> _ImaWave:
+    at: int = chunks.format_at
+    size: int = chunks.format_size
+    if not _is_ima_wave(source, data, at, size) or size < 20:
+        raise ValueError("expected IMA ADPCM WAVE format")
+    channels: int = _wave_u16(source, data, at + 2)
+    rate: int = source.le32(data, at + 4)
+    align: int = _wave_u16(source, data, at + 12)
+    bits: int = _wave_u16(source, data, at + 14)
+    extension: int = _wave_u16(source, data, at + 16)
+    extended: bool = _wave_u16(source, data, at) == 0xfffe
+    if channels < 1 or channels > 8 or rate < 1 or rate * (2 * channels) > 0xffffffff or bits < 2 or bits > 5:
+        raise ValueError("unsupported IMA ADPCM WAVE rate, channels or code width")
+    if extension < (22 if extended else 2) or extension > size - 18:
+        raise ValueError("invalid IMA ADPCM WAVE format extension")
+    samples: int = _wave_u16(source, data, at + 18)
+    derived: int = _ima_block_frames(align, channels, bits)
+    if derived == 0 or samples != derived:
+        raise ValueError("IMA ADPCM block geometry disagrees with samples per block")
+    mask: int = 4 if channels == 1 else (3 if channels == 2 else 0)
+    if extended:
+        mask = source.le32(data, at + 20)
+        if mask != 0 and _speaker_count(mask) != channels:
+            raise ValueError("invalid IMA ADPCM channel mask")
+    frames: int = _ima_sample_count(source, data, chunks, align, channels, bits, samples)
+    return _ImaWave(rate, channels, bits, mask, extended, align, samples, frames,
+                    chunks.payload, chunks.payload_size)
+
+
+def _read_ima_wave(source: _MediaInput, data: list[int]) -> _ImaWave:
+    chunks: _WaveChunks = _read_wave_chunks(source, data)
+    return _ima_wave_format(source, data, chunks)
+
+
+def _ima_pcm_header(media: _ImaWave, budget: int) -> list[int]:
+    layout: _WaveLayout = _WaveLayout(media.rate, media.channels, 16, media.mask, media.extended)
+    if media.frames > budget // layout.stride:
+        return [_IMA_BAD_BUDGET]
+    size: int = media.frames * layout.stride
+    rf64: bool = size > 0xffffffff - (layout.header_size - 8)
+    if size > budget - layout.header_size - 36 * int(rf64):
+        return [_IMA_BAD_BUDGET]
+    return _wave_header(layout, media.frames, rf64)
+
+
+def _ima_decode_buffered(data: list[int], media: _ImaWave, budget: int) -> list[int]:
+    out: list[int] = _ima_pcm_header(media, budget)
+    if len(out) == 1:
+        return out
+    stride: int = 2 * media.channels
+    dest: int = len(out)
+    out.resize(dest + stride * media.frames)
+    left: int = media.frames
+    table: list[int] = _ima_transitions(media.bits)
+    for at in range(media.data_at, media.data_at + media.data_size, media.align):
+        frames: int = min(media.block_frames, left)
+        if not _decode_ima_block(data, at, out, dest, media.channels, media.bits, frames, table):
+            return [_IMA_BAD_STEP]
+        dest += frames * stride
+        left -= frames
+    return out
+
+
+def _ima_from_chunks(source: _MediaInput, data: list[int], chunks: _WaveChunks,
+                     budget: int) -> list[int]:
+    try:
+        media: _ImaWave = _ima_wave_format(source, data, chunks)
+        return _ima_decode_buffered(data, media, budget)
+    except ValueError:
+        return [_IMA_BAD_INPUT]
+
+
+def _ima_from_wave(source: _MediaInput, data: list[int], budget: int) -> list[int]:
+    try:
+        chunks: _WaveChunks = _read_wave_chunks(source, data)
+        return _ima_from_chunks(source, data, chunks, budget)
+    except ValueError:
+        return [_IMA_BAD_INPUT]
+
+
+def _ima_wave_buffered(data: list[int], budget: int) -> list[int]:
+    if budget < 1 or budget > _IMA_MAX_OUTPUT:
+        return [_IMA_BAD_BUDGET]
+    for octet in data:
+        if octet < 0 or octet > 255:
+            return [_IMA_BAD_INPUT]
+    source: _MediaInput = _MediaInput(len(data))
+    return _ima_from_wave(source, data, budget)
+
+
+def _ima_error(issue: int) -> list[int]:
+    if issue == _IMA_BAD_BUDGET:
+        raise ValueError("IMA ADPCM output exceeds the WAVE byte budget")
+    if issue == _IMA_BAD_STEP:
+        raise ValueError("IMA ADPCM step index is outside 0 through 88")
+    raise ValueError("invalid or unsupported IMA ADPCM WAVE input")
+
+
+def ima_adpcm_to_wave(data: list[int], max_output: int = _MAX_BUFFERED_WAVE_BYTES) -> list[int]:
+    """Decode 2–5-bit RIFF/RF64 IMA ADPCM as interleaved PCM16LE WAVE."""
+    output: list[int] = _ima_wave_buffered(data, max_output)
+    if len(output) == 1:
+        issue: int = output[0]
+        del output
+        return _ima_error(issue)
+    return output

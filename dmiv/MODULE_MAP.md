@@ -13,6 +13,8 @@
 | `dmiv/_wave_resample.tg`, `dmiv/_resample_filter.tg` | Integer PCM sample clocks, windowed-sinc coefficients, FIR convolution and WAVE output |
 | `dmiv/_resample_stream.tg` | Seekable PCM loading and block publication |
 | `dmiv/_pcm_wave.tg`, `dmiv/_wave_input.tg` | Shared PCM layout and RIFF/RF64 header writing, bounded PCM format and chunk parsing |
+| `dmiv/_ima_adpcm.tg` | DVI IMA state transitions and byte-list block decoding |
+| `dmiv/_ima_wave.tg`, `dmiv/_ima_stream.tg` | IMA ADPCM WAVE validation, frame trimming, and bounded native decoding |
 | `dmiv/_g711.tg` | A-law and μ-law quantization, reconstruction and reusable packed buffers |
 | `dmiv/_g711_wave.tg`, `dmiv/_g711_stream.tg` | G.711 WAVE validation, bounded conversion and paged native I/O |
 | `dmiv/_wav_transition.tg`, `dmiv/_wave_stream.tg` | PCM cut and overlap planning, native RF64 probe and buffered or packed crossfade kernels |

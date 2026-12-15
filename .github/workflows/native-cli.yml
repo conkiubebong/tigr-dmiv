@@ -44,7 +44,7 @@ jobs:
           Push-Location tigr
           try {
             $paths = @('compiler', 'compiler/native', 'compiler/pipeline', 'compiler/interp', 'compiler/rt', 'compiler/wasm',
-                       'vendor/tigr_pe', 'vendor/tigr_bytesutil', 'vendor/tigr_sha256') |
+                       'vendor/tigr-pe', 'vendor/tigr-bytesutil', 'vendor/tigr-sha256') |
               ForEach-Object { '--path'; $_ }
             & "$homeDir/daomai.exe" build cli/daomai.tg @paths -o "$env:RUNNER_TEMP/daomai.exe"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -78,7 +78,7 @@ jobs:
               & $compiler run --strict --path $stdlib "$check.tg"
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
-            foreach ($audioCheck in ('wav_resample_api', 'g711_api')) {
+            foreach ($audioCheck in ('wav_resample_api', 'g711_api', 'ima_api')) {
               & $compiler run --strict --path $stdlib "$audioCheck.tg" -- 8
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               $driver = Join-Path $PWD "$audioCheck.exe"
@@ -218,6 +218,7 @@ jobs:
               python "$tests/wav_transition_smoke.py" "$executable" --native
               python "$tests/wav_resample_smoke.py" "$executable" --exclusive
               python "$tests/g711_smoke.py" "$executable" --exclusive
+              python "$tests/ima_smoke.py" "$executable" --exclusive
               python "$tests/raw_mkv_smoke.py" "$executable"
               python "$tests/hls_vod_smoke.py" "$executable" --exclusive
               if [[ "$TARGET" == linux-x64 ]]; then
@@ -249,6 +250,7 @@ jobs:
               python "$tests/wav_transition_smoke.py" "$executable"
               python "$tests/wav_resample_smoke.py" "$executable"
               python "$tests/g711_smoke.py" "$executable"
+              python "$tests/ima_smoke.py" "$executable"
               python "$tests/raw_mkv_smoke.py" "$executable" --portable
               python "$tests/flac_decode_smoke.py" "$executable"
               python "$tests/remux_mkv_smoke.py" "$executable"
@@ -293,6 +295,7 @@ jobs:
           python tests/wav_transition_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg" --sparse
           python tests/wav_resample_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg"
           python tests/g711_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg" --exclusive
+          python tests/ima_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg" --exclusive --sparse
           python tests/raw_mkv_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg" --ffprobe "$ffprobe" --sparse
           python tests/flac_decode_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --exclusive
           python tests/flac_encode_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg"

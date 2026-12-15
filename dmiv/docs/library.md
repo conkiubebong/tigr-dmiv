@@ -26,3 +26,11 @@ See [Still images](images.md).
 - `mp4_avc_frame(data, sample_index, track_index=0)` returns an `AvcFrame` with `width`, `height`, `sample_index`, `timescale`, `dts`, `pts`, `duration` and `i420`.
 
 See [MP4 and MOV](mp4.md).
+
+## Audio
+
+- `ima_adpcm_to_wave(data, max_output=67108864)` decodes 2- through 5-bit
+  IMA ADPCM from a complete RIFF or RF64 WAVE byte list. It returns a new
+  interleaved PCM16LE WAVE byte list. Count the header in the output budget.
+  The input list can be reused. See [Audio](audio.md) for block and metadata
+  rules.
