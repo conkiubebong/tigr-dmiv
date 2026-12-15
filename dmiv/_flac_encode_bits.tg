@@ -59,6 +59,39 @@ class _FlacWriter:
         self.bits += zeros
         self.put((1 << param) | (folded & ((1 << param) - 1)), param + 1)
 
+    def rice_run(self, folded: list[int], start: int, end: int, param: int) -> None:
+        """rice() for folded[start:end] with the writer state in locals."""
+        data: bytearray = self.data
+        cache: int = self.cache
+        bits: int = self.bits
+        count: int = self.count
+        mask: int = (1 << param) - 1
+        marker: int = 1 << param
+        for index in range(start, end):
+            value: int = folded[index]
+            width: int = (value >> param) + param + 1
+            if width <= 54:
+                # 7 pending bits + 54 stay below 63: one shift, then flush
+                cache = (cache << width) | (marker | (value & mask))
+                bits += width
+                while bits >= 8:
+                    bits -= 8
+                    data[count] = u8((cache >> bits) & 255)
+                    count += 1
+                cache &= (1 << bits) - 1
+                continue
+            # long run of zero bits: the general path
+            self.cache = cache
+            self.bits = bits
+            self.count = count
+            self.rice(value, param)
+            cache = self.cache
+            bits = self.bits
+            count = self.count
+        self.cache = cache
+        self.bits = bits
+        self.count = count
+
     def number(self, value: int) -> None:
         if value < 128:
             self.byte(value)

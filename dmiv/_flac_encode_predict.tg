@@ -178,8 +178,7 @@ class _FlacPredictor:
             param: int = self.params[slot + section]
             writer.put(param, 5 if wide else 4)
             end: int = (section + 1) * size
-            for index in range(start, end):
-                writer.rice(self.folded[index], param)
+            writer.rice_run(self.folded, start, end, param)
             start = end
         return True
 
