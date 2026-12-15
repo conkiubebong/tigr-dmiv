@@ -1,12 +1,13 @@
 {
   "name": "tigr_dmiv",
-  "description": "Bit-exact G.711 A-law and mu-law WAVE conversion, RF64 and reusable packed byte buffers, with Tigr module and portable CLI archives.",
-  "summary": "Native Tigr toolkit for media probing, IMA ADPCM and G.711 WAVE, image codecs, and MP4, Matroska and MPEG-TS workflows.",
+  "description": "Probes AIFF and AIFF-C audio and converts integer PCM, A-law and mu-law to WAVE. The release includes the Tigr module and portable CLI archives.",
+  "summary": "Native Tigr toolkit for AIFF, AIFF-C and WAVE audio, image codecs, and MP4, Matroska and MPEG-TS workflows.",
   "domain": "video-audio",
   "use_when": "Probe, decode or transform local media with the DMIV library or CLI.",
   "keywords": [
     "media",
     "adpcm",
+    "aiff",
     "wave",
     "g711",
     "mp4",
@@ -14,7 +15,7 @@
     "mpegts",
     "codecs"
   ],
-  "latest": "v0.3.0",
+  "latest": "v0.3.1",
   "versions": {
     "v0.1.0": {
       "url": "https://github.com/conkiubebong/tigr-dmiv/releases/download/v0.1.0/tigr-dmiv-v0.1.0.zip",
@@ -43,6 +44,12 @@
     "v0.3.0": {
       "url": "https://github.com/conkiubebong/tigr_dmiv/releases/download/v0.3.0/tigr_dmiv-v0.3.0.zip",
       "sha256": "3125d1ff1e17c5611d1c62c89e05a62eb1ea509eecd15d464ff8c3aeea785db0",
+      "date": "2026-12-16",
+      "dependencies": {}
+    },
+    "v0.3.1": {
+      "url": "https://github.com/conkiubebong/tigr_dmiv/releases/download/v0.3.1/tigr_dmiv-v0.3.1.zip",
+      "sha256": "d85236db38ac5b4b7e17ad37e8185746c1ae425c1827742c9dda74662231cd12",
       "date": "2026-12-16",
       "dependencies": {}
     }
