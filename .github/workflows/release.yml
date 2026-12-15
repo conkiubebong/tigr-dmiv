@@ -30,29 +30,24 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Bootstrap DaoMai
+      - name: Verify the released DaoMai compiler
         shell: pwsh
         run: |
-          $seed = Join-Path $env:RUNNER_TEMP 'seed.zip'
-          $homeDir = Join-Path $env:RUNNER_TEMP 'seed'
+          $archive = Join-Path $env:RUNNER_TEMP 'tigr-v0.2.14-windows-x64-embeddable.zip'
+          $homeDir = Join-Path $env:RUNNER_TEMP 'daomai-package'
           $compiler = Join-Path $env:RUNNER_TEMP 'daomai.exe'
-          $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.13'
-          Invoke-WebRequest "$release/tigr-v0.2.13-windows-x64-embeddable.zip" -OutFile $seed
-          if ((Get-FileHash $seed).Hash -ne 'F983317C798E36F545E31BAAB1CDDCE7E8A530BABF68672C37D85C90F28A058F') {
-            throw 'DaoMai seed checksum mismatch'
+          $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.14'
+          Invoke-WebRequest "$release/tigr-v0.2.14-windows-x64-embeddable.zip" -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne '2C35531CC5B9E51E53EA383EB262901757749169A4C144C99052D52E2032201C') {
+            throw 'DaoMai archive checksum mismatch'
           }
-          Expand-Archive $seed $homeDir
-          Push-Location tigr
-          try {
-            $paths = @('compiler', 'compiler/native', 'compiler/pipeline', 'compiler/interp', 'compiler/rt', 'compiler/wasm',
-                       'vendor/tigr_pe', 'vendor/tigr_bytesutil', 'vendor/tigr_sha256', 'vendor/tigr_checksums') |
-              ForEach-Object { '--path'; $_ }
-            & "$homeDir/daomai.exe" build cli/daomai.tg @paths --release -o $compiler
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            Pop-Location
+          Expand-Archive $archive $homeDir
+          $digest = (Get-FileHash "$homeDir/daomai.exe").Hash
+          if ($digest -ne '4D5C84CAAF43A189D030EB4148DCBB8051ABE378F7D8A2FF8958600B2ED88AD3') {
+            throw 'DaoMai executable checksum mismatch'
           }
-          Write-Host "DaoMai revision $env:TIGR_REVISION SHA-256 $((Get-FileHash $compiler).Hash)"
+          Copy-Item -LiteralPath "$homeDir/daomai.exe" -Destination $compiler
+          Write-Host "DaoMai v0.2.14 revision $env:TIGR_REVISION SHA-256 $digest"
       - name: Build the source ZIP and test it in an independent consumer
         shell: pwsh
         run: |
@@ -150,7 +145,7 @@ jobs:
             target: linux-x64
           - runner: macos-15-intel
             target: macos-x64
-          - runner: macos-15
+          - runner: xcode-27
             target: macos-arm64
     runs-on: ${{ matrix.runner }}
     steps:
