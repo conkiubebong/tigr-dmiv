@@ -16,7 +16,7 @@ import fs
 from dmiv import probe_bytes, mp4_track_packets, matroska_track_packets, probe_matroska
 from dmiv import flac_to_wave, wave_to_flac, wav_resample, wave_to_g711, g711_to_wave, probe_flac
 from dmiv import G711Codec, mp4_avc_y4m
-from dmiv import mp4_to_matroska, mp4_faststart
+from dmiv import mp4_to_matroska, mp4_faststart, mp4_avc_annexb, mp4_to_mpegts, mpegts_to_mp4
 
 def fnv(h: int, v: int) -> int:
     return ((h ^ v) * 16777619) & 0xFFFFFFFF
@@ -254,6 +254,36 @@ def main():
         k = k + 1
     print("mp4 avc -> y4m (120 pictures 640x360) " + str(best * 1000.0 / 120.0) + " ms/picture")
     hsh = fnv_list(hsh, y4m)
+    # a longer file (2 minutes, 320x180): catches growth that is not linear
+    big: list[int] = fs.read_bytes(dirp + "/big.mp4")
+    bigmkv: list[int] = fs.read_bytes(dirp + "/big.mkv")
+    t0 = time.monotonic()
+    o1 = mp4_to_matroska(big)
+    print("big mp4 -> mkv " + str((time.monotonic() - t0) * 1000.0) + " ms")
+    hsh = fnv_list(hsh, o1)
+    t0 = time.monotonic()
+    o2 = mp4_to_mpegts(big)
+    print("big mp4 -> mpegts " + str((time.monotonic() - t0) * 1000.0) + " ms")
+    hsh = fnv_list(hsh, o2)
+    t0 = time.monotonic()
+    o3 = mpegts_to_mp4(o2)
+    print("big mpegts -> mp4 " + str((time.monotonic() - t0) * 1000.0) + " ms")
+    hsh = fnv_list(hsh, o3)
+    t0 = time.monotonic()
+    o4 = mp4_faststart(big)
+    print("big mp4 faststart " + str((time.monotonic() - t0) * 1000.0) + " ms")
+    hsh = fnv_list(hsh, o4)
+    t0 = time.monotonic()
+    o5 = mp4_avc_annexb(big, 0)
+    print("big mp4 avc annexb " + str((time.monotonic() - t0) * 1000.0) + " ms")
+    hsh = fnv_list(hsh, o5)
+    t0 = time.monotonic()
+    pk = mp4_track_packets(big, 1)
+    print("big mp4 audio packets " + str((time.monotonic() - t0) * 1000.0) + " ms n=" + str(len(pk.packets)))
+    t0 = time.monotonic()
+    pk2 = matroska_track_packets(bigmkv, 1)
+    print("big mkv audio packets " + str((time.monotonic() - t0) * 1000.0) + " ms n=" + str(len(pk2.packets)))
+    hsh = fnv(hsh, len(pk.packets) + len(pk2.packets))
     print("CHECKSUM " + str(hsh))
 
 main()
