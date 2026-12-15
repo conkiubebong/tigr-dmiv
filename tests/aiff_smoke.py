@@ -148,7 +148,8 @@ def main():
                               reordered=i == 3, offset=3 if i in (0, 2) else 0)
             verify(args.executable, directory, f"pcm-{i}", encoded, (clock, channels, depth, frames, codec),
                    expected=expected, ffmpeg=args.ffmpeg, ffprobe=args.ffprobe)
-        for law, tag in (("alaw", b"alaw"), ("mulaw", b"ulaw")):
+        laws = (("alaw", b"alaw"), ("mulaw", b"ulaw"))
+        for law, tag in laws:
             data = bytes(range(256)) * 129
             encoded = fixture(8000, 1, 16, len(data), data, compression=tag)
             verify(args.executable, directory, law, encoded, (8000, 1, 16, len(data), "pcm_" + law),
@@ -159,7 +160,8 @@ def main():
         empty = fixture(8000, 2, 16, 0, b"")
         verify(args.executable, directory, "empty", empty, (8000, 2, 16, 0, "pcm_s16be"), expected=b"")
         rejects = check_invalid(args.executable, directory)
-    print(f"PASS 13 AIFF conversions, {rejects} invalid inputs and exclusive output")
+    conversions = len(cases) + len(laws) + 1
+    print(f"PASS {conversions} AIFF conversions, {rejects} invalid inputs and exclusive output")
 
 
 if __name__ == "__main__":
