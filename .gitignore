@@ -1,6 +1,7 @@
 work/
 planning/
 __tgcache__/
+__pycache__/
 package/
 modules/
 out/
