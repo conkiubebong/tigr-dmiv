@@ -40,7 +40,7 @@ from a terminal. Use `.\dmiv.exe --help` from PowerShell. See the
 ## Build and use
 
 The native build workflow bootstraps the pinned cross-compiler revision with
-DaoMai 0.2.16. Build from the checkout with the following commands.
+DaoMai 0.2.18. Build from the checkout with the following commands.
 
 ```sh
 daomai run --path . cli/main.tg -- probe sample.mp4
