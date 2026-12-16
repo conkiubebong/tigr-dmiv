@@ -8,3 +8,5 @@ DMIV stores each 8-bit reference sample in one byte. The decoder owns a single
 allocation for the three plane pools and byte-sized interpolation scratch and
 rebuilds its plane addresses when the sequence changes. Residuals, signed
 intermediate filter values and motion vectors retain their integer precision.
+Deblocking checks only the outer edges of P_Skip macroblocks. It can skip an
+entire all-skip picture when its slices use one common reference picture.

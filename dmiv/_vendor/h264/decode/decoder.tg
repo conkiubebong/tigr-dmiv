@@ -389,6 +389,8 @@ def start_picture(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
     d.cur_delta_poc1 = d.sh.delta_poc1
     d.cur_mmco5 = 0
     d.cur_has_p = 0
+    d.skip_before_picture = d.st_skip
+    d.common_skip_ref = -2
     d.mbs_done = 0
     d.slice_num = 0
     d.sl_disable = []
@@ -405,7 +407,11 @@ def start_picture(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
 
 def finish_picture(d: H264Decoder):
     """Last macroblock decoded: deblock, mark references (8.2.5), publish."""
-    deblock_picture(d)
+    # In an all-skip picture, each slice starts with a zero P_Skip predictor
+    # and propagates it through its remaining macroblocks. If every slice
+    # references the same picture, all boundaries then have strength zero.
+    if d.common_skip_ref < 0 or d.st_skip - d.skip_before_picture != d.mbw * d.mbh:
+        deblock_picture(d)
     slot = d.cur_slot
     fn = d.cur_frame_num
     if d.cur_ref_idc != 0:
@@ -513,6 +519,11 @@ def decode_slice(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
         if rc < 0:
             abandon_picture(d)
             return rc
+        skip_ref: int = d.ref_list[0]
+        if d.common_skip_ref == -2:
+            d.common_skip_ref = skip_ref
+        elif d.common_skip_ref != skip_ref:
+            d.common_skip_ref = -1
     rc = decode_slice_data(d)
     if rc < 0:
         abandon_picture(d)

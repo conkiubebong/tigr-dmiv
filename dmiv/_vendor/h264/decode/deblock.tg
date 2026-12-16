@@ -203,10 +203,10 @@ def deblock_mb(d: H264Decoder, mb: int):
     if filter_top:
         top_intra = d.mb_kind[mb - d.mbw] < MB_P
     # A P_Skip macroblock has no coefficients and a single motion vector and
-    # reference, so every inner edge has bS 0.
-    inner_zero = kind == MB_PSKIP
+    # reference, so only its outer edges can have nonzero strength.
+    edges: int = 1 if kind == MB_PSKIP else 4
     e = 0
-    while e < 4:
+    while e < edges:
         s = 0
         while s < 4:
             # vertical edge e (x = 4e), rows 4s..4s+3
@@ -220,7 +220,7 @@ def deblock_mb(d: H264Decoder, mb: int):
                         bs = bs_inner(d, g, g - 1)
             elif intra:
                 bs = 3
-            elif not inner_zero:
+            else:
                 g = gbase + s * d.b4w + e
                 bs = bs_inner(d, g, g - 1)
             d.bs_v[e * 4 + s] = bs
@@ -235,7 +235,7 @@ def deblock_mb(d: H264Decoder, mb: int):
                         bs = bs_inner(d, g, g - d.b4w)
             elif intra:
                 bs = 3
-            elif not inner_zero:
+            else:
                 g = gbase + e * d.b4w + s
                 bs = bs_inner(d, g, g - d.b4w)
             d.bs_h[e * 4 + s] = bs
@@ -245,7 +245,7 @@ def deblock_mb(d: H264Decoder, mb: int):
     w = d.width
     ybase = d.cur_y + (mby * 16) * w + mbx * 16
     e = 0
-    while e < 4:
+    while e < edges:
         qpav = qp
         if e == 0 and filter_left:
             qpav = (qp + d.mb_qp[mb - 1] + 1) >> 1
@@ -264,7 +264,7 @@ def deblock_mb(d: H264Decoder, mb: int):
                 s = s + 1
         e = e + 1
     e = 0
-    while e < 4:
+    while e < edges:
         qpav = qp
         if e == 0 and filter_top:
             qpav = (qp + d.mb_qp[mb - d.mbw] + 1) >> 1
@@ -292,7 +292,7 @@ def deblock_mb(d: H264Decoder, mb: int):
             coff = d.pps.chroma_qp_offset2
         qpc = CHROMA_QP[clip51(qp + coff)]
         e = 0
-        while e < 4:
+        while e < edges:
             # vertical
             qpav = qpc
             if e == 0 and filter_left:
@@ -315,7 +315,7 @@ def deblock_mb(d: H264Decoder, mb: int):
                     s = s + 1
             e = e + 2
         e = 0
-        while e < 4:
+        while e < edges:
             # horizontal
             qpav = qpc
             if e == 0 and filter_top:

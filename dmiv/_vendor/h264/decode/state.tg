@@ -358,6 +358,8 @@ class H264Decoder:
     pictures: int               # pictures completed so far
     dropped: int                # pictures abandoned because of errors or missing slices
     cur_has_p: int
+    skip_before_picture: int
+    common_skip_ref: int        # -2 before the first P slice, -1 for mixed or missing references
     # --- statistics (for reports and tests) -------------------------------
     st_i4: int
     st_i16: int
@@ -496,6 +498,8 @@ class H264Decoder:
         self.pictures = 0
         self.dropped = 0
         self.cur_has_p = 0
+        self.skip_before_picture = 0
+        self.common_skip_ref = -2
         self.st_i4 = 0
         self.st_i16 = 0
         self.st_ipcm = 0

@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 CASES = [
     ("annex.h264", 128, 96, 15, 1, None, 15),
     ("refchange.h264", 128, 96, 15, 1, None, 5),
+    ("static-slices.h264", 96, 80, 24, 1, None, 8),
     ("cropped.mp4", 94, 62, 30000, 1001, 1, 14),
     ("fragments.mp4", 144, 96, 12, 1, 0, 15),
     ("inband.mp4", 128, 96, 19, 1, 0, 13),
@@ -29,7 +30,9 @@ def generate(ffmpeg, root):
     for name, w, h, num, den, track, frames in CASES:
         path = root / name
         container = ["-f", "h264"] if path.suffix == ".h264" else []
-        testsrc = ["-f", "lavfi", "-i", f"testsrc2=size={w}x{h}:rate={num}/{den}"]
+        options = f"size={w}x{h}:rate={num}/{den}"
+        generator = f"color=c=0x2255aa:{options}" if name == "static-slices.h264" else f"testsrc2={options}"
+        testsrc = ["-f", "lavfi", "-i", generator]
         outputs = ["-map", "0:v:0"]
         values = []
         tags = []
@@ -41,7 +44,7 @@ def generate(ffmpeg, root):
         if name == "inband.mp4":
             tags = ["-tag:v", "avc3"]
             values += ["repeat-headers=1"]
-        if name in {"cropped.mp4", "uhd.mp4"}:
+        if name in {"cropped.mp4", "uhd.mp4", "static-slices.h264"}:
             values += ["slices=3"]
         refs = "ref=1" if name == "refchange.h264" else "ref=2"
         x264 = ":".join(["bframes=0", refs, "keyint=7", "scenecut=0", "threads=1", *values])
