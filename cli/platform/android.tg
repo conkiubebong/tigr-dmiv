@@ -1,0 +1,175 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from dmiv._stream import _COPY_BYTES
+from ._posix_h264 import _EEXIST, _PosixVideoFiles, _c_address, _decode_h264_posix, _errno_value, _posix_read_exact, _posix_write_exact
+
+
+@extern("C", dll="libc.so", name="open")
+def _open(path: usize, flags: i32, mode: u32) -> i32:
+    pass
+
+
+@extern("C", dll="libc.so", name="lseek64")
+def _seek(fd: i32, offset: int, origin: i32) -> int:
+    pass
+
+
+@extern("C", dll="libc.so", name="pread64")
+def _pread(fd: i32, buffer: usize, count: usize, offset: int) -> isize:
+    pass
+
+
+@extern("C", dll="libc.so", name="write")
+def _write(fd: i32, buffer: usize, count: usize) -> isize:
+    pass
+
+
+@extern("C", dll="libc.so", name="close")
+def _close(fd: i32) -> i32:
+    pass
+
+
+@extern("C", dll="libc.so", name="mkstemp")
+def _make_temp(path: usize) -> i32:
+    pass
+
+
+@extern("C", dll="libc.so", name="unlink")
+def _unlink(path: usize) -> i32:
+    pass
+
+
+@extern("C", dll="libc.so", name="link")
+def _link(old: usize, new: usize) -> i32:
+    pass
+
+
+@extern("C", dll="libc.so", name="__errno")
+def _errno() -> usize:
+    pass
+
+
+@extern("C", dll="libc.so", name="syscall")
+def _sys_rename(number: isize, old_dir: i32, old: usize, new_dir: i32, new: usize, flags: u32) -> isize:
+    pass
+
+
+def _open_input(path: int) -> i32:
+    return _open(_c_address(path), i32(2048), u32(0))
+
+
+def _temp_path(path: int) -> i32:
+    return _make_temp(_c_address(path))
+
+
+def _remove_path(path: int) -> i32:
+    return _unlink(_c_address(path))
+
+
+def _pread_at(fd: i32, buffer: usize, count: usize, offset: int) -> isize:
+    return _pread(fd, buffer, count, offset)
+
+
+def _write_at(fd: i32, buffer: usize, count: usize) -> isize:
+    return _write(fd, buffer, count)
+
+
+def _error_address() -> usize:
+    return _errno()
+
+
+def _seek_offset(fd: i32, offset: int, origin: i32) -> int:
+    return _seek(fd, offset, origin)
+
+
+def _close_fd(fd: i32) -> i32:
+    return _close(fd)
+
+
+# The streaming loop borrows the same function values for every chunk.
+_PREAD: Callable[[i32, usize, usize, int], isize] = _pread_at
+_WRITE: Callable[[i32, usize, usize], isize] = _write_at
+_ERRNO: Callable[[], usize] = _error_address
+
+
+def _read_exact(source: int, buffer: int, offset: int, count: int) -> None:
+    _posix_read_exact(source, buffer, offset, count, _PREAD, _ERRNO)
+
+
+def _write_exact(target: int, buffer: int, count: int) -> None:
+    _posix_write_exact(target, buffer, count, _WRITE, _ERRNO)
+
+
+# Linux uapi renameat2 numbers for AArch64 and AArch32 EABI. Calling
+# syscall keeps the executable loadable before Android API 30.
+_RENAME_AT_ARM64: isize = isize(276)
+_RENAME_AT_ARMV7: isize = isize(382)
+_AT_CWD: i32 = i32(-100)
+_RENAME_NOREPLACE: u32 = u32(1)
+
+
+def _copy_published_data(source: i32, size: int, target: int, buffer: int) -> None:
+    fd: i32 = _open(_c_address(target), i32(193), u32(384))  # O_WRONLY | O_CREAT | O_EXCL, 0600
+    if fd < i32(0):
+        if _errno_value(_errno()) == _EEXIST:
+            raise ValueError("output path already exists")
+        raise ValueError("could not exclusively create media output")
+    try:
+        at: int = 0
+        while at < size:
+            take: int = min(size - at, _COPY_BYTES)
+            _read_exact(int(source), buffer, at, take)
+            _write_exact(int(fd), buffer, take)
+            at += take
+    except:
+        _close(fd)
+        _remove_path(target)
+        raise
+    if _close(fd) != i32(0):
+        _remove_path(target)
+        raise ValueError("could not close media output")
+
+
+def _copy_published_file(temporary: int, target: int, buffer: int) -> None:
+    source: i32 = _open_input(temporary)
+    if source < i32(0):
+        raise ValueError("could not open staged media output")
+    try:
+        size: int = _seek(source, 0, i32(2))
+        if size < 0:
+            raise ValueError("staged media output is not seekable")
+        _copy_published_data(source, size, target, buffer)
+    finally:
+        _close(source)
+
+
+def _publish(number: isize, temporary: int, target: int, buffer: int) -> None:
+    if _sys_rename(number, _AT_CWD, _c_address(temporary), _AT_CWD, _c_address(target), _RENAME_NOREPLACE) == isize(0):
+        return
+    if _errno_value(_errno()) == _EEXIST:
+        raise ValueError("output path already exists")
+    if _link(_c_address(temporary), _c_address(target)) == i32(0):
+        return
+    if _errno_value(_errno()) == _EEXIST:
+        raise ValueError("output path already exists")
+    # Some shared-storage mounts and older kernels provide neither
+    # exclusive rename nor hard links. Publish the fully decoded file
+    # through a new exclusive descriptor with the same scratch buffer.
+    _copy_published_file(temporary, target, buffer)
+
+
+def _publish_arm64(temporary: int, target: int, buffer: int) -> None:
+    _publish(_RENAME_AT_ARM64, temporary, target, buffer)
+
+
+def _publish_armv7(temporary: int, target: int, buffer: int) -> None:
+    _publish(_RENAME_AT_ARMV7, temporary, target, buffer)
+
+
+def h264_decode_arm64(path: str, track: int, target: str, numerator: int, denominator: int) -> None:
+    files: _PosixVideoFiles = _PosixVideoFiles(_open_input, _seek_offset, _temp_path, _close_fd, _remove_path, _publish_arm64)
+    _decode_h264_posix(path, track, target, numerator, denominator, files, _read_exact, _write_exact)
+
+
+def h264_decode_armv7(path: str, track: int, target: str, numerator: int, denominator: int) -> None:
+    files: _PosixVideoFiles = _PosixVideoFiles(_open_input, _seek_offset, _temp_path, _close_fd, _remove_path, _publish_armv7)
+    _decode_h264_posix(path, track, target, numerator, denominator, files, _read_exact, _write_exact)

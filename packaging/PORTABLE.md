@@ -51,7 +51,7 @@ Use `image-find` for exact or thresholded template matching, `image-gray` to wri
 
 Layer compositing writes a straight-alpha RGBA PAM the size of the background. It keeps 16-bit depth when either source has 16-bit samples. A negative position places part of the layer beyond the top or left edge.
 
-`h264-decode` and `avc-decode` decode supported H.264 to progressive 8-bit I420 in YUV4MPEG2. Provide positive frame-rate numerator and denominator arguments. Use `h264-decode INPUT OUTPUT FPS_NUM FPS_DEN` for an Annex B file. Windows and Linux write by blocks and publish exclusively. The portable CLI caps buffered output at 64 MiB.
+`h264-decode` and `avc-decode` decode supported H.264 to progressive 8-bit I420 in YUV4MPEG2. Provide positive frame-rate numerator and denominator arguments. Use `h264-decode INPUT OUTPUT FPS_NUM FPS_DEN` for an Annex B file. The packaged binaries stream the output in blocks and publish the finished file only when the destination does not already exist.
 
 `ts-tracks` lists streams in a selected or first program of a local transport
 stream. Use its decimal PID with `ts-pes` for raw presentation and decode

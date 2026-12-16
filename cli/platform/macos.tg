@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._posix_h264 import _EEXIST, _PosixVideoFiles, _c_address, _decode_h264_posix, _errno_value, _posix_read_exact, _posix_write_exact
+
+
+@extern("C", dll="libSystem.B.dylib", name="open")
+def _open(path: usize, flags: i32) -> i32:
+    pass
+
+
+@extern("C", dll="libSystem.B.dylib", name="lseek")
+def _seek(fd: i32, offset: int, origin: i32) -> int:
+    pass
+
+
+@extern("C", dll="libSystem.B.dylib", name="pread")
+def _pread(fd: i32, buffer: usize, count: usize, offset: int) -> isize:
+    pass
+
+
+@extern("C", dll="libSystem.B.dylib", name="write")
+def _write(fd: i32, buffer: usize, count: usize) -> isize:
+    pass
+
+
+@extern("C", dll="libSystem.B.dylib", name="close")
+def _close(fd: i32) -> i32:
+    pass
+
+
+@extern("C", dll="libSystem.B.dylib", name="mkstemp")
+def _make_temp(path: usize) -> i32:
+    pass
+
+
+@extern("C", dll="libSystem.B.dylib", name="unlink")
+def _unlink(path: usize) -> i32:
+    pass
+
+
+@extern("C", dll="libSystem.B.dylib", name="link")
+def _link(old: usize, new: usize) -> i32:
+    pass
+
+
+@extern("C", dll="libSystem.B.dylib", name="__error")
+def _errno() -> usize:
+    pass
+
+
+@extern("C", dll="libSystem.B.dylib", name="renamex_np")
+def _rename_exclusive(old: usize, new: usize, flags: u32) -> i32:
+    pass
+
+
+def _open_input(path: int) -> i32:
+    return _open(_c_address(path), i32(4))
+
+
+def _temp_path(path: int) -> i32:
+    return _make_temp(_c_address(path))
+
+
+def _remove_path(path: int) -> i32:
+    return _unlink(_c_address(path))
+
+
+def _pread_at(fd: i32, buffer: usize, count: usize, offset: int) -> isize:
+    return _pread(fd, buffer, count, offset)
+
+
+def _write_at(fd: i32, buffer: usize, count: usize) -> isize:
+    return _write(fd, buffer, count)
+
+
+def _error_address() -> usize:
+    return _errno()
+
+
+def _seek_offset(fd: i32, offset: int, origin: i32) -> int:
+    return _seek(fd, offset, origin)
+
+
+def _close_fd(fd: i32) -> i32:
+    return _close(fd)
+
+
+# The streaming loop borrows the same function values for every chunk.
+_PREAD: Callable[[i32, usize, usize, int], isize] = _pread_at
+_WRITE: Callable[[i32, usize, usize], isize] = _write_at
+_ERRNO: Callable[[], usize] = _error_address
+
+
+def _read_exact(source: int, buffer: int, offset: int, count: int) -> None:
+    _posix_read_exact(source, buffer, offset, count, _PREAD, _ERRNO)
+
+
+def _write_exact(target: int, buffer: int, count: int) -> None:
+    _posix_write_exact(target, buffer, count, _WRITE, _ERRNO)
+
+
+def _publish(temporary: int, target: int, buffer: int) -> None:
+    if _rename_exclusive(_c_address(temporary), _c_address(target), u32(4)) == i32(0):  # RENAME_EXCL
+        return
+    if _errno_value(_errno()) == _EEXIST:
+        raise ValueError("output path already exists")
+    if _link(_c_address(temporary), _c_address(target)) == i32(0):
+        return
+    if _errno_value(_errno()) == _EEXIST:
+        raise ValueError("output path already exists")
+    raise ValueError("could not publish media output exclusively")
+
+
+def h264_decode_file(path: str, track: int, target: str, numerator: int, denominator: int) -> None:
+    files: _PosixVideoFiles = _PosixVideoFiles(_open_input, _seek_offset, _temp_path, _close_fd, _remove_path, _publish)
+    _decode_h264_posix(path, track, target, numerator, denominator, files, _read_exact, _write_exact)

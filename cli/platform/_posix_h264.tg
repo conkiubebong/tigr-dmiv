@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import fs
+import mem
+from dmiv._h264_stream import _write_h264_y4m
+from dmiv._stream import _COPY_BYTES
+
+_EINTR: int = 4
+_EEXIST: int = 17
+
+
+class _PosixVideoFiles:
+    open_input: Callable[[int], i32]
+    seek: Callable[[i32, int, i32], int]
+    mkstemp: Callable[[int], i32]
+    close: Callable[[i32], i32]
+    unlink: Callable[[int], i32]
+    publish: Callable[[int, int, int], None]
+
+    def __init__(self, open_input: Callable[[int], i32], seek: Callable[[i32, int, i32], int],
+                 mkstemp: Callable[[int], i32], close: Callable[[i32], i32], unlink: Callable[[int], i32],
+                 publish: Callable[[int, int, int], None]) -> None:
+        self.open_input = open_input
+        self.seek = seek
+        self.mkstemp = mkstemp
+        self.close = close
+        self.unlink = unlink
+        self.publish = publish
+
+
+def _c_address(address: int) -> usize:
+    # The raw int representation can be negative when Android tags its pointers.
+    return i64(address).wrapping_into(usize)
+
+
+def _errno_value(address: usize) -> int:
+    return mem.read_i32(int(address.wrapping_into(i64)))
+
+
+def _c_path(path: str) -> int:
+    octets: list[u8] = path.encode_utf8z()
+    address: int = mem.alloc(len(octets))
+    for i in range(len(octets)):
+        mem.write_u8(address + i, int(octets[i]))
+    return address
+
+
+def _posix_read_exact(source: int, buffer: int, offset: int, count: int,
+                      pread: Callable[[i32, usize, usize, int], isize], errno: Callable[[], usize]) -> None:
+    done: int = 0
+    while done < count:
+        got: int = int(pread(i32(source), _c_address(buffer + done), usize(count - done), offset + done))
+        if got < 0 and _errno_value(errno()) == _EINTR:
+            continue
+        if got <= 0:
+            raise ValueError("short read or error reading media input")
+        done += got
+
+
+def _posix_write_exact(target: int, buffer: int, count: int,
+                       write: Callable[[i32, usize, usize], isize], errno: Callable[[], usize]) -> None:
+    done: int = 0
+    while done < count:
+        got: int = int(write(i32(target), _c_address(buffer + done), usize(count - done)))
+        if got < 0 and _errno_value(errno()) == _EINTR:
+            continue
+        if got <= 0:
+            raise ValueError("error writing media output")
+        done += got
+
+
+def _stage_h264(source: i32, size: int, target: int, buffer: int, track: int, numerator: int, denominator: int,
+                files: _PosixVideoFiles, read_at: Callable[[int, int, int, int], None],
+                write: Callable[[int, int, int], None]) -> None:
+    # target points to an owned C path, and mkstemp changes only the suffix.
+    fd: i32 = files.mkstemp(target)
+    if fd < i32(0):
+        raise ValueError("could not exclusively open temporary media output")
+    try:
+        _write_h264_y4m(int(source), int(fd), size, buffer, track, numerator, denominator, read_at, write)
+        if files.seek(source, 0, i32(2)) != size:
+            raise ValueError("source size changed during H.264 decoding")
+    except:
+        files.close(fd)
+        files.unlink(target)
+        raise
+    if files.close(fd) != i32(0):
+        files.unlink(target)
+        raise ValueError("could not close media output")
+
+
+def _decode_posix_open(source: i32, target: str, track: int, numerator: int, denominator: int,
+                       files: _PosixVideoFiles, read_at: Callable[[int, int, int, int], None],
+                       write: Callable[[int, int, int], None]) -> None:
+    size: int = files.seek(source, 0, i32(2))
+    if size < 0:
+        raise ValueError("media input is not seekable")
+    destination: int = _c_path(target)
+    try:
+        temporary: int = _c_path(target + ".dmiv-tmp-XXXXXX")
+        try:
+            buffer: int = mem.alloc(2 * _COPY_BYTES)
+            try:
+                _stage_h264(source, size, temporary, buffer, track, numerator, denominator, files, read_at, write)
+                try:
+                    files.publish(temporary, destination, buffer)
+                finally:
+                    files.unlink(temporary)
+            finally:
+                mem.free(buffer)
+        finally:
+            mem.free(temporary)
+    finally:
+        mem.free(destination)
+
+
+def _decode_h264_posix(path: str, track: int, target: str, numerator: int, denominator: int,
+                       files: _PosixVideoFiles, read_at: Callable[[int, int, int, int], None],
+                       write: Callable[[int, int, int], None]) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    source_path: int = _c_path(path)
+    source: i32 = files.open_input(source_path)
+    mem.free(source_path)
+    if source < i32(0):
+        raise ValueError("could not open media input")
+    try:
+        _decode_posix_open(source, target, track, numerator, denominator, files, read_at, write)
+    finally:
+        files.close(source)

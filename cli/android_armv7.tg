@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import sys
+from _portable import run_portable
+from platform.android import h264_decode_armv7
+
+sys.exit(run_portable(sys.argv, h264_decode_armv7))

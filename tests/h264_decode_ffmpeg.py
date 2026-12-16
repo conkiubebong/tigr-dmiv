@@ -61,6 +61,8 @@ def generate(ffmpeg, root):
             root / "b-slices.h264")
     assert b"moof" in (root / "fragments.mp4").read_bytes()
     assert b"avc3" in (root / "inband.mp4").read_bytes()
+    execute(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", root / "uhd.mp4",
+            "-map", "0:v:0", "-c:v", "copy", "-bsf:v", "h264_mp4toannexb", "-f", "h264", root / "uhd.h264")
 
 
 def check_y4m(path, expected, w, h, num, den):
@@ -105,6 +107,14 @@ def check(dmiv, root, exclusive):
         execute(dmiv, "h264-decode", repeated, flushed, "15", "1")
         check_y4m(flushed, expected * 4, 128, 96, 15, 1)
         assert flushed.stat().st_size > PAGE
+        if exclusive:
+            # Eight 4K frames exceed the 64 MiB budget of the buffered entry point.
+            long_uhd = work / "uhd-large.h264"
+            long_uhd.write_bytes((root / "uhd.h264").read_bytes() * 2)
+            uhd = work / "uhd-large.y4m"
+            execute(dmiv, "h264-decode", long_uhd, uhd, "24", "1")
+            check_y4m(uhd, (root / "uhd.yuv").read_bytes() * 2, 3840, 2160, 24, 1)
+            assert uhd.stat().st_size > 64 * PAGE
         failed = work / "bad.y4m"
         expect_failure(dmiv, ["h264-decode", root / "unsupported.h264", failed, "12", "1"], failed, b"unsupported")
         expect_failure(dmiv, ["h264-decode", root / "b-slices.h264", failed, "12", "1"], failed, b"unsupported")

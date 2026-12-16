@@ -1,0 +1,413 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import fs
+from dmiv import matroska_track_packets, mp4_avc_annexb, mp4_faststart, mp4_to_matroska, mp4_track_packets
+from dmiv import mp4_alac_to_wave, ogg_opus_to_matroska
+from dmiv._flac_wave import flac_to_wave
+from dmiv._flac_encode import wave_to_flac
+from dmiv import ms_adpcm_to_wave, wave_to_ms_adpcm
+from dmiv import aiff_to_wave, g711_to_wave, ima_adpcm_to_wave, wav_resample, wave_to_g711
+from dmiv._g711 import _g711_law
+from dmiv._h264_frames import h264_annexb_y4m, mp4_avc_y4m
+from dmiv._h264_encode import y4m_h264_annexb
+from dmiv._ts_pes import MpegTsPesIndex, mpegts_extract, mpegts_pes_packets
+from dmiv._ts_mux import mp4_to_mpegts
+from dmiv._ts_mp4 import mpegts_to_mp4
+from dmiv._hls_vod import HlsVod, mp4_to_hls_vod
+from dmiv._ts_psi import MpegTsProgram, mpegts_tracks
+from dmiv._y4m_edit import Y4mEdit, y4m_edit
+from dmiv._y4m_transition import Y4mTransition, y4m_transition
+from dmiv._wav_transition import WavTransition, wav_transition
+from dmiv._raw_mkv_mux import y4m_wave_to_matroska
+from dmiv._ebml import _has_ebml_signature
+from dmiv._image import _RasterOutput, _pnm_bytes, _pnm_header
+from dmiv._transforms import ImageRaster
+from dmiv._probe import _read_local_file
+from _dispatch import _AVC_EXTRACT, _FASTSTART, _GIF_ENCODE, _GIF_FRAME, _HELP, _IMAGE_DECODE, _IMAGE_ENCODE, _IMAGE_FIND, _IMAGE_MATCH, _INVALID, _PACKETS, _PNG_ENCODE, _TIFF_PAGE, command, decode_file, decode_gif_file, decode_tiff_file, encode_file, encode_gif_files, encode_png_file, first_argument, gif_frame_number, print_gif_frame, print_matroska_packets, print_packets, print_tiff_page, probe, tiff_page_number, track_number, transform_file
+from _dispatch import _AVC_DECODE, _H264_DECODE, _decode_h264, _BMP_ENCODE, _REMUX_MKV, encode_bmp_file, image_find_file, uses_image_transform
+from _dispatch import _FLAC_DECODE, _FLAC_ENCODE, _H264_ENCODE, _Y4M_EDIT, h264_keyint, y4m_edit_options
+from _dispatch import _MS_ADPCM_DECODE, _MS_ADPCM_ENCODE, ms_block_size
+from _dispatch import _AIFF_DECODE, _G711_DECODE, _G711_ENCODE, _IMA_DECODE, _Y4M_TRANSITION, y4m_transition_options
+from _dispatch import _MUX_MKV, _WAV_TRANSITION, _WAV_RESAMPLE, wav_transition_options, wav_resample_rate
+from _dispatch import _HLS_VOD, _REMUX_TS, _TS_EXTRACT, _TS_PES, _TS_TRACKS, hls_media_name, hls_require_new, hls_segment_ms, print_ts_pes, print_ts_tracks, ts_pid_number, ts_program_number
+from _dispatch import _REMUX_MP4, remux_mp4_program
+from _dispatch import _ALAC_DECODE, _REMUX_OGG_OPUS
+
+def faststart_file(path: str, target: str) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    rewritten: list[int] = mp4_faststart(data)
+    fs.write_bytes(target, rewritten)
+
+def _publish_raster(image: _RasterOutput, target: str) -> None:
+    output: list[int] = _pnm_bytes(image)
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    fs.write_bytes(target, output)
+
+
+def image_decode_file(path: str, target: str) -> None:
+    image: _RasterOutput = decode_file(path, target)
+    _publish_raster(image, target)
+
+
+def gif_frame_file(path: str, index: int, target: str) -> None:
+    image: _RasterOutput = decode_gif_file(path, index, target)
+    _publish_raster(image, target)
+    print_gif_frame(image, index)
+
+
+def tiff_page_file(path: str, index: int, target: str) -> None:
+    image: _RasterOutput = decode_tiff_file(path, index, target)
+    _publish_raster(image, target)
+    print_tiff_page(image, index)
+
+
+def avc_extract_file(path: str, track: int, target: str) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    output: list[int] = mp4_avc_annexb(data, track)
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    fs.write_bytes(target, output)
+
+
+def _publish_bytes(target: str, data: list[int]) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    fs.write_bytes(target, data)
+
+
+def h264_decode_file(path: str, track: int, target: str, numerator: int, denominator: int) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    if track >= 0:
+        output: list[int] = mp4_avc_y4m(data, track, numerator, denominator)
+        _publish_bytes(target, output)
+    else:
+        decoded: list[int] = h264_annexb_y4m(data, numerator, denominator)
+        _publish_bytes(target, decoded)
+
+
+def _edit_y4m_file(path: str, target: str, edit: Y4mEdit) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    output: list[int] = y4m_edit(data, edit)
+    _publish_bytes(target, output)
+
+
+def _transition_y4m_files(first: str, second: str, target: str, options: Y4mTransition) -> None:
+    left: list[int] = _read_local_file(first)
+    right: list[int] = _read_local_file(second)
+    output: list[int] = y4m_transition(left, right, options)
+    _publish_bytes(target, output)
+
+
+def _transition_wav_files(first: str, second: str, target: str, options: WavTransition) -> None:
+    left: list[int] = _read_local_file(first)
+    right: list[int] = _read_local_file(second)
+    output: list[int] = wav_transition(left, right, options)
+    _publish_bytes(target, output)
+
+
+def _mux_raw_mkv_files(video: str, audio: str, target: str) -> None:
+    picture: list[int] = _read_local_file(video)
+    sound: list[int] = _read_local_file(audio)
+    output: list[int] = y4m_wave_to_matroska(picture, sound)
+    _publish_bytes(target, output)
+
+
+def _decode_flac_file(path: str, target: str) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    output: list[int] = flac_to_wave(data)
+    _publish_bytes(target, output)
+
+def _encode_h264_file(path: str, target: str, keyint: int) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    output: list[int] = y4m_h264_annexb(data, keyint)
+    _publish_bytes(target, output)
+
+
+def _encode_flac_file(path: str, target: str) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    output: list[int] = wave_to_flac(data)
+    _publish_bytes(target, output)
+
+def _encode_g711_file(path: str, target: str, law: str) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    _g711_law(law)
+    data: list[int] = _read_local_file(path)
+    output: list[int] = wave_to_g711(data, law)
+    _publish_bytes(target, output)
+
+
+def _decode_g711_file(path: str, target: str) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    output: list[int] = g711_to_wave(data)
+    _publish_bytes(target, output)
+
+
+def _ms_adpcm_file(path: str, target: str, align: int) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    if align == 0:
+        decoded: list[int] = ms_adpcm_to_wave(data)
+        _publish_bytes(target, decoded)
+    else:
+        encoded: list[int] = wave_to_ms_adpcm(data, align)
+        _publish_bytes(target, encoded)
+
+
+def _decode_ima_file(path: str, target: str) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    output: list[int] = ima_adpcm_to_wave(data)
+    _publish_bytes(target, output)
+
+
+def _decode_aiff_file(path: str, target: str) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    output: list[int] = aiff_to_wave(data)
+    _publish_bytes(target, output)
+
+
+def _resample_wave_file(path: str, target: str, rate: int) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    output: list[int] = wav_resample(data, rate)
+    _publish_bytes(target, output)
+
+
+def remux_mkv_file(path: str, target: str, media_clock: bool) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    output: list[int] = mp4_to_matroska(data, media_clock)
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    fs.write_bytes(target, output)
+
+
+def _decode_alac_file(path: str, track: int, target: str) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    output: list[int] = mp4_alac_to_wave(data, track)
+    _publish_bytes(target, output)
+
+
+def _remux_ogg_opus_file(path: str, target: str) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    output: list[int] = ogg_opus_to_matroska(data)
+    _publish_bytes(target, output)
+
+
+def _ts_tracks_file(path: str, program: int) -> None:
+    data: list[int] = _read_local_file(path)
+    table: MpegTsProgram = mpegts_tracks(data, program)
+    print_ts_tracks(table)
+
+
+def _ts_pes_file(path: str, pid: int) -> None:
+    data: list[int] = _read_local_file(path)
+    index: MpegTsPesIndex = mpegts_pes_packets(data, pid)
+    print_ts_pes(index)
+
+
+def _ts_extract_file(path: str, pid: int, target: str) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    result: list[int] = mpegts_extract(data, pid)
+    _publish_bytes(target, result)
+
+
+def _remux_ts_file(path: str, target: str) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    result: list[int] = mp4_to_mpegts(data)
+    _publish_bytes(target, result)
+
+
+def _remux_ts_mp4_file(path: str, target: str, program: int) -> None:
+    data: list[int] = _read_local_file(path)
+    result: list[int] = mpegts_to_mp4(data, program)
+    _publish_bytes(target, result)
+
+
+def _hls_vod_file(path: str, target: str, segment_ms: int) -> None:
+    name: str = hls_media_name(target)
+    media: str = target + ".ts"
+    hls_require_new(target, media)
+    data: list[int] = _read_local_file(path)
+    result: HlsVod = mp4_to_hls_vod(data, name, segment_ms)
+    hls_require_new(target, media)
+    _publish_bytes(media, result.media)
+    _publish_bytes(target, result.playlist)
+
+
+def _publish_octets(encoded: bytearray, target: str) -> None:
+    output: list[int] = []
+    output.resize(len(encoded))
+    for i in range(len(encoded)):
+        output[i] = int(encoded[i])
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    fs.write_bytes(target, output)
+
+
+def image_encode_file(path: str, quality: str, sampling: str, target: str) -> None:
+    encoded: bytearray = encode_file(path, quality, sampling, target)
+    _publish_octets(encoded, target)
+
+
+def gif_encode_file(args: list[str], first: int) -> None:
+    encoded: bytearray = encode_gif_files(args, first)
+    _publish_octets(encoded, args[first + 3])
+
+
+def png_encode_file(args: list[str], first: int) -> None:
+    encoded: list[int] = encode_png_file(args, first)
+    target: str = args[first + 2]
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    fs.write_bytes(target, encoded)
+
+def image_transform_file(args: list[str], first: int, action: int) -> None:
+    image: ImageRaster = transform_file(args, first, action)
+    publish_image_raster(image, args[len(args) - 1])
+
+
+def publish_image_raster(image: ImageRaster, target: str) -> None:
+    header: str = _pnm_header(image.width, image.height, image.channels, image.sample_depth)
+    output: list[int] = []
+    output.resize(len(header) + len(image.pixels))
+    for i in range(len(header)):
+        output[i] = ord(header[i])
+    for i in range(len(image.pixels)):
+        output[len(header) + i] = int(image.pixels[i])
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    fs.write_bytes(target, output)
+
+def run_portable(args: list[str], decode_h264: Callable[[str, int, str, int, int], None]) -> int:
+    """Dispatch the portable commands and use the supplied H.264 file reader."""
+    first: int = first_argument(args)
+    action: int = command(args, first)
+    if action == _HELP:
+        return 0
+    if action == _INVALID:
+        return 2
+    try:
+        if action == _FASTSTART:
+            faststart_file(args[first + 1], args[first + 2])
+        elif action == _IMAGE_DECODE:
+            image_decode_file(args[first + 1], args[first + 2])
+        elif action == _IMAGE_ENCODE:
+            image_encode_file(args[first + 1], args[first + 2], args[first + 3], args[first + 4])
+        elif action == _BMP_ENCODE:
+            encoded: bytearray = encode_bmp_file(args[first + 1], args[first + 2])
+            _publish_octets(encoded, args[first + 2])
+        elif action == _PNG_ENCODE:
+            png_encode_file(args, first)
+        elif action == _GIF_FRAME:
+            gif_frame_file(args[first + 1], gif_frame_number(args[first + 2]), args[first + 3])
+        elif action == _GIF_ENCODE:
+            gif_encode_file(args, first)
+        elif action == _TIFF_PAGE:
+            tiff_page_file(args[first + 1], tiff_page_number(args[first + 2]), args[first + 3])
+        elif action == _IMAGE_MATCH:
+            raise ValueError("image-match currently requires the Windows or Linux x64 CLI; image-find is available here")
+        elif action == _IMAGE_FIND:
+            image_find_file(args, first)
+        elif uses_image_transform(action):
+            image_transform_file(args, first, action)
+        elif action == _PACKETS:
+            track: int = track_number(args[first + 2])
+            data: list[int] = _read_local_file(args[first + 1])
+            if _has_ebml_signature(data):
+                print_matroska_packets(matroska_track_packets(data, track))
+            else:
+                print_packets(mp4_track_packets(data, track))
+        elif action == _AVC_EXTRACT:
+            avc_extract_file(args[first + 1], track_number(args[first + 2]), args[first + 3])
+        elif action == _TS_TRACKS:
+            _ts_tracks_file(args[first + 1], ts_program_number(args, first))
+        elif action == _TS_PES:
+            _ts_pes_file(args[first + 1], ts_pid_number(args[first + 2]))
+        elif action == _TS_EXTRACT:
+            _ts_extract_file(args[first + 1], ts_pid_number(args[first + 2]), args[first + 3])
+        elif action == _REMUX_TS:
+            _remux_ts_file(args[first + 1], args[first + 2])
+        elif action == _REMUX_MP4:
+            _remux_ts_mp4_file(args[first + 1], args[first + 2], remux_mp4_program(args, first))
+        elif action == _HLS_VOD:
+            _hls_vod_file(args[first + 1], args[first + 2], hls_segment_ms(args, first))
+        elif action == _H264_DECODE or action == _AVC_DECODE:
+            _decode_h264(args, first, action, decode_h264)
+        elif action == _Y4M_EDIT:
+            edit: Y4mEdit = y4m_edit_options(args, first)
+            _edit_y4m_file(args[first + 1], args[first + 2], edit)
+        elif action == _Y4M_TRANSITION:
+            transition: Y4mTransition = y4m_transition_options(args, first)
+            _transition_y4m_files(args[first + 1], args[first + 2], args[first + 3], transition)
+        elif action == _WAV_TRANSITION:
+            wave: WavTransition = wav_transition_options(args, first)
+            _transition_wav_files(args[first + 1], args[first + 2], args[first + 3], wave)
+        elif action == _MUX_MKV:
+            _mux_raw_mkv_files(args[first + 1], args[first + 2], args[first + 3])
+        elif action == _ALAC_DECODE:
+            _decode_alac_file(args[first + 1], track_number(args[first + 2]), args[first + 3])
+        elif action == _FLAC_DECODE:
+            _decode_flac_file(args[first + 1], args[first + 2])
+        elif action == _FLAC_ENCODE:
+            _encode_flac_file(args[first + 1], args[first + 2])
+        elif action == _G711_ENCODE:
+            _encode_g711_file(args[first + 1], args[first + 2], args[first + 4])
+        elif action == _G711_DECODE:
+            _decode_g711_file(args[first + 1], args[first + 2])
+        elif action == _MS_ADPCM_DECODE:
+            _ms_adpcm_file(args[first + 1], args[first + 2], 0)
+        elif action == _MS_ADPCM_ENCODE:
+            _ms_adpcm_file(args[first + 1], args[first + 2], ms_block_size(args, first))
+        elif action == _IMA_DECODE:
+            _decode_ima_file(args[first + 1], args[first + 2])
+        elif action == _AIFF_DECODE:
+            _decode_aiff_file(args[first + 1], args[first + 2])
+        elif action == _WAV_RESAMPLE:
+            _resample_wave_file(args[first + 1], args[first + 2], wav_resample_rate(args[first + 4]))
+        elif action == _H264_ENCODE:
+            _encode_h264_file(args[first + 1], args[first + 2], h264_keyint(args, first))
+        elif action == _REMUX_MKV:
+            remux_mkv_file(args[first + 1], args[first + 2], len(args) == first + 4)
+        elif action == _REMUX_OGG_OPUS:
+            _remux_ogg_opus_file(args[first + 1], args[first + 2])
+        else:
+            probe(args[first + 1])
+    except ValueError as error:
+        eprint("dmiv: " + str(error))
+        return 1
+    except:
+        eprint("dmiv: could not process media file")
+        return 1
+    return 0

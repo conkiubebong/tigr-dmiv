@@ -11,12 +11,12 @@ permissions:
   contents: read
 
 env:
-  TIGR_REVISION: 152989d9d640c954a85494ccabccedcca1faef48
+  TIGR_REVISION: c9a9b9cae4ece566b7dabbbd504d55db6ae28e4b
 
 jobs:
   build:
     runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,11 +30,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Verify the released DaoMai compiler
+      - name: Verify the DaoMai bootstrap compiler
         shell: pwsh
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'tigr-v0.2.23-windows-x64-embeddable.zip'
-          $homeDir = Join-Path $env:RUNNER_TEMP 'daomai-package'
+          $homeDir = Join-Path $env:RUNNER_TEMP 'daomai-seed'
           $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.23'
           Invoke-WebRequest "$release/tigr-v0.2.23-windows-x64-embeddable.zip" -OutFile $archive
           if ((Get-FileHash $archive).Hash -ne '2DCAE1DEEF09811784741091B15CCA0CC98E7CC56AC1A9C4DE9F131FB67E782E') {
@@ -45,7 +45,36 @@ jobs:
           if ($digest -ne '2CC28C37B0584B6AF3D7E8465403C36D2DE43B7C6DE7616A6A1F9DBEB34CD17B') {
             throw 'DaoMai executable checksum mismatch'
           }
-          Write-Host "DaoMai v0.2.23 revision $env:TIGR_REVISION SHA-256 $digest"
+          Write-Host "DaoMai v0.2.23 seed SHA-256 $digest"
+      - name: Build DaoMai at the pinned revision
+        shell: pwsh
+        working-directory: tigr
+        run: |
+          if ((git rev-parse HEAD) -ne $env:TIGR_REVISION) {
+            throw 'DaoMai source revision mismatch'
+          }
+          $seed = Join-Path $env:RUNNER_TEMP 'daomai-seed/daomai.exe'
+          $homeDir = Join-Path $env:RUNNER_TEMP 'daomai-package'
+          $paths = @('compiler', 'compiler/native', 'compiler/pipeline', 'compiler/interp',
+                     'compiler/wasm', 'compiler/rt', 'vendor/tigr_pe', 'vendor/tigr_bytesutil',
+                     'vendor/tigr_sha256', 'vendor/tigr_checksums')
+          $search = foreach ($folder in $paths) { '--path'; $folder }
+          $previous = ''
+          foreach ($stage in 1..4) {
+            $build = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/daomai-stage-$stage"
+            $candidate = Join-Path $build.FullName 'daomai.exe'
+            & $seed build cli/daomai.tg --no-cache @search -o $candidate
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $digest = (Get-FileHash $candidate).Hash
+            if ($digest -eq $previous) { break }
+            $seed = $candidate
+            $previous = $digest
+            if ($stage -eq 4) { throw 'DaoMai self-hosting did not reach a fixed point' }
+          }
+          $null = New-Item -ItemType Directory -Path "$homeDir/rt"
+          Copy-Item -LiteralPath $candidate -Destination "$homeDir/daomai.exe"
+          Copy-Item -Path 'compiler/rt/*.tg' -Destination "$homeDir/rt"
+          Write-Host "Self-hosted DaoMai revision $env:TIGR_REVISION SHA-256 $digest"
       - name: Build the source ZIP and test it in an independent consumer
         shell: pwsh
         run: |
@@ -105,7 +134,10 @@ jobs:
             $entry = switch ($target) {
               'windows-x64' { 'cli/windows.tg' }
               'linux-x64' { 'cli/linux.tg' }
-              default { 'cli/main.tg' }
+              'macos-x64' { 'cli/macos.tg' }
+              'macos-arm64' { 'cli/macos.tg' }
+              'android-arm64' { 'cli/android_arm64.tg' }
+              'android-armv7' { 'cli/android_armv7.tg' }
             }
             $name = if ($target -eq 'windows-x64') { 'dmiv.exe' } else { 'dmiv' }
             $null = New-Item -ItemType Directory -Path "dist/$target" -Force
@@ -279,7 +311,7 @@ jobs:
           if [[ "$TARGET" == windows-x64 ]]; then
             python tests/h264_decode_ffmpeg.py run "$executable.exe" "$ffmpeg" --exclusive
           else
-            python tests/h264_decode_ffmpeg.py run "$executable" "$ffmpeg"
+            python tests/h264_decode_ffmpeg.py run "$executable" "$ffmpeg" --exclusive
           fi
 
       - name: Compare media containers and images with independent tools

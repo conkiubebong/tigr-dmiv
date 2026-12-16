@@ -39,8 +39,9 @@ from a terminal. Use `.\dmiv.exe --help` from PowerShell. See the
 
 ## Build and use
 
-The native build workflow verifies and uses the released DaoMai v0.2.23
-compiler with its packaged runtime. Build from the checkout with the following commands.
+The native build workflow verifies the released DaoMai v0.2.23 seed and
+self-hosts the pinned DaoMai revision with its matching runtime sources.
+Build from the checkout with the following commands.
 
 ```sh
 daomai run --path . cli/main.tg -- probe sample.mp4
@@ -106,7 +107,7 @@ python3 tests/faststart_ffmpeg.py out/dmiv /path/to/ffmpeg
 
 For Windows x64, create `out/` and build `cli/windows.tg` with `-o out/dmiv.exe`. Run the smoke tests with that executable. The probe command writes JSON to stdout. Diagnostics go to stderr. The CLI returns 0 for success, 1 for rejected media or a missing path, and 2 for an invalid command. A lower-level I/O failure may exit with the DaoMai runtime status.
 
-For Android and macOS, build the portable entry point `cli/main.tg` with `--release --strict --path .` and one of `--target android-arm64`, `--target android-armv7`, `--target macos-arm64` or `--target macos-x64`. ARM builds need the buffer operations in Tigr `5b61942` or a later compiler build.
+Build `cli/android_arm64.tg` with `--target android-arm64`, `cli/android_armv7.tg` with `--target android-armv7`, or `cli/macos.tg` with `--target macos-arm64` or `--target macos-x64`. Use `--release --strict --path .` and the workflow's pinned DaoMai revision or a compatible later compiler.
 
 The [Native CLI workflow](.github/workflows/release.yml) packages all six targets from a pinned Tigr revision. It builds a Windows ZIP and tar.gz archives for Linux, both macOS targets and both Android targets. Tagged releases publish these archives alongside the source ZIP. The bundle set includes SHA-256 checksums, and each archive includes build identity and license notices. The desktop jobs run the CLI, JPEG, PNG and fast-start smoke tests using the verified, extracted executable.
 
@@ -186,9 +187,9 @@ Fragmented input may contain an initialization movie and multiple `moof` boxes, 
 
 `dmiv avc-extract movie.mp4 0 video.h264` writes Annex B from `avc1` and `avc3` tracks. It converts 1-, 2- and 4-byte NAL lengths and emits configuration parameter sets at the start and when the sample description changes. The output is still compressed AVC and can be passed into [Tigr H.264](https://github.com/conkiubebong/tigr_h264). [ISO AVC carriage specification](https://www.iso.org/standard/89118.html)
 
-`dmiv h264-decode INPUT OUTPUT FPS_NUM FPS_DEN` reads Annex B. `dmiv avc-decode INPUT TRACK OUTPUT FPS_NUM FPS_DEN` reads an `avc1` or `avc3` track from conventional or fragmented MP4/MOV directly. Both write progressive YUV4MPEG2 with cropped 8-bit I420 planes. The decoder accepts supported CAVLC I/P streams through UHD and DCI 4K. The portable CLI buffers up to 64 MiB of Y4M output; the Windows and Linux native entry points stream the output. The caller specifies a constant output rate. The Y4M header uses MPEG-2 chroma siting and leaves the sample aspect ratio unspecified. Container edits, presentation clocks and color metadata are outside this output path. [H.264 specification](https://www.itu.int/rec/T-REC-H.264)
+`dmiv h264-decode INPUT OUTPUT FPS_NUM FPS_DEN` reads Annex B. `dmiv avc-decode INPUT TRACK OUTPUT FPS_NUM FPS_DEN` reads an `avc1` or `avc3` track from conventional or fragmented MP4/MOV directly. Both write progressive YUV4MPEG2 with cropped 8-bit I420 planes. The decoder accepts supported CAVLC I/P streams through UHD and DCI 4K. The caller specifies a constant output rate. The Y4M header uses MPEG-2 chroma siting and leaves the sample aspect ratio unspecified. Container edits, presentation clocks and color metadata are outside this output path. [H.264 specification](https://www.itu.int/rec/T-REC-H.264)
 
-The vendored Tigr decoder accepts the progressive 4:2:0 CAVLC subset with I and P slices. It rejects unsupported tools such as CABAC, B slices and interlacing. Y4M requires consistent cropped dimensions. The desktop decode path uses 1 MiB input and output buffers with exclusive publication. The portable CLI uses buffered output with a 64 MiB limit. The public `h264_annexb_y4m` and `mp4_avc_y4m` APIs accept a caller-selected byte budget for their owned result. [Source snapshot](dmiv/_vendor/h264/README.md)
+The vendored Tigr decoder accepts progressive 4:2:0 CAVLC I and P slices. It rejects unsupported tools such as CABAC, B slices and interlacing. Y4M requires consistent cropped dimensions. The six packaged CLI binaries use 1 MiB input and output buffers, then publish the completed result without replacing an existing destination. The output filesystem must support exclusive rename or hard links on macOS and Android. The buffered `cli/main.tg` entry caps Y4M at 64 MiB. The public `h264_annexb_y4m` and `mp4_avc_y4m` APIs accept a caller-selected byte budget for their owned result. [Source snapshot](dmiv/_vendor/h264/README.md)
 
 ### G.711 A-law and μ-law audio
 
