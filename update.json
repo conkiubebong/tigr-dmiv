@@ -14,7 +14,7 @@
     "matroska",
     "mpegts"
   ],
-  "latest": "v0.3.5",
+  "latest": "v0.3.4",
   "versions": {
     "v0.1.0": {
       "url": "https://github.com/conkiubebong/tigr-dmiv/releases/download/v0.1.0/tigr-dmiv-v0.1.0.zip",
@@ -67,12 +67,6 @@
     "v0.3.4": {
       "url": "https://github.com/conkiubebong/tigr_dmiv/releases/download/v0.3.4/tigr_dmiv-v0.3.4.zip",
       "sha256": "341bff0193759cfdb18453b6ce783c7b56a0babf540e5808d7e8df07228de0d0",
-      "date": "2026-12-16",
-      "dependencies": {}
-    },
-    "v0.3.5": {
-      "url": "https://github.com/conkiubebong/tigr_dmiv/releases/download/v0.3.5/tigr_dmiv-v0.3.5.zip",
-      "sha256": "7edaed54f6a134a628a59bf8bf69feede58437f84e48a37d42dc19cd632e671c",
       "date": "2026-12-16",
       "dependencies": {}
     }
