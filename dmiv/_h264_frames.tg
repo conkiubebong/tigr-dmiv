@@ -5,7 +5,8 @@ from ._mp4 import mp4_track_packets
 from ._mp4_packets import Mp4Packet, Mp4PacketIndex
 from ._y4m_output import _MAX_BUFFERED_Y4M_BYTES, _Y4mSink
 from ._vendor.h264.decode.decoder import h264_decode_nal, h264_init, h264_release_frames
-from ._vendor.h264.decode.state import H264Decoder, H264_PICTURE
+from ._vendor.h264.decode.display_queue import h264_flush_picture, h264_ready_picture
+from ._vendor.h264.decode.state import H264Decoder, H264_DRAIN, H264_PICTURE
 
 
 _MAX_NAL_BYTES: int = 16777216
@@ -64,8 +65,8 @@ class _H264Frames:
             sink.reserve(sink.used + self.expected * frame_bytes)
             self.expected = 0
         sink.line("FRAME\n")
-        luma: int = d.cursor.crop_t * d.cursor.width + d.cursor.crop_l
-        chroma: int = (d.cursor.crop_t >> 1) * d.cursor.cwidth + (d.cursor.crop_l >> 1)
+        luma: int = d.cursor.out_crop_t * d.cursor.width + d.cursor.out_crop_l
+        chroma: int = (d.cursor.out_crop_t >> 1) * d.cursor.cwidth + (d.cursor.out_crop_l >> 1)
         y_slot: int = d.cursor.out_slot * d.cursor.ysize
         c_slot: int = d.cursor.out_slot * d.cursor.csize
         cw: int = (self.width + 1) >> 1
@@ -80,20 +81,31 @@ class _H264Frames:
         kind: int = source.octet(data, start) & 31
         if kind == 19 or kind == 20 or kind == 21:
             raise ValueError("H.264 slice extensions are unsupported")
-        rc: int = 0
         if len(data) == source.size:
-            rc = h264_decode_nal(self.decoder, data, start, start + count)
+            self._decode(data, start, start + count, sink)
         else:
             source.copy_chunk(data, start, count, self.nal)
-            rc = h264_decode_nal(self.decoder, self.nal, 0, count)
+            self._decode(self.nal, 0, count, sink)
+
+    def _decode(self, data: list[int], start: int, end: int, sink: _Y4mSink) -> None:
+        rc: int = h264_decode_nal(self.decoder, data, start, end)
+        if rc == H264_DRAIN:
+            self._drain(sink)
+            rc = h264_decode_nal(self.decoder, data, start, end)
         if rc < 0:
             raise ValueError("H.264: " + self.decoder.err_msg)
-        if rc == H264_PICTURE:
+        while rc == H264_PICTURE:
+            self._picture(sink)
+            rc = h264_ready_picture(self.decoder)
+
+    def _drain(self, sink: _Y4mSink) -> None:
+        while h264_flush_picture(self.decoder) == H264_PICTURE:
             self._picture(sink)
 
-    def finish(self) -> None:
+    def finish(self, sink: _Y4mSink) -> None:
         if self.decoder.cursor.pic_active != 0:
             raise ValueError("truncated H.264 picture")
+        self._drain(sink)
         if self.width == 0:
             raise ValueError("H.264 input did not contain a complete picture")
 
@@ -164,7 +176,7 @@ def h264_annexb_y4m(data: list[int], fps_num: int, fps_den: int = 1,
     sink: _Y4mSink = _Y4mSink(max_output)
     try:
         _feed_annexb(source, data, frames, sink)
-        frames.finish()
+        frames.finish(sink)
     finally:
         h264_release_frames(frames.decoder)
     return sink.take()
@@ -185,7 +197,7 @@ def mp4_avc_y4m(data: list[int], track: int, fps_num: int, fps_den: int = 1,
     frames.expected = len(index.packets)
     try:
         _feed_mp4_avc(source, data, index, configs, frames, sink)
-        frames.finish()
+        frames.finish(sink)
     finally:
         h264_release_frames(frames.decoder)
     return sink.take()

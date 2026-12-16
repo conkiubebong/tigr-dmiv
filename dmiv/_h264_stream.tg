@@ -32,7 +32,7 @@ def _write_h264_y4m(source: int, target: int, size: int, buffer: int, track: int
             input: _PagedMediaInput = _PagedMediaInput(source, size, buffer, read_at, _COPY_BYTES)
             empty: list[int] = []
             _feed_annexb(input, empty, frames, sink)
-        frames.finish()
+        frames.finish(sink)
         sink.flush()
     finally:
         h264_release_frames(frames.decoder)

@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from h264_cabac_vectors import pcm_pair, skip_pair, vectors as cabac_vectors
 from h264_motion_vectors import overlong_golomb, vectors as motion_vectors
 from h264_reference_vectors import valid_vectors, invalid_vectors
+from h264_reorder_vectors import invalid_buffering, vectors as reorder_vectors
 from h264_weight_vectors import HEIGHT, WIDTH, vectors
 
 CASES = [
@@ -118,11 +119,21 @@ def generate(ffmpeg, root):
         raw = execute(ffmpeg, "-nostdin", "-v", "error", "-xerror", "-threads", "1", "-i", path,
                       "-threads:v", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-").stdout
         assert raw == expected, path
+    for name, encoded, expected in reorder_vectors():
+        path = root / f"{name}.h264"
+        path.write_bytes(encoded)
+        # This fixture uses the specification's explicit discard flag.
+        if name != "reorder-idr-discard":
+            raw = execute(ffmpeg, "-nostdin", "-v", "error", "-xerror", "-threads", "1", "-i", path,
+                          "-threads:v", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-").stdout
+            assert raw == expected, path
     reference = root / "reference-multislice"
     execute(ffmpeg, "-nostdin", "-v", "error", "-y", "-r", "24", "-i", reference.with_suffix(".h264"),
             "-c:v", "copy", "-movflags", "frag_keyframe+empty_moov+default_base_moof", reference.with_suffix(".mp4"))
     execute(ffmpeg, "-nostdin", "-v", "error", "-y", "-r", "24", "-i", root / "weighted-fade.h264",
             "-c:v", "copy", "-movflags", "frag_keyframe+empty_moov+default_base_moof", root / "weighted-fade.mp4")
+    execute(ffmpeg, "-nostdin", "-v", "error", "-y", "-r", "24", "-i", root / "reorder-poc-cycle.h264",
+            "-c:v", "copy", "-movflags", "frag_keyframe+empty_moov+default_base_moof", root / "reorder-poc-cycle.mp4")
     execute(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
             "testsrc2=size=128x96:rate=12", "-frames:v", "7", "-c:v", "libx264", "-profile:v", "main",
             "-pix_fmt", "yuv420p", "-x264-params", "cabac=1:bframes=2:b-adapt=0:threads=1", "-f", "h264",
@@ -193,6 +204,19 @@ def check(dmiv, root, exclusive):
             output = work / f"{name}.y4m"
             execute(dmiv, "h264-decode", root / f"{name}.h264", output, "24", "1")
             check_y4m(output, expected, WIDTH, HEIGHT, 24, 1)
+        for name, _, expected in reorder_vectors():
+            output = work / f"{name}.y4m"
+            execute(dmiv, "h264-decode", root / f"{name}.h264", output, "24", "1")
+            check_y4m(output, expected, WIDTH, HEIGHT, 24, 1)
+            if name == "reorder-poc-cycle":
+                container = work / "reorder-container.y4m"
+                execute(dmiv, "avc-decode", root / f"{name}.mp4", "0", container, "24", "1")
+                check_y4m(container, expected, WIDTH, HEIGHT, 24, 1)
+        invalid_poc = work / "invalid-buffering.h264"
+        invalid_poc.write_bytes(invalid_buffering())
+        failure_poc = work / "invalid-buffering.y4m"
+        expect_failure(dmiv, ["h264-decode", invalid_poc, failure_poc, "24", "1"], failure_poc,
+                       b"malformed sequence parameter set")
         invalid_cabac = work / "invalid-cabac.h264"
         failed_cabac = work / "invalid-cabac.y4m"
         for encoded, message in (

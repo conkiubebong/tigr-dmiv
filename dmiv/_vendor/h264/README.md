@@ -32,3 +32,10 @@ arithmetic interval and preserves the probability states. Each P slice
 selects its probability table with `cabac_init_idc`. The context and
 arithmetic tables come from H.264 Tables 9-12–9-21 and 9-44–9-45.
 [ITU-T H.264](https://www.itu.int/rec/T-REC-H.264-202408-I/en)
+
+Picture order count follows section 8.2.1 for types 0, 1 and 2. The display
+queue pins slots independently of their reference status, so reference
+eviction can release a reference while retaining its pending output. The
+decoder uses the SPS reorder bound, keeps the zero-delay path when the bound
+is zero, and drains at sequence changes and end of input. MMCO 5 starts a
+new output epoch. IDR pictures honor the flag to discard prior pending output.

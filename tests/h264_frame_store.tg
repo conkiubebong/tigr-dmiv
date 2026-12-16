@@ -2,7 +2,8 @@
 import mem
 import sys
 from dmiv._vendor.h264.decode.decoder import alloc_sequence, h264_init, h264_release_frames
-from dmiv._vendor.h264.decode.state import H264Decoder
+from dmiv._vendor.h264.decode.display_queue import h264_publish_picture, h264_ready_picture, h264_flush_picture
+from dmiv._vendor.h264.decode.state import H264Decoder, H264_OK, H264_PICTURE
 
 
 def check_planes(decoder: H264Decoder, mb_width: int, mb_height: int, slots: int) -> None:
@@ -51,6 +52,27 @@ def check(rounds: int) -> None:
     assert decoder.cursor.patch == 0 and decoder.cursor.ta == 0
 
 
+def check_output_epoch() -> None:
+    decoder = H264Decoder()
+    h264_init(decoder)
+    decoder.parameters.sps.mb_width = 2
+    decoder.parameters.sps.mb_height = 1
+    alloc_sequence(decoder, 4)
+    decoder.cursor.reorder_limit = 2
+    decoder.cursor.cur_poc = 6
+    assert h264_publish_picture(decoder, 0, 2) == H264_OK
+    decoder.cursor.cur_mmco5 = 1
+    decoder.cursor.cur_poc = 0
+    assert h264_publish_picture(decoder, 1, 2) == H264_PICTURE
+    assert decoder.cursor.out_slot == 0 and decoder.cursor.out_poc == 6
+    assert h264_ready_picture(decoder) == H264_OK
+    assert h264_flush_picture(decoder) == H264_PICTURE
+    assert decoder.cursor.out_slot == 1 and decoder.cursor.out_poc == 0
+    assert h264_flush_picture(decoder) == H264_OK
+    h264_release_frames(decoder)
+
+
 args: list[str] = sys.argv
 check(int(args[1]) if len(args) > 1 else 32)
-print("PASS packed H.264 plane storage")
+check_output_epoch()
+print("PASS packed H.264 plane storage and display epochs")

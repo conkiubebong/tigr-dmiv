@@ -18,6 +18,7 @@ from dmiv._vendor.h264.entropy.cabac import Cabac
 # --- return codes of the public entry points -------------------------------
 H264_OK: int = 0
 H264_PICTURE: int = 1
+H264_DRAIN: int = 2            # drain pending pictures, then retry this NAL
 
 # --- error codes (decoder.cursor.err; entry points return the negated value) ------
 H264_ERR_NONE: int = 0
@@ -64,6 +65,8 @@ SPS_STRIDE: int = 32
 PPS_STRIDE: int = 20
 MAX_SPS: int = 32
 MAX_PPS: int = 256
+SPS_POC_CYCLE: int = MAX_SPS * SPS_STRIDE
+SPS_POC_CYCLE_STRIDE: int = 255
 # Size limits. They bound the memory a (possibly damaged) SPS can make the
 # decoder allocate; larger streams are refused with UNSUP_PIC_SIZE.
 MAX_MB_DIM: int = 256           # 4096 samples per side
@@ -99,6 +102,11 @@ class Sps:
     crop_top: int
     crop_bottom: int
     vui_present: int
+    num_reorder_frames: int     # -1 until inferred from the level
+    max_dec_frame_buffering: int
+    offset_for_non_ref_pic: int
+    offset_for_top_to_bottom_field: int
+    expected_delta_per_poc_cycle: int
 
     def __init__(self):
         self.valid = 0
@@ -127,6 +135,11 @@ class Sps:
         self.crop_top = 0
         self.crop_bottom = 0
         self.vui_present = 0
+        self.num_reorder_frames = -1
+        self.max_dec_frame_buffering = 0
+        self.offset_for_non_ref_pic = 0
+        self.offset_for_top_to_bottom_field = 0
+        self.expected_delta_per_poc_cycle = 0
 
 class Pps:
     """Picture parameter set (7.3.2.2)."""
@@ -274,6 +287,15 @@ class _ParameterSets:
         self.operations = _SliceOperations()
 
 
+class _PictureControl:
+    marking: list[int]
+    pending: list[int]          # per-slot display records
+
+    def __init__(self) -> None:
+        self.marking = []
+        self.pending = []
+
+
 class _ReferencePictures:
     frame_store: list[int]
     slot_state: list[int]
@@ -283,7 +305,7 @@ class _ReferencePictures:
     max_long_index: int
     # --- current picture --------------------------------------------------
     ref_list: list[int]
-    picture_marking: list[int]
+    control: _PictureControl
 
     def __init__(self) -> None:
         self.frame_store = []
@@ -293,7 +315,7 @@ class _ReferencePictures:
         self.slot_poc = []
         self.max_long_index = -1
         self.ref_list = []
-        self.picture_marking = []
+        self.control = _PictureControl()
 
 
 class _MacroblockTables:
@@ -424,10 +446,15 @@ class _DecodeCursor:
     out_slot: int
     out_width: int
     out_height: int
+    out_crop_l: int
+    out_crop_t: int
     out_frame_num: int
     out_poc: int
     out_idr: int
     out_type: int               # 2 = all slices I, 0 = at least one P slice
+    reorder_limit: int
+    pending_pictures: int
+    output_epoch: int
     pictures: int               # pictures completed so far
     dropped: int                # pictures abandoned because of errors or missing slices
     cur_has_p: int
@@ -510,10 +537,15 @@ class _DecodeCursor:
         self.out_slot = -1
         self.out_width = 0
         self.out_height = 0
+        self.out_crop_l = 0
+        self.out_crop_t = 0
         self.out_frame_num = 0
         self.out_poc = 0
         self.out_idr = 0
         self.out_type = 2
+        self.reorder_limit = 0
+        self.pending_pictures = 0
+        self.output_epoch = 1
         self.pictures = 0
         self.dropped = 0
         self.cur_has_p = 0

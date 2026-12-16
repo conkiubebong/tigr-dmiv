@@ -1,0 +1,97 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Display ownership for decoded pictures retained in the frame store."""
+
+from dmiv._vendor.h264.decode.state import H264Decoder, H264_OK, H264_PICTURE, SLOT_FREE
+
+_DISPLAY_STRIDE: int = 10
+
+def h264_discard_output(d: H264Decoder) -> None:
+    pending = d.frames.control.pending
+    for i in range(len(pending) // _DISPLAY_STRIDE):
+        pending[i * _DISPLAY_STRIDE] = 0
+    d.cursor.pending_pictures = 0
+    d.cursor.output_epoch = 1
+
+
+def h264_output_pending(d: H264Decoder, slot: int) -> bool:
+    return d.cursor.pending_pictures != 0 and d.frames.control.pending[slot * _DISPLAY_STRIDE] != 0
+
+
+def h264_flush_picture(d: H264Decoder) -> int:
+    """Expose the earliest pending picture without copying its planes."""
+    if d.cursor.pending_pictures == 0:
+        return H264_OK
+    pending = d.frames.control.pending
+    best = -1
+    for slot in range(d.cursor.nslots):
+        offset = slot * _DISPLAY_STRIDE
+        epoch = pending[offset]
+        if epoch != 0 and (best < 0 or epoch < pending[best] or (epoch == pending[best] and
+                (pending[offset + 1] < pending[best + 1] or
+                 (pending[offset + 1] == pending[best + 1] and pending[offset + 2] < pending[best + 2])))):
+            best = offset
+    d.cursor.out_slot = best // _DISPLAY_STRIDE
+    d.cursor.out_poc = pending[best + 1]
+    d.cursor.out_frame_num = pending[best + 3]
+    d.cursor.out_idr = pending[best + 4]
+    d.cursor.out_type = pending[best + 5]
+    d.cursor.out_crop_l = pending[best + 6]
+    d.cursor.out_crop_t = pending[best + 7]
+    d.cursor.out_width = pending[best + 8]
+    d.cursor.out_height = pending[best + 9]
+    pending[best] = 0
+    d.cursor.pending_pictures -= 1
+    return H264_PICTURE
+
+
+def h264_ready_picture(d: H264Decoder) -> int:
+    """Bump output at an epoch boundary, over the reorder limit or under slot pressure."""
+    if d.cursor.pending_pictures == 0:
+        return H264_OK
+    if d.cursor.pending_pictures > d.cursor.reorder_limit:
+        return h264_flush_picture(d)
+    free = False
+    for slot in range(d.cursor.nslots):
+        epoch = d.frames.control.pending[slot * _DISPLAY_STRIDE]
+        if epoch != 0:
+            if epoch < d.cursor.output_epoch:
+                return h264_flush_picture(d)
+        elif d.frames.slot_state[slot] == SLOT_FREE:
+            free = True
+    if free:
+        return H264_OK
+    return h264_flush_picture(d)
+
+
+def h264_publish_picture(d: H264Decoder, slot: int, slice_type: int) -> int:
+    width = d.cursor.width - d.cursor.crop_l - d.cursor.crop_r
+    height = d.cursor.height - d.cursor.crop_t - d.cursor.crop_b
+    if d.cursor.reorder_limit == 0:
+        d.cursor.out_slot = slot
+        d.cursor.out_width = width
+        d.cursor.out_height = height
+        d.cursor.out_crop_l = d.cursor.crop_l
+        d.cursor.out_crop_t = d.cursor.crop_t
+        d.cursor.out_frame_num = d.cursor.cur_frame_num
+        d.cursor.out_poc = d.cursor.cur_poc
+        d.cursor.out_idr = d.cursor.cur_idr
+        d.cursor.out_type = slice_type
+        return H264_PICTURE
+    if d.cursor.cur_mmco5 != 0:
+        d.cursor.output_epoch += 1
+    if len(d.frames.control.pending) == 0:
+        d.frames.control.pending.resize(d.cursor.nslots * _DISPLAY_STRIDE)
+    pending = d.frames.control.pending
+    offset = slot * _DISPLAY_STRIDE
+    pending[offset] = d.cursor.output_epoch
+    pending[offset + 1] = d.cursor.cur_poc
+    pending[offset + 2] = d.cursor.pictures
+    pending[offset + 3] = d.cursor.cur_frame_num
+    pending[offset + 4] = d.cursor.cur_idr
+    pending[offset + 5] = slice_type
+    pending[offset + 6] = d.cursor.crop_l
+    pending[offset + 7] = d.cursor.crop_t
+    pending[offset + 8] = width
+    pending[offset + 9] = height
+    d.cursor.pending_pictures += 1
+    return h264_ready_picture(d)

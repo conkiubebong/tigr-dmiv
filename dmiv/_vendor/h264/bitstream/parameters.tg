@@ -9,7 +9,7 @@
 
 import mem
 from dmiv._vendor.h264.bitstream.reader import BitReader, br_u, br_bit, br_ue, br_se, br_more_data
-from dmiv._vendor.h264.decode.state import Sps, Pps, SliceHdr, H264Decoder, set_error, set_unsupported, unsup_name, H264_ERR_BITSTREAM, H264_ERR_MISSING_PS, UNSUP_NONE, UNSUP_INTERLACE, UNSUP_FMO, UNSUP_B_SLICE, UNSUP_SP_SI, UNSUP_TRANSFORM_8X8, UNSUP_SCALING_MATRIX, UNSUP_CHROMA_FORMAT, UNSUP_BIT_DEPTH, UNSUP_LOSSLESS, UNSUP_PIC_SIZE, SPS_STRIDE, PPS_STRIDE, MAX_SPS, MAX_PPS, MAX_MB_DIM, MAX_FRAME_MBS, MAX_DPB_MBS, MAX_MARKING_OPERATIONS
+from dmiv._vendor.h264.decode.state import Sps, Pps, SliceHdr, H264Decoder, set_error, set_unsupported, unsup_name, H264_ERR_BITSTREAM, H264_ERR_MISSING_PS, UNSUP_NONE, UNSUP_INTERLACE, UNSUP_FMO, UNSUP_B_SLICE, UNSUP_SP_SI, UNSUP_TRANSFORM_8X8, UNSUP_SCALING_MATRIX, UNSUP_CHROMA_FORMAT, UNSUP_BIT_DEPTH, UNSUP_LOSSLESS, UNSUP_PIC_SIZE, SPS_STRIDE, SPS_POC_CYCLE, SPS_POC_CYCLE_STRIDE, PPS_STRIDE, MAX_SPS, MAX_PPS, MAX_MB_DIM, MAX_FRAME_MBS, MAX_DPB_MBS, MAX_MARKING_OPERATIONS
 
 def skip_scaling_list(r: BitReader, size: int):
     """scaling_list() of 7.3.2.1.1.1, values discarded."""
@@ -34,7 +34,85 @@ def profile_has_chroma_info(p: int) -> bool:
         return True
     return False
 
+def _skip_hrd(r: BitReader) -> None:
+    count = br_ue(r) + 1
+    if count > 32:
+        r.err = 1
+        return
+    br_u(r, 8)
+    for _ in range(count):
+        br_ue(r)
+        br_ue(r)
+        br_bit(r)
+    br_u(r, 20)
+
+
+def _parse_vui_buffering(r: BitReader, s: Sps) -> None:
+    if br_bit(r) != 0 and br_u(r, 8) == 255:
+        br_u(r, 32)
+    if br_bit(r) != 0:
+        br_bit(r)
+    if br_bit(r) != 0:
+        br_u(r, 4)
+        if br_bit(r) != 0:
+            br_u(r, 24)
+    if br_bit(r) != 0:
+        br_ue(r)
+        br_ue(r)
+    if br_bit(r) != 0:
+        br_u(r, 32)
+        br_u(r, 32)
+        br_bit(r)
+    nal_hrd = br_bit(r) != 0
+    if nal_hrd:
+        _skip_hrd(r)
+    vcl_hrd = br_bit(r) != 0
+    if vcl_hrd:
+        _skip_hrd(r)
+    if nal_hrd or vcl_hrd:
+        br_bit(r)
+    br_bit(r)                  # pic_struct_present_flag
+    if br_bit(r) != 0:
+        br_bit(r)              # motion_vectors_over_pic_boundaries_flag
+        for _ in range(4):
+            br_ue(r)
+        s.num_reorder_frames = br_ue(r)
+        s.max_dec_frame_buffering = br_ue(r)
+        if (s.max_dec_frame_buffering > 16 or s.num_reorder_frames > s.max_dec_frame_buffering or
+                s.max_dec_frame_buffering < s.max_num_ref_frames):
+            r.err = 1
+
+
+# H.264 Annex A MaxDpbMbs for levels up to the decoder's own frame-store cap.
+_LEVEL_DPB: list[int] = [9, 396, 10, 396, 11, 900, 12, 2376, 13, 2376, 20, 2376,
+                          21, 4752, 22, 8100, 30, 8100, 31, 18000, 32, 20480,
+                          40, 32768, 41, 32768, 42, 34816, 50, 110400]
+
+def _infer_buffering(s: Sps, frame_mbs: int) -> None:
+    level = s.level_idc
+    profile = s.profile_idc
+    constrained = (s.constraint_flags & 16) != 0
+    if level == 11 and constrained and (profile == 66 or profile == 77 or profile == 88):
+        level = 9              # level 1b signaling in the original profiles
+    capacity = MAX_DPB_MBS
+    for i in range(len(_LEVEL_DPB) // 2):
+        if _LEVEL_DPB[2 * i] == level:
+            capacity = _LEVEL_DPB[2 * i + 1]
+            break
+    s.max_dec_frame_buffering = min(16, max(s.max_num_ref_frames, capacity // frame_mbs))
+    s.num_reorder_frames = s.max_dec_frame_buffering
+    if s.poc_type == 2 or (constrained and (profile == 44 or profile == 86 or profile == 100 or
+            profile == 110 or profile == 122 or profile == 244)):
+        s.num_reorder_frames = 0
+
+
 def parse_sps(r: BitReader, s: Sps) -> int:
+    """Read sequence metadata for callers that do not keep the POC cycle."""
+    poc_cycle: list[int] = []
+    return parse_sps_with_poc(r, s, poc_cycle)
+
+
+def parse_sps_with_poc(r: BitReader, s: Sps, poc_cycle: list[int]) -> int:
     """Parse an SPS RBSP (the reader is positioned after the NAL header).
     Returns 0, or H264_ERR_BITSTREAM for malformed data. Features outside
     the supported subset are recorded in s.unsup, not treated as errors."""
@@ -89,20 +167,24 @@ def parse_sps(r: BitReader, s: Sps) -> int:
     s.log2_max_poc_lsb = 4
     s.delta_pic_order_always_zero = 0
     s.num_ref_frames_in_poc_cycle = 0
+    s.offset_for_non_ref_pic = 0
+    s.offset_for_top_to_bottom_field = 0
+    s.expected_delta_per_poc_cycle = 0
     if s.poc_type == 0:
         s.log2_max_poc_lsb = 4 + br_ue(r)
         if s.log2_max_poc_lsb > 16:
             return H264_ERR_BITSTREAM
     elif s.poc_type == 1:
         s.delta_pic_order_always_zero = br_bit(r)
-        br_se(r)
-        br_se(r)
+        s.offset_for_non_ref_pic = br_se(r)
+        s.offset_for_top_to_bottom_field = br_se(r)
         s.num_ref_frames_in_poc_cycle = br_ue(r)
-        if s.num_ref_frames_in_poc_cycle > 255:
+        if s.num_ref_frames_in_poc_cycle > SPS_POC_CYCLE_STRIDE:
             return H264_ERR_BITSTREAM
         i = 0
         while i < s.num_ref_frames_in_poc_cycle:
-            br_se(r)
+            s.expected_delta_per_poc_cycle += br_se(r)
+            poc_cycle.append(s.expected_delta_per_poc_cycle)
             i = i + 1
     elif s.poc_type != 2:
         return H264_ERR_BITSTREAM
@@ -139,6 +221,10 @@ def parse_sps(r: BitReader, s: Sps) -> int:
         s.crop_top = uy * br_ue(r)
         s.crop_bottom = uy * br_ue(r)
     s.vui_present = br_bit(r)
+    s.num_reorder_frames = -1
+    s.max_dec_frame_buffering = 0
+    if s.vui_present == 1:
+        _parse_vui_buffering(r, s)
     if r.err != 0:
         return H264_ERR_BITSTREAM
     if s.mb_width > 65536 or s.mb_height > 65536:
@@ -146,6 +232,8 @@ def parse_sps(r: BitReader, s: Sps) -> int:
     # Decoder limits (h264_state.tg): they keep a damaged SPS from causing a
     # huge allocation. The frame store needs max_num_ref_frames + 1 pictures.
     frame_mbs = s.mb_width * s.mb_height * (2 - s.frame_mbs_only)
+    if s.num_reorder_frames < 0:
+        _infer_buffering(s, frame_mbs)
     if s.mb_width > MAX_MB_DIM or s.mb_height * (2 - s.frame_mbs_only) > MAX_MB_DIM or frame_mbs > MAX_FRAME_MBS:
         if s.unsup == UNSUP_NONE:
             s.unsup = UNSUP_PIC_SIZE
@@ -153,7 +241,10 @@ def parse_sps(r: BitReader, s: Sps) -> int:
         max_refs = MAX_DPB_MBS // frame_mbs
         if max_refs < 1:
             max_refs = 1
-        if s.max_num_ref_frames > max_refs and s.unsup == UNSUP_NONE:
+        buffers = s.max_num_ref_frames
+        if s.num_reorder_frames > 0:
+            buffers = s.max_dec_frame_buffering
+        if buffers > max_refs and s.unsup == UNSUP_NONE:
             s.unsup = UNSUP_PIC_SIZE
     fh = s.mb_height * 16 * (2 - s.frame_mbs_only)
     if s.crop_left + s.crop_right >= s.mb_width * 16:
@@ -171,7 +262,7 @@ def sps_height(s: Sps) -> int:
     """Display height (of a frame) in luma samples after cropping."""
     return s.mb_height * 16 * (2 - s.frame_mbs_only) - s.crop_top - s.crop_bottom
 
-def sps_store(tab: list[int], s: Sps):
+def sps_store(tab: list[int], s: Sps, poc_cycle: list[int]):
     o = s.sps_id * SPS_STRIDE
     tab[o] = s.valid
     tab[o + 1] = s.unsup
@@ -199,6 +290,18 @@ def sps_store(tab: list[int], s: Sps):
     tab[o + 23] = s.crop_top
     tab[o + 24] = s.crop_bottom
     tab[o + 25] = s.vui_present
+    tab[o + 26] = s.num_reorder_frames
+    tab[o + 27] = s.max_dec_frame_buffering
+    tab[o + 28] = s.offset_for_non_ref_pic
+    tab[o + 29] = s.offset_for_top_to_bottom_field
+    tab[o + 30] = s.expected_delta_per_poc_cycle
+    if s.num_ref_frames_in_poc_cycle > 0:
+        start = SPS_POC_CYCLE + s.sps_id * SPS_POC_CYCLE_STRIDE
+        end = start + s.num_ref_frames_in_poc_cycle
+        if len(tab) < end:
+            tab.resize(end)
+        for i in range(s.num_ref_frames_in_poc_cycle):
+            tab[start + i] = poc_cycle[i]
 
 def sps_load(tab: list[int], sps_id: int, s: Sps):
     o = sps_id * SPS_STRIDE
@@ -228,6 +331,11 @@ def sps_load(tab: list[int], sps_id: int, s: Sps):
     s.crop_top = tab[o + 23]
     s.crop_bottom = tab[o + 24]
     s.vui_present = tab[o + 25]
+    s.num_reorder_frames = tab[o + 26]
+    s.max_dec_frame_buffering = tab[o + 27]
+    s.offset_for_non_ref_pic = tab[o + 28]
+    s.offset_for_top_to_bottom_field = tab[o + 29]
+    s.expected_delta_per_poc_cycle = tab[o + 30]
 
 def parse_pps(r: BitReader, p: Pps) -> int:
     """Parse a PPS RBSP. Returns 0 or H264_ERR_BITSTREAM. Unsupported

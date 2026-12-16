@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Progressive picture order count (H.264 section 8.2.1)."""
+
+from dmiv._vendor.h264.decode.state import H264Decoder, H264_ERR_BITSTREAM, SPS_POC_CYCLE, SPS_POC_CYCLE_STRIDE, set_error
+
+
+def update_picture_order(d: H264Decoder, idr: bool, ref_idc: int) -> int:
+    s = d.parameters.sps
+    sh = d.parameters.sh
+    top = 0
+    bottom = 0
+    if s.poc_type == 0:
+        max_lsb = 1 << s.log2_max_poc_lsb
+        lsb = sh.poc_lsb
+        prev_lsb = d.cursor.prev_poc_lsb
+        msb = d.cursor.prev_poc_msb
+        if lsb < prev_lsb and prev_lsb - lsb >= max_lsb // 2:
+            msb += max_lsb
+        elif lsb > prev_lsb and lsb - prev_lsb > max_lsb // 2:
+            msb -= max_lsb
+        top = msb + lsb
+        bottom = top + sh.delta_poc_bottom
+        if ref_idc != 0:
+            d.cursor.prev_poc_msb = msb
+            d.cursor.prev_poc_lsb = lsb
+    else:
+        offset = 0
+        if not idr:
+            offset = d.cursor.prev_frame_num_offset
+            if d.cursor.prev_frame_num > sh.frame_num:
+                offset += 1 << s.log2_max_frame_num
+        number = offset + sh.frame_num
+        if number > 2147483647:
+            return set_error(d, H264_ERR_BITSTREAM, "H.264 absolute frame number exceeds its range")
+        if s.poc_type == 1:
+            count = s.num_ref_frames_in_poc_cycle
+            expected = 0
+            if ref_idc == 0 and number > 0:
+                number -= 1
+            if count != 0 and number > 0:
+                cycle = (number - 1) // count
+                index = (number - 1) % count
+                prefix = d.parameters.sps_tab[SPS_POC_CYCLE + s.sps_id * SPS_POC_CYCLE_STRIDE + index]
+                # With at most 255 signed 32-bit offsets, a product beyond
+                # 2^40 cannot be brought back into the signed 32-bit POC range.
+                delta = s.expected_delta_per_poc_cycle
+                magnitude = delta if delta >= 0 else 0 - delta
+                if magnitude != 0 and cycle > 1099511627776 // magnitude:
+                    return set_error(d, H264_ERR_BITSTREAM, "H.264 picture order count exceeds its range")
+                expected = cycle * delta + prefix
+            if ref_idc == 0:
+                expected += s.offset_for_non_ref_pic
+            top = expected + sh.delta_poc0
+            bottom = top + s.offset_for_top_to_bottom_field + sh.delta_poc1
+        elif not idr:
+            top = 2 * number
+            if ref_idc == 0:
+                top -= 1
+            bottom = top
+        d.cursor.prev_frame_num_offset = offset
+        d.cursor.prev_frame_num = sh.frame_num
+    if min(top, bottom) < -2147483648 or max(top, bottom) > 2147483647:
+        return set_error(d, H264_ERR_BITSTREAM, "H.264 picture order count exceeds its range")
+    d.cursor.cur_poc = min(top, bottom)
+    return 0

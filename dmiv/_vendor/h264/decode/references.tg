@@ -109,7 +109,7 @@ def build_ref_list(d: H264Decoder) -> int:
 
 def save_picture_marking(d: H264Decoder) -> None:
     """Save the first slice's marking operations for checking later slices."""
-    marking: list[int] = d.frames.picture_marking
+    marking: list[int] = d.frames.control.marking
     header = d.parameters.sh
     operations = d.parameters.operations
     needed: int = 4 + 3 * header.nmmco
@@ -127,7 +127,7 @@ def save_picture_marking(d: H264Decoder) -> None:
 
 
 def picture_marking_matches(d: H264Decoder) -> bool:
-    marking: list[int] = d.frames.picture_marking
+    marking: list[int] = d.frames.control.marking
     header = d.parameters.sh
     operations = d.parameters.operations
     if (marking[0] != header.long_term_reference_flag or marking[1] != header.no_output_of_prior_pics or
@@ -230,7 +230,7 @@ def mark_decoded_reference(d: H264Decoder) -> int:
                 count += 1
             if status == SLOT_SHORT and (oldest < 0 or d.frames.slot_ref_num[ref] < d.frames.slot_ref_num[oldest]):
                 oldest = ref
-        if count >= d.cursor.nslots - 1:
+        if count >= max(1, d.parameters.sps.max_num_ref_frames):
             if adaptive or oldest < 0:
                 return set_error(d, H264_ERR_BITSTREAM, "reference picture marking exceeds the decoded picture buffer")
             d.frames.slot_state[oldest] = SLOT_FREE

@@ -5,22 +5,11 @@
 # (8.2.1), reference list construction (8.2.4), reference marking (8.2.5:
 # sliding window and adaptive reference marking).
 #
-# Usage:
-#     d = H264Decoder()
-#     h264_init(d)
-#     starts: list[int] = []
-#     ends: list[int] = []
-#     n = annexb_split(data, starts, ends)
-#     for each NAL i:
-#         rc = h264_decode_nal(d, data, starts[i], ends[i])
-#         rc == H264_PICTURE: a picture is ready (h264_output.tg reads it)
-#         rc == 0:            nothing to show yet
-#         rc < 0:             error -rc (H264_ERR_*), text in d.err_msg
-#
-# A picture is finished as soon as its last macroblock is decoded, so the
-# output has no delay: without B slices the decoding order is the output
-# order (assumption stated in the README; POC is computed and reported but
-# not used for reordering).
+# H264_PICTURE exposes a frame for immediate consumption. Then call
+# h264_ready_picture to drain any additional ready frames. H264_DRAIN
+# asks the caller to flush all delayed pictures and retry the same NAL
+# before the next IDR replaces the sequence. At EOF flush the remaining
+# queue after checking for a truncated picture.
 #
 # After any error inside a picture that picture is dropped and everything
 # up to the next IDR picture is refused with H264_ERR_MISSING_REF, so a
@@ -28,11 +17,13 @@
 
 import mem
 from dmiv._vendor.h264.bitstream.reader import br_load_bytes, nal_unit_type, nal_ref_idc, nal_forbidden_bit
-from dmiv._vendor.h264.decode.state import H264Decoder, set_error, set_unsupported, fill_zeros, fill_value, H264_OK, H264_PICTURE, H264_ERR_BITSTREAM, H264_ERR_MISSING_REF, H264_ERR_INCOMPLETE, UNSUP_ASO, UNSUP_DATA_PARTITIONING, UNSUP_FRAME_GAP, SLOT_FREE, SPS_STRIDE, PPS_STRIDE, MAX_SPS, MAX_PPS
+from dmiv._vendor.h264.decode.state import H264Decoder, set_error, set_unsupported, fill_zeros, fill_value, H264_OK, H264_DRAIN, H264_ERR_BITSTREAM, H264_ERR_MISSING_REF, H264_ERR_INCOMPLETE, UNSUP_ASO, UNSUP_DATA_PARTITIONING, UNSUP_FRAME_GAP, SLOT_FREE, SPS_STRIDE, PPS_STRIDE, MAX_SPS, MAX_PPS
 from dmiv._vendor.h264.entropy.tables import NORM_ADJUST, POS_CLASS
-from dmiv._vendor.h264.bitstream.parameters import parse_sps, parse_pps, sps_store, pps_store, parse_slice_header
+from dmiv._vendor.h264.bitstream.parameters import parse_sps_with_poc, parse_pps, sps_store, pps_store, parse_slice_header
 from dmiv._vendor.h264.decode.macroblock import decode_slice_data
 from dmiv._vendor.h264.decode.deblock import deblock_picture
+from dmiv._vendor.h264.decode.display_queue import h264_discard_output, h264_output_pending, h264_publish_picture
+from dmiv._vendor.h264.decode.picture_order import update_picture_order
 from dmiv._vendor.h264.decode.references import clear_references, build_ref_list, save_picture_marking, picture_marking_matches, mark_decoded_reference
 
 def h264_init(d: H264Decoder):
@@ -47,7 +38,7 @@ def h264_init(d: H264Decoder):
             pos = pos + 1
         m = m + 1
     d.parameters.sps_tab = []
-    fill_zeros(d.parameters.sps_tab, MAX_SPS * SPS_STRIDE)
+    d.parameters.sps_tab.resize(MAX_SPS * SPS_STRIDE)
     d.parameters.pps_tab = []
     fill_zeros(d.parameters.pps_tab, MAX_PPS * PPS_STRIDE)
     d.residual.coef = []
@@ -78,7 +69,7 @@ def h264_init(d: H264Decoder):
     fill_zeros(d.scratch.bs_h, 16)
     d.frames.ref_list = []
     fill_value(d.frames.ref_list, 34, -1)
-    d.frames.picture_marking.resize(4)
+    d.frames.control.marking.resize(4)
     d.scratch.st_sub = []
     fill_zeros(d.scratch.st_sub, 4)
     # Decoding can only start at an IDR picture.
@@ -120,6 +111,8 @@ def alloc_sequence(d: H264Decoder, nslots: int):
     fill_zeros(d.frames.slot_ref_num, nslots)
     d.frames.slot_poc = []
     fill_zeros(d.frames.slot_poc, nslots)
+    d.frames.control.pending = []
+    d.cursor.pending_pictures = 0
     total = d.cursor.mbw * d.cursor.mbh
     d.blocks.mb_kind = []
     d.blocks.mb_kind.resize(total)
@@ -150,11 +143,13 @@ def abandon_picture(d: H264Decoder):
 def start_picture(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
     """First slice of a new picture: activate the sequence, compute POC,
     pick a frame-store slot and reset the per-picture tables."""
-    want = d.parameters.sps.max_num_ref_frames
-    if want < 1:
-        want = 1
-    want = want + 1
-    reconfigure: bool = d.cursor.mbw != d.parameters.sps.mb_width or d.cursor.mbh != d.parameters.sps.mb_height or d.cursor.nslots != want
+    depth = d.parameters.sps.num_reorder_frames
+    buffer = d.parameters.sps.max_num_ref_frames
+    if depth > 0:
+        buffer = d.parameters.sps.max_dec_frame_buffering
+    want = max(1, buffer) + 1
+    reconfigure: bool = (d.cursor.mbw != d.parameters.sps.mb_width or d.cursor.mbh != d.parameters.sps.mb_height or
+                         d.cursor.nslots != want or d.cursor.reorder_limit != depth)
     if reconfigure and nal_type != 5:
         return set_error(d, H264_ERR_MISSING_REF, "sequence parameters changed without an IDR picture")
     max_fn = 1 << d.parameters.sps.log2_max_frame_num
@@ -164,6 +159,7 @@ def start_picture(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
             return set_error(d, H264_ERR_BITSTREAM, "IDR picture with nal_ref_idc 0")
         if reconfigure:
             alloc_sequence(d, want)
+        d.cursor.reorder_limit = depth
         clear_references(d)
         d.cursor.wait_idr = 0
         d.cursor.prev_ref_frame_num = 0
@@ -182,35 +178,9 @@ def start_picture(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
             if d.parameters.sps.gaps_allowed == 1:
                 return set_unsupported(d, UNSUP_FRAME_GAP, "gap in frame_num (gaps_in_frame_num_value_allowed_flag=1)")
             return set_error(d, H264_ERR_MISSING_REF, "frame_num jumps from " + str(d.cursor.prev_ref_frame_num) + " to " + str(fn) + ": pictures are missing")
-    # --- picture order count (8.2.1) ---
-    poc = 0
-    if d.parameters.sps.poc_type == 0:
-        max_lsb = 1 << d.parameters.sps.log2_max_poc_lsb
-        lsb = d.parameters.sh.poc_lsb
-        msb = d.cursor.prev_poc_msb
-        if lsb < d.cursor.prev_poc_lsb and d.cursor.prev_poc_lsb - lsb >= max_lsb // 2:
-            msb = d.cursor.prev_poc_msb + max_lsb
-        elif lsb > d.cursor.prev_poc_lsb and lsb - d.cursor.prev_poc_lsb > max_lsb // 2:
-            msb = d.cursor.prev_poc_msb - max_lsb
-        top = msb + lsb
-        bottom = top + d.parameters.sh.delta_poc_bottom
-        poc = top
-        if bottom < poc:
-            poc = bottom
-        if ref_idc != 0:
-            d.cursor.prev_poc_msb = msb
-            d.cursor.prev_poc_lsb = lsb
-    elif d.parameters.sps.poc_type == 2:
-        off = 0
-        if nal_type != 5:
-            off = d.cursor.prev_frame_num_offset
-            if d.cursor.prev_frame_num > fn:
-                off = off + max_fn
-            poc = 2 * (off + fn)
-            if ref_idc == 0:
-                poc = poc - 1
-        d.cursor.prev_frame_num_offset = off
-        d.cursor.prev_frame_num = fn
+    rc = update_picture_order(d, nal_type == 5, ref_idc)
+    if rc < 0:
+        return rc
     d.cursor.crop_l = d.parameters.sps.crop_left
     d.cursor.crop_r = d.parameters.sps.crop_right
     d.cursor.crop_t = d.parameters.sps.crop_top
@@ -219,7 +189,7 @@ def start_picture(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
     d.cursor.cur_slot = -1
     slot = -1
     for index in range(d.cursor.nslots):
-        if d.frames.slot_state[index] == SLOT_FREE:
+        if d.frames.slot_state[index] == SLOT_FREE and not h264_output_pending(d, index):
             slot = index
             if slot != d.cursor.out_slot:
                 break
@@ -233,7 +203,6 @@ def start_picture(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
         d.cursor.cur_idr = 1
     d.cursor.cur_ref_idc = ref_idc
     d.cursor.cur_frame_num = fn
-    d.cursor.cur_poc = poc
     d.cursor.cur_pps_id = d.parameters.sh.pps_id
     d.cursor.cur_idr_pic_id = d.parameters.sh.idr_pic_id
     d.cursor.cur_poc_lsb = d.parameters.sh.poc_lsb
@@ -270,19 +239,13 @@ def finish_picture(d: H264Decoder) -> int:
         result: int = mark_decoded_reference(d)
         if result < 0:
             return result
-    d.cursor.out_slot = slot
-    d.cursor.out_width = d.cursor.width - d.cursor.crop_l - d.cursor.crop_r
-    d.cursor.out_height = d.cursor.height - d.cursor.crop_t - d.cursor.crop_b
-    d.cursor.out_frame_num = d.cursor.cur_frame_num
-    d.cursor.out_poc = d.cursor.cur_poc
-    d.cursor.out_idr = d.cursor.cur_idr
-    d.cursor.out_type = 2
+    slice_type = 2
     if d.cursor.cur_has_p != 0:
-        d.cursor.out_type = 0
+        slice_type = 0
     d.cursor.pictures = d.cursor.pictures + 1
     d.cursor.pic_active = 0
     d.cursor.cur_slot = -1
-    return H264_PICTURE
+    return h264_publish_picture(d, slot, slice_type)
 
 def decode_slice(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
     rc = parse_slice_header(d, nal_type, ref_idc)
@@ -317,6 +280,10 @@ def decode_slice(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
         if d.parameters.sh.first_mb != 0:
             abandon_picture(d)
             return set_unsupported(d, UNSUP_ASO, "picture does not start at macroblock 0 (arbitrary slice order, or a lost slice)")
+        if nal_type == 5 and d.cursor.pending_pictures != 0:
+            if d.parameters.sh.no_output_of_prior_pics == 0:
+                return H264_DRAIN
+            h264_discard_output(d)
         rc = start_picture(d, nal_type, ref_idc)
         if rc < 0:
             abandon_picture(d)
@@ -366,8 +333,9 @@ def decode_slice(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
 
 def h264_decode_nal(d: H264Decoder, data: list[int], start: int, end: int) -> int:
     """Decode one NAL unit data[start:end] (start = index of the NAL header
-    byte, no start code). Returns H264_PICTURE when this NAL unit completed
-    a picture, H264_OK otherwise, or a negative H264_ERR_* code."""
+    byte). H264_PICTURE exposes ready output, including a delayed frame.
+    H264_DRAIN requires flushing prior frames and retrying the same NAL.
+    Otherwise the return is H264_OK or a negative H264_ERR_* code."""
     if end <= start:
         return H264_OK
     hdr = data[start]
@@ -377,9 +345,10 @@ def h264_decode_nal(d: H264Decoder, data: list[int], start: int, end: int) -> in
     ref_idc = nal_ref_idc(hdr)
     if t == 7:
         br_load_bytes(d.br, data, start + 1, end)
-        if parse_sps(d.br, d.parameters.tmp_sps) != 0:
+        poc_cycle: list[int] = []
+        if parse_sps_with_poc(d.br, d.parameters.tmp_sps, poc_cycle) != 0:
             return set_error(d, H264_ERR_BITSTREAM, "malformed sequence parameter set")
-        sps_store(d.parameters.sps_tab, d.parameters.tmp_sps)
+        sps_store(d.parameters.sps_tab, d.parameters.tmp_sps, poc_cycle)
         return H264_OK
     if t == 8:
         br_load_bytes(d.br, data, start + 1, end)
@@ -405,6 +374,7 @@ def h264_reset(d: H264Decoder):
     d.cursor.err = 0
     d.cursor.unsup = 0
     d.err_msg = ""
+    h264_discard_output(d)
 
 
 def h264_release_frames(d: H264Decoder) -> None:
@@ -428,6 +398,7 @@ def h264_release_frames(d: H264Decoder) -> None:
     d.frames.slot_frame_num = []
     d.frames.slot_ref_num = []
     d.frames.slot_poc = []
+    d.frames.control.pending = []
     d.frames.max_long_index = -1
     d.blocks.mb_kind = []
     d.blocks.mb_slice = []
