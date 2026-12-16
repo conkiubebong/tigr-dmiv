@@ -14,7 +14,7 @@
     "mpegts",
     "codecs"
   ],
-  "latest": "v0.3.1",
+  "latest": "v0.3.2",
   "versions": {
     "v0.1.0": {
       "url": "https://github.com/conkiubebong/tigr-dmiv/releases/download/v0.1.0/tigr-dmiv-v0.1.0.zip",
@@ -49,6 +49,12 @@
     "v0.3.1": {
       "url": "https://github.com/conkiubebong/tigr_dmiv/releases/download/v0.3.1/tigr_dmiv-v0.3.1.zip",
       "sha256": "d85236db38ac5b4b7e17ad37e8185746c1ae425c1827742c9dda74662231cd12",
+      "date": "2026-12-16",
+      "dependencies": {}
+    },
+    "v0.3.2": {
+      "url": "https://github.com/conkiubebong/tigr_dmiv/releases/download/v0.3.2/tigr_dmiv-v0.3.2.zip",
+      "sha256": "948fb14f0f0fef1e443bd8da35f69583cabfad619f76c63a841205b373b79826",
       "date": "2026-12-16",
       "dependencies": {}
     }
