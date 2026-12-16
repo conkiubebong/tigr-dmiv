@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  TIGR_REVISION: c9a9b9cae4ece566b7dabbbd504d55db6ae28e4b
+  TIGR_REVISION: 2578d173d6235d390bf06f7117e1c1eb26ef6cc1
 
 jobs:
   build:
@@ -65,6 +65,8 @@ jobs:
             $candidate = Join-Path $build.FullName 'daomai.exe'
             & $seed build cli/daomai.tg --no-cache @search -o $candidate
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $null = New-Item -ItemType Directory -Path "$build/rt"
+            Copy-Item -Path 'compiler/rt/*.tg' -Destination "$build/rt"
             $digest = (Get-FileHash $candidate).Hash
             if ($digest -eq $previous) { break }
             $seed = $candidate
@@ -177,7 +179,7 @@ jobs:
             target: linux-x64
           - runner: macos-15-intel
             target: macos-x64
-          - runner: macos-15
+          - runner: macos-26
             target: macos-arm64
     runs-on: ${{ matrix.runner }}
     steps:
