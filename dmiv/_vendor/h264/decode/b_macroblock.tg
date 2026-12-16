@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Macroblock prediction syntax for frame-only B slices (H.264 7.3.5)."""
+
+from dmiv._vendor.h264.bitstream.reader import br_se, br_te, br_ue
+from dmiv._vendor.h264.decode.b_prediction import b_direct, mc_b_partition
+from dmiv._vendor.h264.decode.inter_prediction import mv_predict_grid, mv_store_grid, pack_motion
+from dmiv._vendor.h264.decode.state import H264Decoder, H264_ERR_BITSTREAM, H264_ERR_MISSING_REF, MB_B, set_error
+
+# Two direction masks per pair in Table 7-14, with List0 = 1 and List1 = 2.
+_B_PAIR_DIRECTIONS: list[int] = [5, 10, 9, 6, 13, 14, 7, 11, 15]
+# Direction and dimensions in Table 7-18, in 4x4 block units.
+_B_SUB_DIRECTIONS: list[int] = [0, 1, 2, 3, 1, 1, 2, 2, 3, 3, 1, 2, 3]
+_B_SUB_WIDTHS: list[int] = [2, 2, 2, 2, 2, 1, 2, 1, 2, 1, 1, 1, 1]
+_B_SUB_HEIGHTS: list[int] = [2, 2, 2, 2, 1, 2, 1, 2, 1, 2, 1, 1, 1]
+
+
+def _b_parts(parts: list[int], ox: int, oy: int, width: int, height: int,
+             w4: int, h4: int, directions: int, mode: int, group: int) -> None:
+    # Pack the plan so all 16 possible partitions fit in a reusable word list.
+    header = (w4 << 4) | (h4 << 7) | (directions << 10) | (mode << 12) | (group << 15)
+    by = oy
+    while by < oy + height:
+        bx = ox
+        while bx < ox + width:
+            parts.append(header | bx | (by << 2))
+            bx += w4
+        by += h4
+
+
+def _plan_b(d: H264Decoder, mbt: int) -> int:
+    parts = d.frames.control.bidirectional.parts
+    parts.resize(0)
+    direct_size = 2 if d.parameters.sps.direct_8x8 != 0 else 1
+    if mbt == 0:
+        _b_parts(parts, 0, 0, 4, 4, direct_size, direct_size, 0, 0, 0)
+    elif mbt <= 3:
+        _b_parts(parts, 0, 0, 4, 4, 4, 4, mbt, 0, 0)
+    elif mbt < 22:
+        directions = _B_PAIR_DIRECTIONS[(mbt - 4) >> 1]
+        if (mbt & 1) == 0:
+            _b_parts(parts, 0, 0, 4, 2, 4, 2, directions & 3, 1, 0)
+            _b_parts(parts, 0, 2, 4, 2, 4, 2, directions >> 2, 2, 1)
+        else:
+            _b_parts(parts, 0, 0, 2, 4, 2, 4, directions & 3, 3, 0)
+            _b_parts(parts, 2, 0, 2, 4, 2, 4, directions >> 2, 4, 1)
+    else:
+        for group in range(4):
+            sub = br_ue(d.br)
+            if d.br.err != 0 or sub > 12:
+                return set_error(d, H264_ERR_BITSTREAM, "invalid B sub_mb_type at macroblock " + str(d.cursor.mb_addr))
+            bx = (group & 1) * 2
+            by = (group >> 1) * 2
+            w4 = direct_size if sub == 0 else _B_SUB_WIDTHS[sub]
+            h4 = direct_size if sub == 0 else _B_SUB_HEIGHTS[sub]
+            _b_parts(parts, bx, by, 2, 2, w4, h4, _B_SUB_DIRECTIONS[sub], 0, group)
+    return 0
+
+
+def _read_b_refs(d: H264Decoder, list_index: int, active: int) -> int:
+    b = d.frames.control.bidirectional
+    bit = 1 << list_index
+    previous_group = -1
+    for i in range(len(b.parts)):
+        part = b.parts[i]
+        group = part >> 15
+        if group != previous_group:
+            ref = 0
+            if active > 1 and ((part >> 10) & bit) != 0:
+                ref = br_te(d.br, active - 1)
+                if d.br.err != 0 or ref >= active:
+                    return set_error(d, H264_ERR_BITSTREAM, "invalid B reference index at macroblock " + str(d.cursor.mb_addr))
+            b.part_refs[list_index * 4 + group] = ref
+            previous_group = group
+    return 0
+
+
+def _read_b_vectors(d: H264Decoder, list_index: int, grid: list[int], refs: list[int], origin: int) -> int:
+    b = d.frames.control.bidirectional
+    bit = 1 << list_index
+    d.cursor.mvmask = 0
+    for i in range(len(b.parts)):
+        part = b.parts[i]
+        bx = part & 3
+        by = (part >> 2) & 3
+        w4 = (part >> 4) & 7
+        h4 = (part >> 7) & 7
+        directions = (part >> 10) & 3
+        record = 0
+        if (directions & bit) != 0:
+            ref = b.part_refs[list_index * 4 + (part >> 15)]
+            slot = refs[ref]
+            if slot < 0:
+                return set_error(d, H264_ERR_MISSING_REF, "B reference index has no picture at macroblock " + str(d.cursor.mb_addr))
+            dx = br_se(d.br)
+            dy = br_se(d.br)
+            mv_predict_grid(d, grid, bx, by, w4, ref, (part >> 12) & 7)
+            mx = d.cursor.pmx + dx
+            my = d.cursor.pmy + dy
+            if d.br.err != 0 or mx < -16384 or mx > 16383 or my < -16384 or my > 16383:
+                return set_error(d, H264_ERR_BITSTREAM, "invalid B motion vector at macroblock " + str(d.cursor.mb_addr))
+            record = pack_motion(ref, slot, mx, my)
+        elif directions == 0:
+            record = grid[origin + by * d.cursor.b4w + bx]
+        mv_store_grid(d, grid, bx, by, w4, h4, record)
+    return 0
+
+
+def decode_b_inter(d: H264Decoder, mbt: int) -> int:
+    """Decode the predictions in a B inter or skip macroblock."""
+    d.blocks.mb_kind[d.cursor.mb_addr] = MB_B
+    rc = _plan_b(d, mbt)
+    if rc < 0:
+        return rc
+    b = d.frames.control.bidirectional
+    b.part_refs.resize(8)
+    if mbt != 0:
+        rc = _read_b_refs(d, 0, d.parameters.sh.num_ref_idx_active)
+        if rc < 0:
+            return rc
+        rc = _read_b_refs(d, 1, d.parameters.sh.num_ref_idx_l1_active)
+        if rc < 0:
+            return rc
+    for i in range(len(b.parts)):
+        part = b.parts[i]
+        if ((part >> 10) & 3) == 0:
+            rc = b_direct(d, part & 3, (part >> 2) & 3, (part >> 4) & 7, (part >> 7) & 7)
+            if rc < 0:
+                return rc
+    origin = d.cursor.mb_y * 4 * d.cursor.b4w + d.cursor.mb_x * 4
+    if mbt != 0:
+        rc = _read_b_vectors(d, 0, d.blocks.neighbours.motion, d.frames.ref_list, origin)
+        if rc < 0:
+            return rc
+        rc = _read_b_vectors(d, 1, b.motion, b.refs, origin)
+        if rc < 0:
+            return rc
+    for i in range(len(b.parts)):
+        part = b.parts[i]
+        bx = part & 3
+        by = (part >> 2) & 3
+        at = origin + by * d.cursor.b4w + bx
+        mc_b_partition(d, bx, by, (part >> 4) & 7, (part >> 7) & 7,
+                       d.blocks.neighbours.motion[at], b.motion[at])
+    return 0

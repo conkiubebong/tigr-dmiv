@@ -54,6 +54,7 @@ MB_I16x16: int = 2
 MB_IPCM: int = 3
 MB_P: int = 4
 MB_PSKIP: int = 5
+MB_B: int = 6
 
 # --- reference slot states --------------------------------------------------
 SLOT_FREE: int = 0
@@ -203,7 +204,7 @@ class _SliceOperations:
 
 class SliceHdr:
     first_mb: int
-    slice_type: int             # 0 = P, 2 = I (after % 5)
+    slice_type: int             # 0 = P, 1 = B, 2 = I (after % 5)
     pps_id: int
     frame_num: int
     idr_pic_id: int
@@ -213,6 +214,8 @@ class SliceHdr:
     delta_poc1: int
     redundant_pic_cnt: int
     num_ref_idx_active: int
+    num_ref_idx_l1_active: int
+    direct_spatial: bool
     cabac_init_idc: int
     qp_delta: int
     disable_deblock: int        # disable_deblocking_filter_idc
@@ -222,8 +225,11 @@ class SliceHdr:
     long_term_reference_flag: int
     adaptive_marking: int
     nmod: int                   # reference list modification operations
+    nmod_l1: int
     nmmco: int                  # memory management control operations
     weighted_l0: int            # at least one non-identity prediction map
+    weight_denom_y: int
+    weight_denom_c: int
 
     def __init__(self) -> None:
         self.first_mb = 0
@@ -237,6 +243,8 @@ class SliceHdr:
         self.delta_poc1 = 0
         self.redundant_pic_cnt = 0
         self.num_ref_idx_active = 1
+        self.num_ref_idx_l1_active = 1
+        self.direct_spatial = False
         self.cabac_init_idc = -1
         self.qp_delta = 0
         self.disable_deblock = 0
@@ -246,8 +254,11 @@ class SliceHdr:
         self.long_term_reference_flag = 0
         self.adaptive_marking = 0
         self.nmod = 0
+        self.nmod_l1 = 0
         self.nmmco = 0
         self.weighted_l0 = 0
+        self.weight_denom_y = 0
+        self.weight_denom_c = 0
 
 
 class _BlockNeighbours:
@@ -287,13 +298,45 @@ class _ParameterSets:
         self.operations = _SliceOperations()
 
 
+class _ColocatedMotion:
+    records: list[list[int]]
+    identities: list[int]
+    original_refs: list[int]
+
+    def __init__(self) -> None:
+        self.records = []
+        self.identities = []
+        self.original_refs = []
+
+
+class _Bidirectional:
+    refs: list[int]
+    motion: list[int]
+    weights: list[int]
+    pixels: list[int]
+    parts: list[int]
+    part_refs: list[int]
+    history: _ColocatedMotion
+
+    def __init__(self) -> None:
+        self.refs = []
+        self.motion = []
+        self.weights = []
+        self.pixels = []
+        self.parts = []
+        self.part_refs = []
+        self.history = _ColocatedMotion()
+
+
 class _PictureControl:
     marking: list[int]
     pending: list[int]          # per-slot display records
+    bidirectional: _Bidirectional
 
     def __init__(self) -> None:
         self.marking = []
         self.pending = []
+        self.bidirectional = _Bidirectional()
 
 
 class _ReferencePictures:
@@ -458,6 +501,7 @@ class _DecodeCursor:
     pictures: int               # pictures completed so far
     dropped: int                # pictures abandoned because of errors or missing slices
     cur_has_p: int
+    cur_has_b: bool
     skip_before_picture: int
     common_skip_ref: int        # -2 before the first P slice, -1 for mixed or missing references
     st_i4: int
@@ -549,6 +593,7 @@ class _DecodeCursor:
         self.pictures = 0
         self.dropped = 0
         self.cur_has_p = 0
+        self.cur_has_b = False
         self.skip_before_picture = 0
         self.common_skip_ref = -2
         self.st_i4 = 0

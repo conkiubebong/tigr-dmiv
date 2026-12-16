@@ -381,7 +381,7 @@ def parse_pps(r: BitReader, p: Pps) -> int:
     p.redundant_pic_cnt_present = br_bit(r)
     if r.err != 0:
         return H264_ERR_BITSTREAM
-    if p.num_ref_idx_l0_default > 32 or p.num_ref_idx_l1_default > 32:
+    if p.num_ref_idx_l0_default > 32 or p.num_ref_idx_l1_default > 32 or p.weighted_bipred_idc == 3:
         return H264_ERR_BITSTREAM
     if p.pic_init_qp < 0 or p.pic_init_qp > 51:
         return H264_ERR_BITSTREAM
@@ -499,6 +499,53 @@ def _parse_p_weights(d: H264Decoder) -> int:
     return 0
 
 
+def _parse_b_weights(d: H264Decoder) -> int:
+    yd = br_ue(d.br)
+    cd = br_ue(d.br)
+    if d.br.err != 0 or yd > 7 or cd > 7:
+        return set_error(d, H264_ERR_BITSTREAM, "invalid prediction weight denominator")
+    d.parameters.sh.weight_denom_y = yd
+    d.parameters.sh.weight_denom_c = cd
+    weights = d.frames.control.bidirectional.weights
+    weights.resize(2 * 16 * 6)
+    for list_id in range(2):
+        count = d.parameters.sh.num_ref_idx_active if list_id == 0 else d.parameters.sh.num_ref_idx_l1_active
+        for ref in range(count):
+            start = (list_id * 16 + ref) * 6
+            luma = br_bit(d.br) != 0
+            for plane in range(3):
+                if plane == 1:
+                    luma = br_bit(d.br) != 0
+                weight = (1 << yd) if plane == 0 else (1 << cd)
+                offset = 0
+                if luma:
+                    weight = br_se(d.br)
+                    offset = br_se(d.br)
+                    if weight < -128 or weight > 127 or offset < -128 or offset > 127:
+                        return set_error(d, H264_ERR_BITSTREAM, "invalid B prediction weight or offset")
+                weights[start + 2 * plane] = weight
+                weights[start + 2 * plane + 1] = offset
+    if d.br.err != 0:
+        return set_error(d, H264_ERR_BITSTREAM, "B prediction weight table truncated")
+    return 0
+
+
+def _read_list_modifications(d: H264Decoder) -> int:
+    if br_bit(d.br) == 0:
+        return 0
+    count = 0
+    while True:
+        idc = br_ue(d.br)
+        if idc == 3:
+            return count
+        if idc > 3 or d.br.err != 0 or count > 66:
+            return set_error(d, H264_ERR_BITSTREAM, "slice header: bad ref_pic_list_modification")
+        v = br_ue(d.br)
+        d.parameters.operations.mod_idc.append(idc)
+        d.parameters.operations.mod_val.append(v)
+        count += 1
+
+
 def parse_slice_header(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
     """Parse the slice header at d.br into d.parameters.sh, loading the PPS and SPS it
     refers to into d.parameters.pps / d.parameters.sps. Returns 0 or a negative error (set_error)."""
@@ -520,8 +567,8 @@ def parse_slice_header(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
         return set_unsupported(d, d.parameters.sps.unsup, unsup_name(d.parameters.sps.unsup) + " [SPS, profile_idc=" + str(d.parameters.sps.profile_idc) + "]")
     if d.parameters.pps.unsup != UNSUP_NONE:
         return set_unsupported(d, d.parameters.pps.unsup, unsup_name(d.parameters.pps.unsup) + " [PPS, profile_idc=" + str(d.parameters.sps.profile_idc) + "]")
-    if st == 1:
-        return set_unsupported(d, UNSUP_B_SLICE, "B slices (slice_type=1)")
+    if st == 1 and d.parameters.pps.entropy_coding_mode != 0:
+        return set_unsupported(d, UNSUP_B_SLICE, "CABAC B slices (slice_type=1)")
     if st == 3 or st == 4:
         return set_unsupported(d, UNSUP_SP_SI, "SP/SI slices (slice_type=" + str(st) + ")")
     d.parameters.sh.first_mb = sh_first_mb
@@ -549,27 +596,38 @@ def parse_slice_header(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
     if d.parameters.pps.redundant_pic_cnt_present == 1:
         d.parameters.sh.redundant_pic_cnt = br_ue(d.br)
     d.parameters.sh.num_ref_idx_active = d.parameters.pps.num_ref_idx_l0_default
+    d.parameters.sh.num_ref_idx_l1_active = d.parameters.pps.num_ref_idx_l1_default
+    d.parameters.sh.direct_spatial = False
     d.parameters.sh.weighted_l0 = 0
     d.parameters.sh.nmod = 0
+    d.parameters.sh.nmod_l1 = 0
     d.parameters.operations.mod_idc = []
     d.parameters.operations.mod_val = []
-    if st == 0:
+    if st == 0 or st == 1:
+        if st == 1:
+            d.parameters.sh.direct_spatial = br_bit(d.br) != 0
         if br_bit(d.br) == 1:
             d.parameters.sh.num_ref_idx_active = br_ue(d.br) + 1
+            if st == 1:
+                d.parameters.sh.num_ref_idx_l1_active = br_ue(d.br) + 1
         if d.parameters.sh.num_ref_idx_active > 16:
             return set_error(d, H264_ERR_BITSTREAM, "slice header: num_ref_idx_l0_active_minus1 > 15 in a frame")
-        if br_bit(d.br) == 1:
-            while True:
-                idc = br_ue(d.br)
-                if idc == 3:
-                    break
-                if idc > 3 or d.br.err != 0 or d.parameters.sh.nmod > 66:
-                    return set_error(d, H264_ERR_BITSTREAM, "slice header: bad ref_pic_list_modification")
-                v = br_ue(d.br)
-                d.parameters.operations.mod_idc.append(idc)
-                d.parameters.operations.mod_val.append(v)
-                d.parameters.sh.nmod = d.parameters.sh.nmod + 1
-        if d.parameters.pps.weighted_pred == 1:
+        nmod = _read_list_modifications(d)
+        if nmod < 0:
+            return nmod
+        d.parameters.sh.nmod = nmod
+        if st == 1:
+            if d.parameters.sh.num_ref_idx_l1_active > 16:
+                return set_error(d, H264_ERR_BITSTREAM, "slice header: num_ref_idx_l1_active_minus1 > 15 in a frame")
+            nmod = _read_list_modifications(d)
+            if nmod < 0:
+                return nmod
+            d.parameters.sh.nmod_l1 = nmod
+            if d.parameters.pps.weighted_bipred_idc == 1:
+                weighted: int = _parse_b_weights(d)
+                if weighted < 0:
+                    return weighted
+        elif d.parameters.pps.weighted_pred == 1:
             weighted: int = _parse_p_weights(d)
             if weighted < 0:
                 return weighted

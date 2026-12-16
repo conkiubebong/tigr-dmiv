@@ -11,8 +11,8 @@ intermediate filter values and motion vectors retain their integer precision.
 Deblocking checks only the outer edges of P_Skip macroblocks. It can skip an
 entire all-skip picture when its slices use one common reference picture.
 
-The progressive I/P decoder retains short- and long-term references in the same
-pool of frame slots. It initializes and modifies List0 per slice and applies
+The progressive decoder retains short- and long-term references in the same
+pool of frame slots. It initializes and modifies reference lists per slice and applies
 adaptive marking after reconstruction. Marking supports IDR long-term
 assignment, MMCO 1â€“6, frame-number wrap and sliding-window eviction of
 short-term references. Invalid indices, missing pictures, conflicting
@@ -39,3 +39,13 @@ eviction can release a reference while retaining its pending output. The
 decoder uses the SPS reorder bound, keeps the zero-delay path when the bound
 is zero, and drains at sequence changes and end of input. MMCO 5 starts a
 new output epoch. IDR pictures honor the flag to discard prior pending output.
+
+CAVLC B slices build two lists from picture order count and apply each list's
+modifications independently. Direct prediction retains one preferred motion
+record per 4×4 block for reference pictures. A picture identity resolves
+co-located references after the frame store has reused a slot. The same
+interpolation serves P prediction and both B lists. Biprediction uses 384 bytes
+of sample scratch, with rounded averaging four samples at a time when the
+weights are equal and have no offset. Deblocking matches reference pictures and
+their vectors in either list order.
+[ITU-T H.264 clauses 8.2.4, 8.4 and 8.7](https://www.itu.int/rec/T-REC-H.264-202408-I/en)

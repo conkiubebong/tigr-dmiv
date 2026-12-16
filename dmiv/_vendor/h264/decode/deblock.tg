@@ -10,7 +10,7 @@
 # (8.7), luma and chroma independently.
 
 import mem
-from dmiv._vendor.h264.decode.state import H264Decoder, MB_I4x4, MB_I16x16, MB_IPCM, MB_P, MB_PSKIP
+from dmiv._vendor.h264.decode.state import H264Decoder, MB_I4x4, MB_I16x16, MB_IPCM, MB_P, MB_PSKIP, MB_B
 from dmiv._vendor.h264.decode.inter_prediction import motion_x, motion_y, motion_slot
 from dmiv._vendor.h264.entropy.tables import DB_ALPHA, DB_BETA, DB_TC0_1, DB_TC0_2, DB_TC0_3, CHROMA_QP
 
@@ -180,6 +180,31 @@ def bs_inner(d: H264Decoder, g: int, p: int) -> int:
         return 1
     return 0
 
+def _motion_close(a: int, b: int) -> bool:
+    if a == b:
+        return True
+    return (motion_slot(a) == motion_slot(b) and
+            -4 < motion_x(a) - motion_x(b) < 4 and -4 < motion_y(a) - motion_y(b) < 4)
+
+
+def _bs_inter(d: H264Decoder, g: int, p: int, current_b: bool, prior_b: bool) -> int:
+    if not current_b and not prior_b:
+        return bs_inner(d, g, p)
+    if d.blocks.neighbours.nz_y[g] != 0 or d.blocks.neighbours.nz_y[p] != 0:
+        return 2
+    grid = d.frames.control.bidirectional.motion
+    a0 = d.blocks.neighbours.motion[g]
+    b0 = d.blocks.neighbours.motion[p]
+    a1 = grid[g] if current_b else 0
+    b1 = grid[p] if prior_b else 0
+    # Match the pictures and vectors in either list order (8.7.2.2).
+    if _motion_close(a0, b0) and _motion_close(a1, b1):
+        return 0
+    if _motion_close(a0, b1) and _motion_close(a1, b0):
+        return 0
+    return 1
+
+
 def deblock_mb(d: H264Decoder, mb: int):
     sl = d.blocks.mb_slice[mb]
     disable = d.blocks.sl_disable[sl]
@@ -201,12 +226,19 @@ def deblock_mb(d: H264Decoder, mb: int):
     off_b = d.blocks.sl_beta[sl] * 2
     gbase = (mby * 4) * d.cursor.b4w + mbx * 4
     # --- boundary strengths ---
+    current_b = kind == MB_B
     left_intra = False
     top_intra = False
+    left_b = False
+    top_b = False
     if filter_left:
-        left_intra = d.blocks.mb_kind[mb - 1] < MB_P
+        left_kind = d.blocks.mb_kind[mb - 1]
+        left_intra = left_kind < MB_P
+        left_b = left_kind == MB_B
     if filter_top:
-        top_intra = d.blocks.mb_kind[mb - d.cursor.mbw] < MB_P
+        top_kind = d.blocks.mb_kind[mb - d.cursor.mbw]
+        top_intra = top_kind < MB_P
+        top_b = top_kind == MB_B
     # A P_Skip macroblock has no coefficients and a single motion vector and
     # reference, so only its outer edges can have nonzero strength.
     edges: int = 1 if kind == MB_PSKIP else 4
@@ -222,12 +254,12 @@ def deblock_mb(d: H264Decoder, mb: int):
                         bs = 4
                     else:
                         g = gbase + s * d.cursor.b4w
-                        bs = bs_inner(d, g, g - 1)
+                        bs = _bs_inter(d, g, g - 1, current_b, left_b)
             elif intra:
                 bs = 3
             else:
                 g = gbase + s * d.cursor.b4w + e
-                bs = bs_inner(d, g, g - 1)
+                bs = _bs_inter(d, g, g - 1, current_b, current_b)
             d.scratch.bs_v[e * 4 + s] = bs
             # horizontal edge e (y = 4e), columns 4s..4s+3
             bs = 0
@@ -237,12 +269,12 @@ def deblock_mb(d: H264Decoder, mb: int):
                         bs = 4
                     else:
                         g = gbase + s
-                        bs = bs_inner(d, g, g - d.cursor.b4w)
+                        bs = _bs_inter(d, g, g - d.cursor.b4w, current_b, top_b)
             elif intra:
                 bs = 3
             else:
                 g = gbase + e * d.cursor.b4w + s
-                bs = bs_inner(d, g, g - d.cursor.b4w)
+                bs = _bs_inter(d, g, g - d.cursor.b4w, current_b, current_b)
             d.scratch.bs_h[e * 4 + s] = bs
             s = s + 1
         e = e + 1

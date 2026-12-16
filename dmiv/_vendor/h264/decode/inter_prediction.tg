@@ -21,7 +21,7 @@ def motion_x(record: int) -> int:
 def motion_y(record: int) -> int:
     return (((record >> 16) & 65535) ^ 32768) - 32768
 
-def _motion_ref(record: int) -> int:
+def motion_ref(record: int) -> int:
     return ((record >> 32) & 31) - 1
 
 def motion_slot(record: int) -> int:
@@ -41,6 +41,10 @@ def median3(a: int, b: int, c: int) -> int:
     return b
 
 def mv_predict(d: H264Decoder, bx: int, by: int, w4: int, ref: int, mode: int):
+    mv_predict_grid(d, d.blocks.neighbours.motion, bx, by, w4, ref, mode)
+
+
+def mv_predict_grid(d: H264Decoder, grid: list[int], bx: int, by: int, w4: int, ref: int, mode: int):
     """Motion vector prediction for the partition whose top-left 4x4 block
     is (bx, by) inside the current macroblock and which is w4 blocks wide.
     mode: 0 median; 1 = 16x8 upper (prefer B); 2 = 16x8 lower (prefer A);
@@ -53,8 +57,8 @@ def mv_predict(d: H264Decoder, bx: int, by: int, w4: int, ref: int, mode: int):
     ay = 0
     if bx > 0 or d.cursor.avail_a != 0:
         avail_a = 1
-        motion_a: int = d.blocks.neighbours.motion[g - 1]
-        ref_a = _motion_ref(motion_a)
+        motion_a: int = grid[g - 1]
+        ref_a = motion_ref(motion_a)
         ax = motion_x(motion_a)
         ay = motion_y(motion_a)
     avail_b = 0
@@ -63,8 +67,8 @@ def mv_predict(d: H264Decoder, bx: int, by: int, w4: int, ref: int, mode: int):
     byv = 0
     if by > 0 or d.cursor.avail_b != 0:
         avail_b = 1
-        motion_b: int = d.blocks.neighbours.motion[g - d.cursor.b4w]
-        ref_b = _motion_ref(motion_b)
+        motion_b: int = grid[g - d.cursor.b4w]
+        ref_b = motion_ref(motion_b)
         bxv = motion_x(motion_b)
         byv = motion_y(motion_b)
     # C, replaced by D when C is not available (6.4.11.7)
@@ -94,8 +98,8 @@ def mv_predict(d: H264Decoder, bx: int, by: int, w4: int, ref: int, mode: int):
         avail_c = avail_d
         c_offset = -1
     if avail_c != 0:
-        motion_c: int = d.blocks.neighbours.motion[g - d.cursor.b4w + c_offset]
-        ref_c = _motion_ref(motion_c)
+        motion_c: int = grid[g - d.cursor.b4w + c_offset]
+        ref_c = motion_ref(motion_c)
         cxv = motion_x(motion_c)
         cyv = motion_y(motion_c)
     if mode == 1 and ref_b == ref:
@@ -154,8 +158,14 @@ def mv_predict_skip(d: H264Decoder):
 def mv_store(d: H264Decoder, bx: int, by: int, w4: int, h4: int, ref: int, slot: int, mx: int, my: int):
     """Record the motion of a partition in the grids and mark its blocks as
     decoded in d.cursor.mvmask."""
-    record: int = (mx & 65535) | ((my & 65535) << 16) | ((ref + 1) << 32) | ((slot + 1) << 37)
-    grid: list[int] = d.blocks.neighbours.motion
+    mv_store_grid(d, d.blocks.neighbours.motion, bx, by, w4, h4, pack_motion(ref, slot, mx, my))
+
+
+def pack_motion(ref: int, slot: int, mx: int, my: int) -> int:
+    return (mx & 65535) | ((my & 65535) << 16) | ((ref + 1) << 32) | ((slot + 1) << 37)
+
+
+def mv_store_grid(d: H264Decoder, grid: list[int], bx: int, by: int, w4: int, h4: int, record: int):
     stride: int = d.cursor.b4w
     start: int = (d.cursor.mb_y * 4 + by) * stride + d.cursor.mb_x * 4 + bx
     if w4 == 4:
@@ -257,27 +267,27 @@ def mc_fetch_patch(pool: int, sbase: int, pw_pic: int, ph_pic: int, x0: int, y0:
             i = i + 1
         j = j + 1
 
-def mc_copy_within(pool: int, sb: int, db: int, stride: int, w: int, h: int):
-    """Copy a w x h block between two pictures of the same pool."""
-    source: i64 = i64(pool + sb)
-    target: i64 = i64(pool + db)
-    step: i64 = i64(stride)
+def mc_copy_block(src: int, dst: int, ss: int, ds: int, w: int, h: int):
+    """Copy a w x h block between planes with independent strides."""
+    source: i64 = i64(src)
+    target: i64 = i64(dst)
+    src_step: i64 = i64(ss)
+    dst_step: i64 = i64(ds)
     if w == 16:
         for _ in range(h):
             mem.write_i64(int(target), mem.read_i64(int(source)))
             mem.write_i64(int(target.wrapping_add(i64(8))), mem.read_i64(int(source.wrapping_add(i64(8)))))
-            source = source.wrapping_add(step)
-            target = target.wrapping_add(step)
+            source = source.wrapping_add(src_step)
+            target = target.wrapping_add(dst_step)
         return
     if w == 8:
         for _ in range(h):
             mem.write_i64(int(target), mem.read_i64(int(source)))
-            source = source.wrapping_add(step)
-            target = target.wrapping_add(step)
+            source = source.wrapping_add(src_step)
+            target = target.wrapping_add(dst_step)
         return
     for y in range(h):
-        row: int = pool + y * stride
-        mem.copy(row + db, row + sb, w)
+        mem.copy(dst + y * ds, src + y * ss, w)
 
 # Fused fractional-sample kernels. Each writes the final prediction straight
 # into the current picture; the "avg" forms average the filtered sample with
@@ -513,12 +523,11 @@ def mc_hmid(src: int, sb: int, ss: int, mid: list[int], w: int, h: int):
             x = x + 1
         r = r + 1
 
-def mc_luma_frac(d: H264Decoder, src: int, g0: int, ss: int, db: int, w: int, h: int, fx: int, fy: int):
+def mc_luma_frac(d: H264Decoder, src: int, g0: int, ss: int, dst: int, ds: int, w: int, h: int, fx: int, fy: int):
     """Quarter-sample luma prediction (fx, fy in 0..3, not both 0) of the
     w x h block whose integer-position sample is src[g0] (row stride ss),
-    written to the current picture at byte offset db in pool_y."""
-    dst = d.cursor.pool_y
-    ds = d.cursor.width
+    written to dst (row stride ds)."""
+    db = 0
     if fy == 0:
         if fx == 2:
             mcf_h_put(src, g0, ss, dst, db, ds, w, h)
@@ -542,7 +551,7 @@ def mc_luma_frac(d: H264Decoder, src: int, g0: int, ss: int, db: int, w: int, h:
         mc_filt_h(src, g0 + (fy >> 1) * ss, ss, d.cursor.ta, w, h)
         mcf_v_avg_tmp(src, g0 + (fx >> 1), ss, d.cursor.ta, dst, db, ds, w, h)
 
-def mc_luma(d: H264Decoder, slot: int, x0: int, y0: int, w: int, h: int, mx: int, my: int):
+def mc_luma(d: H264Decoder, slot: int, x0: int, y0: int, w: int, h: int, mx: int, my: int, dst: int, ds: int):
     """Predict the w x h luma block at (x0, y0) of the current picture from
     reference slot `slot` with motion vector (mx, my) in quarter samples."""
     pw = d.cursor.width
@@ -552,38 +561,35 @@ def mc_luma(d: H264Decoder, slot: int, x0: int, y0: int, w: int, h: int, mx: int
     ix = x0 + (mx >> 2)
     iy = y0 + (my >> 2)
     sbase = slot * d.cursor.ysize
-    dst = d.cursor.cur_y + y0 * pw + x0
     if fx == 0 and fy == 0:
         if ix >= 0 and iy >= 0 and ix + w <= pw and iy + h <= ph:
-            mc_copy_within(d.cursor.pool_y, sbase + iy * pw + ix, dst, pw, w, h)
+            mc_copy_block(d.cursor.pool_y + sbase + iy * pw + ix, dst, pw, ds, w, h)
         else:
             mc_fetch_patch(d.cursor.pool_y, sbase, pw, ph, ix, iy, d.cursor.patch, w, h)
-            mc_put(d.cursor.pool_y, dst, pw, d.cursor.patch, w, h)
+            mc_put(dst, 0, ds, d.cursor.patch, w, h)
         return
     d.cursor.st_frac_mv = d.cursor.st_frac_mv + 1
     inside = ix >= 2 and iy >= 2 and ix + w + 3 <= pw and iy + h + 3 <= ph
     if inside:
-        mc_luma_frac(d, d.cursor.pool_y, sbase + iy * pw + ix, pw, dst, w, h, fx, fy)
+        mc_luma_frac(d, d.cursor.pool_y, sbase + iy * pw + ix, pw, dst, ds, w, h, fx, fy)
     else:
         qw = w + 5
         mc_fetch_patch(d.cursor.pool_y, sbase, pw, ph, ix - 2, iy - 2, d.cursor.patch, qw, h + 5)
-        mc_luma_frac(d, d.cursor.patch, 2 * qw + 2, qw, dst, w, h, fx, fy)
+        mc_luma_frac(d, d.cursor.patch, 2 * qw + 2, qw, dst, ds, w, h, fx, fy)
 
 # ---------------------------------------------------------------------------
 # Chroma interpolation (4:2:0: the luma vector is in units of 1/8 chroma
 # sample)
 # ---------------------------------------------------------------------------
 
-def mc_chroma_plane(pool: int, sbase: int, dbase: int, cw: int, ch: int, x0: int, y0: int, w: int, h: int, mx: int, my: int):
-    """Predict the w x h chroma block at (x0, y0) of the picture at
-    pool[dbase] from the picture at pool[sbase]."""
+def mc_chroma_plane(pool: int, sbase: int, cw: int, ch: int, x0: int, y0: int, w: int, h: int, mx: int, my: int, dst: int, ds: int):
+    """Predict one chroma block from pool[sbase] into the destination plane."""
     fx = mx & 7
     fy = my & 7
     ix = x0 + (mx >> 3)
     iy = y0 + (my >> 3)
-    dst = dbase + y0 * cw + x0
     if fx == 0 and fy == 0 and ix >= 0 and iy >= 0 and ix + w <= cw and iy + h <= ch:
-        mc_copy_within(pool, sbase + iy * cw + ix, dst, cw, w, h)
+        mc_copy_block(pool + sbase + iy * cw + ix, dst, cw, ds, w, h)
         return
     wa = (8 - fx) * (8 - fy)
     wb = fx * (8 - fy)
@@ -593,11 +599,11 @@ def mc_chroma_plane(pool: int, sbase: int, dbase: int, cw: int, ch: int, x0: int
         y = 0
         while y < h:
             s = sbase + (iy + y) * cw + ix
-            t = dst + y * cw
+            t = dst + y * ds
             x = 0
             while x < w:
                 q = s + x
-                mem.write_u8(pool + (t + x), (wa * mem.read_u8(pool + q) + wb * mem.read_u8(pool + (q + 1)) + wc * mem.read_u8(pool + (q + cw)) + wd * mem.read_u8(pool + (q + cw + 1)) + 32) >> 6)
+                mem.write_u8(t + x, (wa * mem.read_u8(pool + q) + wb * mem.read_u8(pool + (q + 1)) + wc * mem.read_u8(pool + (q + cw)) + wd * mem.read_u8(pool + (q + cw + 1)) + 32) >> 6)
                 x = x + 1
             y = y + 1
         return
@@ -615,7 +621,7 @@ def mc_chroma_plane(pool: int, sbase: int, dbase: int, cw: int, ch: int, x0: int
             yb = ch - 1
         ra = sbase + ya * cw
         rb = sbase + yb * cw
-        t = dst + y * cw
+        t = dst + y * ds
         x = 0
         while x < w:
             xa = ix + x
@@ -628,7 +634,7 @@ def mc_chroma_plane(pool: int, sbase: int, dbase: int, cw: int, ch: int, x0: int
                 xb = 0
             elif xb >= cw:
                 xb = cw - 1
-            mem.write_u8(pool + (t + x), (wa * mem.read_u8(pool + (ra + xa)) + wb * mem.read_u8(pool + (ra + xb)) + wc * mem.read_u8(pool + (rb + xa)) + wd * mem.read_u8(pool + (rb + xb)) + 32) >> 6)
+            mem.write_u8(t + x, (wa * mem.read_u8(pool + (ra + xa)) + wb * mem.read_u8(pool + (ra + xb)) + wc * mem.read_u8(pool + (rb + xa)) + wd * mem.read_u8(pool + (rb + xb)) + 32) >> 6)
             x = x + 1
         y = y + 1
 
@@ -669,16 +675,34 @@ def _weight_partition(d: H264Decoder, ref: int, x: int, y: int, w: int, h: int) 
         mc_weighted_rows(cr, cr, d.cursor.cwidth, w >> 1, h >> 1, table + 512)
 
 
-def mc_partition(d: H264Decoder, bx: int, by: int, w4: int, h4: int, ref: int, slot: int, mx: int, my: int):
-    """Luma and chroma prediction of one partition of the current
-    macroblock (position and size in 4x4-block units)."""
+def mc_predict_partition(d: H264Decoder, bx: int, by: int, w4: int, h4: int, slot: int,
+                         mx: int, my: int, temporary: int) -> None:
     lx = d.cursor.mb_x * 16 + bx * 4
     ly = d.cursor.mb_y * 16 + by * 4
-    mc_luma(d, slot, lx, ly, w4 * 4, h4 * 4, mx, my)
-    sb = slot * d.cursor.csize
     cx = lx >> 1
     cy = ly >> 1
-    mc_chroma_plane(d.cursor.pool_u, sb, d.cursor.cur_c, d.cursor.cwidth, d.cursor.cheight, cx, cy, w4 * 2, h4 * 2, mx, my)
-    mc_chroma_plane(d.cursor.pool_v, sb, d.cursor.cur_c, d.cursor.cwidth, d.cursor.cheight, cx, cy, w4 * 2, h4 * 2, mx, my)
+    width = d.cursor.width
+    cw = d.cursor.cwidth
+    c = d.cursor.cur_c + cy * cw + cx
+    luma = d.cursor.pool_y + d.cursor.cur_y + ly * width + lx
+    cb = d.cursor.pool_u + c
+    cr = d.cursor.pool_v + c
+    if temporary != 0:
+        luma = temporary
+        cb = temporary + 256
+        cr = temporary + 320
+        width = 16
+        cw = 8
+    mc_luma(d, slot, lx, ly, w4 * 4, h4 * 4, mx, my, luma, width)
+    sb = slot * d.cursor.csize
+    mc_chroma_plane(d.cursor.pool_u, sb, d.cursor.cwidth, d.cursor.cheight, cx, cy, w4 * 2, h4 * 2, mx, my, cb, cw)
+    mc_chroma_plane(d.cursor.pool_v, sb, d.cursor.cwidth, d.cursor.cheight, cx, cy, w4 * 2, h4 * 2, mx, my, cr, cw)
+
+
+def mc_partition(d: H264Decoder, bx: int, by: int, w4: int, h4: int, ref: int, slot: int, mx: int, my: int):
+    """Luma and chroma prediction of a P partition, with its optional sample map."""
+    mc_predict_partition(d, bx, by, w4, h4, slot, mx, my, 0)
     if d.parameters.sh.weighted_l0 != 0:
+        lx = d.cursor.mb_x * 16 + bx * 4
+        ly = d.cursor.mb_y * 16 + by * 4
         _weight_partition(d, ref, lx, ly, w4 * 4, h4 * 4)

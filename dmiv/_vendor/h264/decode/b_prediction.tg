@@ -1,0 +1,255 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Frame-only B prediction, including spatial and temporal direct motion."""
+
+import mem
+from dmiv._vendor.h264.decode.state import H264Decoder, H264_ERR_MISSING_REF, MB_P, MB_B, SLOT_LONG, set_error
+from dmiv._vendor.h264.decode.inter_prediction import mc_predict_partition, motion_ref, motion_slot, motion_x, motion_y, mv_predict_grid, mv_store_grid, pack_motion
+
+
+def retain_colocated_motion(d: H264Decoder) -> None:
+    # Baseline, including constrained Baseline, cannot supply B slices.
+    if d.parameters.sps.profile_idc == 66 or (d.parameters.sps.constraint_flags & 128) != 0:
+        return
+    history = d.frames.control.bidirectional.history
+    if len(history.records) == 0:
+        for _ in range(d.cursor.nslots):
+            records: list[int] = []
+            history.records.append(records)
+        history.identities.resize(d.cursor.nslots)
+        history.original_refs.resize(d.cursor.nslots * d.cursor.nslots)
+    slot = d.cursor.cur_slot
+    history.identities[slot] = d.cursor.pictures + 1
+    colocated: list[int] = history.records[slot]
+    if d.cursor.cur_has_p == 0 and not d.cursor.cur_has_b:
+        colocated.resize(0)
+        return
+    for i in range(d.cursor.nslots):
+        # A slot may be reused after this picture was decoded. Preserve the
+        # original picture identity instead of matching that slot at use.
+        history.original_refs[slot * d.cursor.nslots + i] = history.identities[i]
+    stride = d.cursor.b4w
+    colocated.resize(d.cursor.mbw * d.cursor.mbh * 16)
+    for mb in range(d.cursor.mbw * d.cursor.mbh):
+        kind = d.blocks.mb_kind[mb]
+        origin = (mb // d.cursor.mbw) * stride * 4 + (mb % d.cursor.mbw) * 4
+        for by in range(4):
+            for bx in range(4):
+                at = origin + by * stride + bx
+                record = 0
+                if kind >= MB_P:
+                    record = d.blocks.neighbours.motion[at]
+                    if record == 0 and kind == MB_B:
+                        record = d.frames.control.bidirectional.motion[at]
+                colocated[at] = record
+
+
+def _spatial_ref(d: H264Decoder, grid: list[int]) -> int:
+    stride = d.cursor.b4w
+    at = d.cursor.mb_y * 4 * stride + d.cursor.mb_x * 4
+    ref = 32
+    if d.cursor.avail_a != 0:
+        a = motion_ref(grid[at - 1])
+        if a >= 0:
+            ref = min(ref, a)
+    if d.cursor.avail_b != 0:
+        b = motion_ref(grid[at - stride])
+        if b >= 0:
+            ref = min(ref, b)
+    c = -1
+    if d.cursor.avail_c != 0:
+        c = motion_ref(grid[at - stride + 4])
+    elif d.cursor.avail_d != 0:
+        c = motion_ref(grid[at - stride - 1])
+    if c >= 0:
+        ref = min(ref, c)
+    return -1 if ref == 32 else ref
+
+
+def _temporal_scale(td: int, tb: int) -> int:
+    # Integer division of the reciprocal is toward zero.
+    absolute = td if td > 0 else 0 - td
+    reciprocal = (16384 + (absolute >> 1)) // absolute
+    if td < 0:
+        reciprocal = 0 - reciprocal
+    return min(1023, max(-1024, (tb * reciprocal + 32) >> 6))
+
+
+def b_direct(d: H264Decoder, bx: int, by: int, w4: int, h4: int) -> int:
+    refs0 = d.frames.ref_list
+    b = d.frames.control.bidirectional
+    col = b.refs[0]
+    if col < 0:
+        return set_error(d, H264_ERR_MISSING_REF, "B direct prediction is missing List1[0]")
+    cx = bx
+    cy = by
+    if d.parameters.sps.direct_8x8 != 0:
+        cx = (bx >> 1) * 3
+        cy = (by >> 1) * 3
+    record = 0
+    history = b.history
+    if len(history.records) != 0:
+        colocated: list[int] = history.records[col]
+        if len(colocated) != 0:
+            grid_at = (d.cursor.mb_y * 4 + cy) * d.cursor.b4w + d.cursor.mb_x * 4 + cx
+            record = colocated[grid_at]
+    rx0 = 0
+    ry0 = 0
+    rx1 = 0
+    ry1 = 0
+    ref0 = 0
+    ref1 = 0
+    if d.parameters.sh.direct_spatial:
+        ref0 = _spatial_ref(d, d.blocks.neighbours.motion)
+        ref1 = _spatial_ref(d, b.motion)
+        if ref0 < 0 and ref1 < 0:
+            ref0 = 0
+            ref1 = 0
+        else:
+            col_zero = (d.frames.slot_state[col] != SLOT_LONG and motion_ref(record) == 0 and
+                        -1 <= motion_x(record) <= 1 and -1 <= motion_y(record) <= 1)
+            if ref0 >= 0 and (ref0 != 0 or not col_zero):
+                mv_predict_grid(d, d.blocks.neighbours.motion, 0, 0, 4, ref0, 0)
+                rx0 = d.cursor.pmx
+                ry0 = d.cursor.pmy
+            if ref1 >= 0 and (ref1 != 0 or not col_zero):
+                mv_predict_grid(d, b.motion, 0, 0, 4, ref1, 0)
+                rx1 = d.cursor.pmx
+                ry1 = d.cursor.pmy
+    elif record != 0:
+        original_slot = motion_slot(record)
+        serial = history.original_refs[col * d.cursor.nslots + original_slot]
+        ref0 = -1
+        for i in range(d.parameters.sh.num_ref_idx_active):
+            slot = refs0[i]
+            if slot >= 0 and history.identities[slot] == serial:
+                ref0 = i
+                break
+        if ref0 < 0:
+            return set_error(d, H264_ERR_MISSING_REF, "B temporal direct prediction is missing the colocated reference")
+        slot = refs0[ref0]
+        poc0 = d.frames.slot_poc[slot]
+        td = min(127, max(-128, d.frames.slot_poc[col] - poc0))
+        scale = 256
+        if td != 0 and d.frames.slot_state[slot] != SLOT_LONG:
+            tb = min(127, max(-128, d.cursor.cur_poc - poc0))
+            scale = _temporal_scale(td, tb)
+        col_x = motion_x(record)
+        col_y = motion_y(record)
+        rx0 = (scale * col_x + 128) >> 8
+        ry0 = (scale * col_y + 128) >> 8
+        rx1 = rx0 - col_x
+        ry1 = ry0 - col_y
+    record0 = 0
+    record1 = 0
+    if ref0 >= 0:
+        if refs0[ref0] < 0:
+            return set_error(d, H264_ERR_MISSING_REF, "B direct prediction uses a missing List0 picture")
+        record0 = pack_motion(ref0, refs0[ref0], rx0, ry0)
+    if ref1 >= 0:
+        if b.refs[ref1] < 0:
+            return set_error(d, H264_ERR_MISSING_REF, "B direct prediction uses a missing List1 picture")
+        record1 = pack_motion(ref1, b.refs[ref1], rx1, ry1)
+    mv_store_grid(d, d.blocks.neighbours.motion, bx, by, w4, h4, record0)
+    mv_store_grid(d, b.motion, bx, by, w4, h4, record1)
+    return 0
+
+
+def _implicit_list1(d: H264Decoder, slot0: int, slot1: int) -> int:
+    if d.frames.slot_state[slot0] == SLOT_LONG or d.frames.slot_state[slot1] == SLOT_LONG:
+        return 32
+    poc0 = d.frames.slot_poc[slot0]
+    td = min(127, max(-128, d.frames.slot_poc[slot1] - poc0))
+    if td == 0:
+        return 32
+    tb = min(127, max(-128, d.cursor.cur_poc - poc0))
+    weight = _temporal_scale(td, tb) >> 2
+    if weight < -64 or weight > 128:
+        return 32
+    return weight
+
+
+def _average(dst: int, stride: int, second: int, second_stride: int, w: int, h: int) -> None:
+    # ceil((a + b) / 2) is (a | b) - ((a ^ b) >> 1).
+    # Clear the high bit of each byte after shifting to keep lanes independent.
+    for y in range(h):
+        row = dst + y * stride
+        other = second + y * second_stride
+        if w == 2:
+            a = mem.read_u16(row)
+            b = mem.read_u16(other)
+            mem.write_u16(row, (a | b) - (((a ^ b) >> 1) & 0x7f7f))
+        else:
+            x = 0
+            while x < w:
+                a = mem.read_u32(row + x)
+                b = mem.read_u32(other + x)
+                mem.write_u32(row + x, (a | b) - (((a ^ b) >> 1) & 0x7f7f7f7f))
+                x += 4
+
+
+def _combine(dst: int, stride: int, secondary: int, secondary_stride: int, w: int, h: int,
+             left: int, right: int, shift: int, offset: int) -> None:
+    if secondary != 0 and shift > 0 and offset == 0 and left == right and left == (1 << (shift - 1)):
+        _average(dst, stride, secondary, secondary_stride, w, h)
+        return
+    rounding = 0 if shift == 0 else 1 << (shift - 1)
+    for y in range(h):
+        row = dst + y * stride
+        other = secondary + y * secondary_stride
+        for x in range(w):
+            value = left * mem.read_u8(row + x) + rounding
+            if secondary != 0:
+                value += right * mem.read_u8(other + x)
+            mem.write_u8(row + x, min(255, max(0, (value >> shift) + offset)))
+
+
+def mc_b_partition(d: H264Decoder, bx: int, by: int, w4: int, h4: int, record0: int, record1: int) -> None:
+    slot0 = motion_slot(record0)
+    slot1 = motion_slot(record1)
+    bi = slot0 >= 0 and slot1 >= 0
+    b = d.frames.control.bidirectional
+    first = record0 if slot0 >= 0 else record1
+    mc_predict_partition(d, bx, by, w4, h4, motion_slot(first), motion_x(first), motion_y(first), 0)
+    second = 0
+    if bi:
+        if len(b.pixels) == 0:
+            b.pixels.resize(48)
+        second = mem.address_of(b.pixels)
+        mc_predict_partition(d, bx, by, w4, h4, slot1, motion_x(record1), motion_y(record1), second)
+    weight_mode = d.parameters.pps.weighted_bipred_idc
+    if not bi and weight_mode != 1:
+        return
+    implicit = 32
+    if bi and weight_mode == 2:
+        implicit = _implicit_list1(d, slot0, slot1)
+    x = d.cursor.mb_x * 16 + bx * 4
+    y = d.cursor.mb_y * 16 + by * 4
+    chroma = d.cursor.cur_c + (y >> 1) * d.cursor.cwidth + (x >> 1)
+    left_base = motion_ref(first) * 6
+    if slot0 < 0:
+        left_base += 16 * 6
+    right_base = (16 + motion_ref(record1)) * 6
+    for plane in range(3):
+        left = 1
+        right = 1
+        shift = 1
+        offset = 0
+        if weight_mode == 2:
+            left = 64 - implicit
+            right = implicit
+            shift = 6
+        elif weight_mode == 1:
+            shift = d.parameters.sh.weight_denom_y if plane == 0 else d.parameters.sh.weight_denom_c
+            left = b.weights[left_base + plane * 2]
+            offset = b.weights[left_base + plane * 2 + 1]
+            if bi:
+                right = b.weights[right_base + plane * 2]
+                offset = (offset + b.weights[right_base + plane * 2 + 1] + 1) >> 1
+                shift += 1
+        if plane == 0:
+            dst = d.cursor.pool_y + d.cursor.cur_y + y * d.cursor.width + x
+            _combine(dst, d.cursor.width, second, 16, w4 * 4, h4 * 4, left, right, shift, offset)
+        else:
+            dst = (d.cursor.pool_u if plane == 1 else d.cursor.pool_v) + chroma
+            other = 0 if second == 0 else second + 256 + (plane - 1) * 64
+            _combine(dst, d.cursor.cwidth, other, 8, w4 * 2, h4 * 2, left, right, shift, offset)

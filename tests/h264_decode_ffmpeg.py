@@ -5,6 +5,7 @@ from pathlib import Path
 from subprocess import PIPE, Popen, run
 from tempfile import TemporaryDirectory
 
+from h264_b_vectors import prediction_vectors
 from h264_cabac_vectors import pcm_pair, skip_pair, vectors as cabac_vectors
 from h264_motion_vectors import overlong_golomb, vectors as motion_vectors
 from h264_reference_vectors import valid_vectors, invalid_vectors
@@ -140,8 +141,12 @@ def generate(ffmpeg, root):
             root / "cabac-b-slices.h264")
     execute(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
             "testsrc2=size=128x96:rate=12", "-frames:v", "7", "-c:v", "libx264", "-profile:v", "main",
-            "-pix_fmt", "yuv420p", "-x264-params", "cabac=0:bframes=2:b-adapt=0:threads=1", "-f", "h264",
-            root / "b-slices.h264")
+            "-pix_fmt", "yuv420p", "-x264-params", "cabac=0:bframes=2:b-adapt=0:threads=1",
+            root / "b-slices.mp4")
+    execute(ffmpeg, "-nostdin", "-v", "error", "-y", "-i", root / "b-slices.mp4", "-c:v", "copy",
+            "-bsf:v", "h264_mp4toannexb", "-f", "h264", root / "b-slices.h264")
+    execute(ffmpeg, "-nostdin", "-v", "error", "-xerror", "-y", "-threads", "1", "-i", root / "b-slices.mp4",
+            "-threads:v", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", root / "b-slices.yuv")
     assert b"moof" in (root / "fragments.mp4").read_bytes()
     assert b"avc3" in (root / "inband.mp4").read_bytes()
     execute(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", root / "uhd.mp4",
@@ -261,7 +266,20 @@ def check(dmiv, root, exclusive):
             assert uhd.stat().st_size > 64 * PAGE
         failed = work / "bad.y4m"
         expect_failure(dmiv, ["h264-decode", root / "cabac-b-slices.h264", failed, "12", "1"], failed, b"B slices")
-        expect_failure(dmiv, ["h264-decode", root / "b-slices.h264", failed, "12", "1"], failed, b"unsupported")
+        b_expected = (root / "b-slices.yuv").read_bytes()
+        for command, inputs in (
+            ("h264-decode", ("b-slices.h264",)),
+            ("avc-decode", ("b-slices.mp4", "0")),
+        ):
+            b_output = work / f"{command}-b.y4m"
+            execute(dmiv, command, root / inputs[0], *inputs[1:], b_output, "12", "1")
+            check_y4m(b_output, b_expected, 128, 96, 12, 1)
+        for name, encoded, expected in prediction_vectors():
+            vector = work / f"b-{name}.h264"
+            vector.write_bytes(encoded)
+            output_vector = vector.with_suffix(".y4m")
+            execute(dmiv, "h264-decode", vector, output_vector, "24", "1")
+            check_y4m(output_vector, expected, WIDTH, HEIGHT, 24, 1)
         expect_failure(dmiv, ["avc-decode", root / "cropped.mp4", "0", failed, "30", "1"], failed, b"video track")
         expect_failure(dmiv, ["h264-decode", source, failed, "0", "1"], failed, b"frame-rate")
         invalid = work / "invalid.h264"
@@ -280,7 +298,7 @@ def check(dmiv, root, exclusive):
                 assert sorted([first.returncode, second.returncode]) == [0, 1], errors
             assert concurrent.read_bytes() == published
         assert not list(work.glob("*.dmiv-tmp-*"))
-    print("PASS H.264 Y4M, byte-exact CAVLC and CABAC I/P planes, reference marking, crop, fragments and publication")
+    print("PASS H.264 Y4M, byte-exact CAVLC I/P/B and CABAC I/P planes, reference marking, crop, fragments and publication")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # tigr_h264 / h264_mb.tg
 #
-# Slice data and macroblock layer for CAVLC and CABAC I/P slices (H.264 7.3.4,
+# Slice data and macroblock layer for CAVLC I/P/B and CABAC I/P slices (H.264 7.3.4,
 # 7.3.5): macroblock types, intra prediction modes, reference indices and
 # motion vector differences, coded_block_pattern, mb_qp_delta, residual
 # parsing with dequantisation, and reconstruction into the current picture.
@@ -14,7 +14,8 @@ from dmiv._vendor.h264.entropy.cabac import cabac_slice_init, cabac_start, cabac
 from dmiv._vendor.h264.entropy.cabac_intra import cabac_intra_mb_type, cabac_i4_remainder, cabac_chroma_mode, cabac_cbp, cabac_qp_delta, cabac_coefficients, CABAC_CBP_MASK, CABAC_DC_Y, CABAC_DC_CB, CABAC_PCM_FLAGS, CABAC_SKIP, CABAC_UNAVAILABLE
 from dmiv._vendor.h264.entropy.cabac_inter import cabac_p_skip, cabac_p_mb_type, cabac_p_sub_type, cabac_motion_begin, cabac_motion_finish, cabac_ref_idx, cabac_mvd, cabac_store_mvd
 from dmiv._vendor.h264.decode.reconstruction import idct4x4_add, idct_dc_add, luma_dc_transform, chroma_dc_transform, pred4x4, pred16x16, pred_chroma8x8
-from dmiv._vendor.h264.decode.inter_prediction import mv_predict, mv_predict_skip, mv_store, mc_partition, mc_weighted_rows
+from dmiv._vendor.h264.decode.inter_prediction import mv_predict, mv_predict_skip, mv_store, mv_store_grid, mc_partition, mc_weighted_rows
+from dmiv._vendor.h264.decode.b_macroblock import decode_b_inter
 
 def chroma_qp(qp: int, offset: int) -> int:
     """QPc for a luma QP and a chroma_qp_index_offset (8.5.8)."""
@@ -651,6 +652,9 @@ def decode_inter_mb(d: H264Decoder, mb: int, mbt: int) -> int:
                 if rc < 0:
                     return rc
             i = i + 1
+    return _finish_inter_mb(d, mb, arithmetic)
+
+def _finish_inter_mb(d: H264Decoder, mb: int, arithmetic: bool) -> int:
     cbp = 0
     if arithmetic:
         cbp = cabac_cbp(d.residual.cabac, d.br)
@@ -773,15 +777,24 @@ def decode_mb(d: H264Decoder, mb: int) -> int:
         return set_error(d, H264_ERR_BITSTREAM, "slice data truncated at macroblock " + str(mb))
     is_p = d.parameters.sh.slice_type == 0
     rc = 0
+    is_b = d.parameters.sh.slice_type == 1
     if is_p and mbt < 5:
         rc = decode_inter_mb(d, mb, mbt)
+    elif is_b and mbt < 23:
+        rc = decode_b_inter(d, mbt)
+        if rc == 0:
+            rc = _finish_inter_mb(d, mb, False)
     else:
         if is_p:
-            mbt = mbt - 5
+            mbt -= 5
+        elif is_b:
+            mbt -= 23
         if mbt > 25:
             return set_error(d, H264_ERR_BITSTREAM, "bad mb_type at macroblock " + str(mb))
-        if is_p:
+        if is_p or is_b:
             mv_store(d, 0, 0, 4, 4, -1, -1, 0, 0)
+        if is_b:
+            mv_store_grid(d, d.frames.control.bidirectional.motion, 0, 0, 4, 4, 0)
         if mbt == 25:
             rc = decode_ipcm(d, mb)
         else:
@@ -870,18 +883,27 @@ def decode_slice_data(d: H264Decoder) -> int:
     if d.parameters.pps.entropy_coding_mode != 0:
         return _decode_cabac_slice(d)
     is_p = d.parameters.sh.slice_type == 0
+    is_b = d.parameters.sh.slice_type == 1
     more = br_more_data(d.br)
     if not more:
         return set_error(d, H264_ERR_BITSTREAM, "slice without macroblock data")
     while more:
-        if is_p:
+        if is_p or is_b:
             run = br_ue(d.br)
             if d.br.err != 0 or run > total - mb:
                 return set_error(d, H264_ERR_BITSTREAM, "bad mb_skip_run at macroblock " + str(mb))
             if run > 0:
-                rc = _decode_skip_run(d, mb, run)
-                if rc < 0:
-                    return rc
+                if is_b:
+                    for skipped in range(mb, mb + run):
+                        mb_begin(d, skipped)
+                        rc = decode_b_inter(d, 0)
+                        if rc < 0:
+                            return rc
+                        d.blocks.mb_qp[skipped] = d.cursor.qp
+                else:
+                    rc = _decode_skip_run(d, mb, run)
+                    if rc < 0:
+                        return rc
                 mb += run
                 more = br_more_data(d.br)
         if more:
