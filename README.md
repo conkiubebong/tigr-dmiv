@@ -1,6 +1,6 @@
 # Tigr DMIV
 
-DaoMai Image & Video is an independently developed multimedia toolkit written in Tigr. The CLI and library share ALAC, AIFF and AIFF-C audio import, IMA ADPCM and G.711 WAVE conversion, PNG, JPEG, GIF, TIFF and BMP decoding, JPEG, PNG, GIF and BMP encoding, media inspection, Ogg Opus probing and Matroska stream copy, MP4 and Matroska/WebM packet indexing, MP4 AVC extraction, and MP4-to-Matroska stream copy from regular and fragmented files.
+DaoMai Image & Video is an independently developed multimedia toolkit written in Tigr. The CLI and library share ALAC, AIFF and AIFF-C audio import, IMA ADPCM, Microsoft ADPCM and G.711 WAVE conversion, PNG, JPEG, GIF, TIFF and BMP decoding, JPEG, PNG, GIF and BMP encoding, media inspection, Ogg Opus probing and Matroska stream copy, MP4 and Matroska/WebM packet indexing, MP4 AVC extraction, and MP4-to-Matroska stream copy from regular and fragmented files.
 
 ## Install the module
 

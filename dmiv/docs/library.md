@@ -40,6 +40,8 @@ See [MP4 and MOV](mp4.md).
   unsupported compression or a result larger than the budget. See [AIFF
   and AIFF-C](audio.md#aiff-and-aiff-c) for the accepted formats.
 
+- `ms_adpcm_to_wave(data, max_output=67108864)` decodes Microsoft ADPCM WAVE to PCM16 WAVE.
+- `wave_to_ms_adpcm(data, block_size=1024, max_output=67108864)` encodes mono or stereo PCM16 WAVE. Both functions take complete byte lists and return owned WAVE byte lists. [Microsoft ADPCM](audio.md#microsoft-adpcm-in-wave)
 - `ima_adpcm_to_wave(data, max_output=67108864)` decodes 2- through 5-bit
   IMA ADPCM from a complete RIFF or RF64 WAVE byte list. It returns a new
   interleaved PCM16LE WAVE byte list. Count the header in the output budget.

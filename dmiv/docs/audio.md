@@ -78,3 +78,37 @@ with the complete byte list and a byte budget. It returns a new list with
 the decoded WAVE header and PCM. `dmiv.probe_bytes(data)` reports
 `adpcm_ima_wav`, coded bit width, channel count, sample rate and the sample
 count per channel as duration ticks.
+
+## Microsoft ADPCM in WAVE
+
+```sh
+dmiv ms-adpcm-encode recording.wav compressed.wav --block-size 1024
+dmiv ms-adpcm-decode compressed.wav restored.wav
+dmiv probe compressed.wav
+```
+
+`ms-adpcm-encode` accepts signed 16-bit mono or stereo PCM. The default block
+size is 1,024 bytes for all channels, with an inclusive range of 32 to 8,192.
+It chooses the predictor and the initial step independently for each channel.
+The final block repeats its last sample if padding is needed. WAVE records
+the actual frame count so the decoder can remove that padding. The encoding
+is lossy.
+
+`ms-adpcm-decode` accepts RIFF and RF64 WAVE with format tag 2 or the
+corresponding extensible subtype. It reads the coefficient table, uses the
+speaker mask when provided, and emits interleaved PCM16 little-endian.
+It supports mono and stereo blocks and planar blocks with three through
+six channels. For planar blocks it accepts either a per-channel or a total
+block alignment, resolved against the declared samples per block. The
+decoder accepts a short final block with complete channel data and honors
+a nonzero `fact` or `ds64` sample count inside the final block.
+
+On Windows and Linux x64 these commands reuse a fixed buffer and publish a
+new destination after successful conversion. On macOS and Android they
+use the buffered API and its default 64 MiB output budget. The library
+returns a new WAVE byte list. Its output budget includes headers and
+padding. `probe` reports `adpcm_ms` with the coded bit depth of 4 and
+the duration in sample frames. AVI input and other ADPCM codec tags require
+their own handling.
+
+[Microsoft WAVE format description](https://samples.ffmpeg.org/A-codecs/sf/wavecomp.htm)

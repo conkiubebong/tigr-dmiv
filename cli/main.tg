@@ -5,6 +5,7 @@ from dmiv import matroska_track_packets, mp4_avc_annexb, mp4_faststart, mp4_to_m
 from dmiv import mp4_alac_to_wave, ogg_opus_to_matroska
 from dmiv._flac_wave import flac_to_wave
 from dmiv._flac_encode import wave_to_flac
+from dmiv import ms_adpcm_to_wave, wave_to_ms_adpcm
 from dmiv import aiff_to_wave, g711_to_wave, ima_adpcm_to_wave, wav_resample, wave_to_g711
 from dmiv._g711 import _g711_law
 from dmiv._h264_frames import h264_annexb_y4m, mp4_avc_y4m
@@ -25,6 +26,7 @@ from dmiv._probe import _read_local_file
 from _dispatch import _AVC_EXTRACT, _FASTSTART, _GIF_ENCODE, _GIF_FRAME, _HELP, _IMAGE_DECODE, _IMAGE_ENCODE, _IMAGE_FIND, _IMAGE_MATCH, _INVALID, _PACKETS, _PNG_ENCODE, _TIFF_PAGE, command, decode_file, decode_gif_file, decode_tiff_file, encode_file, encode_gif_files, encode_png_file, first_argument, gif_frame_number, print_gif_frame, print_matroska_packets, print_packets, print_tiff_page, probe, tiff_page_number, track_number, transform_file
 from _dispatch import _AVC_DECODE, _H264_DECODE, _BMP_ENCODE, H264DecodeRequest, h264_decode_request, _REMUX_MKV, encode_bmp_file, image_find_file, uses_image_transform
 from _dispatch import _FLAC_DECODE, _FLAC_ENCODE, _H264_ENCODE, _Y4M_EDIT, h264_keyint, y4m_edit_options
+from _dispatch import _MS_ADPCM_DECODE, _MS_ADPCM_ENCODE, ms_block_size
 from _dispatch import _AIFF_DECODE, _G711_DECODE, _G711_ENCODE, _IMA_DECODE, _Y4M_TRANSITION, y4m_transition_options
 from _dispatch import _MUX_MKV, _WAV_TRANSITION, _WAV_RESAMPLE, wav_transition_options, wav_resample_rate
 from _dispatch import _HLS_VOD, _REMUX_TS, _TS_EXTRACT, _TS_PES, _TS_TRACKS, hls_media_name, hls_require_new, hls_segment_ms, print_ts_pes, print_ts_tracks, ts_pid_number, ts_program_number
@@ -161,6 +163,18 @@ def _decode_g711_file(path: str, target: str) -> None:
     data: list[int] = _read_local_file(path)
     output: list[int] = g711_to_wave(data)
     _publish_bytes(target, output)
+
+
+def _ms_adpcm_file(path: str, target: str, align: int) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    if align == 0:
+        decoded: list[int] = ms_adpcm_to_wave(data)
+        _publish_bytes(target, decoded)
+    else:
+        encoded: list[int] = wave_to_ms_adpcm(data, align)
+        _publish_bytes(target, encoded)
 
 
 def _decode_ima_file(path: str, target: str) -> None:
@@ -378,6 +392,10 @@ def main(args: list[str]) -> int:
             _encode_g711_file(args[first + 1], args[first + 2], args[first + 4])
         elif action == _G711_DECODE:
             _decode_g711_file(args[first + 1], args[first + 2])
+        elif action == _MS_ADPCM_DECODE:
+            _ms_adpcm_file(args[first + 1], args[first + 2], 0)
+        elif action == _MS_ADPCM_ENCODE:
+            _ms_adpcm_file(args[first + 1], args[first + 2], ms_block_size(args, first))
         elif action == _IMA_DECODE:
             _decode_ima_file(args[first + 1], args[first + 2])
         elif action == _AIFF_DECODE:

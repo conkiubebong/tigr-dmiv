@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  TIGR_REVISION: 6d53f82fd326f6cfd8f8fb0abe2b8a39520b0117
+  TIGR_REVISION: fcb7eca4b0bcfbed24e26704591c2ffa7f15ca22
 
 jobs:
   build:
@@ -33,19 +33,19 @@ jobs:
       - name: Verify the released DaoMai compiler
         shell: pwsh
         run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'tigr-v0.2.19-windows-x64-embeddable.zip'
+          $archive = Join-Path $env:RUNNER_TEMP 'tigr-v0.2.21-windows-x64-embeddable.zip'
           $homeDir = Join-Path $env:RUNNER_TEMP 'daomai-package'
-          $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.19'
-          Invoke-WebRequest "$release/tigr-v0.2.19-windows-x64-embeddable.zip" -OutFile $archive
-          if ((Get-FileHash $archive).Hash -ne '42D1AB300D2EBFE5A2072EBAFB0150AF125DB81DC00852173F6184A812E9CC9E') {
+          $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.21'
+          Invoke-WebRequest "$release/tigr-v0.2.21-windows-x64-embeddable.zip" -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne '1E183C481C025F1EA60F5DCC4EFBCF0814A61A5B0940BC375DF6307C57869015') {
             throw 'DaoMai archive checksum mismatch'
           }
           Expand-Archive $archive $homeDir
           $digest = (Get-FileHash "$homeDir/daomai.exe").Hash
-          if ($digest -ne '5ECD3C40CA22876C48FBB4A51E9E1A75F697C3B4D4EF19E6515DFA1D0D055104') {
+          if ($digest -ne '803DF9EC004D4C20365B2BF2E257E70016F480D37D1415B0EE1D0A1391E86CF4') {
             throw 'DaoMai executable checksum mismatch'
           }
-          Write-Host "DaoMai v0.2.19 revision $env:TIGR_REVISION SHA-256 $digest"
+          Write-Host "DaoMai v0.2.21 revision $env:TIGR_REVISION SHA-256 $digest"
       - name: Build the source ZIP and test it in an independent consumer
         shell: pwsh
         run: |
@@ -68,7 +68,7 @@ jobs:
               & $compiler run --strict --path $stdlib "$check.tg"
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
-            foreach ($audioCheck in ('wav_resample_api', 'g711_api', 'ima_api', 'aiff_api', 'ogg_opus_api', 'alac_api')) {
+            foreach ($audioCheck in ('wav_resample_api', 'g711_api', 'ima_api', 'aiff_api', 'ogg_opus_api', 'alac_api', 'ms_adpcm_api')) {
               & $compiler run --strict --path $stdlib "$audioCheck.tg" -- 8
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               $driver = Join-Path $PWD "$audioCheck.exe"
@@ -113,6 +113,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $probe = if ($target -eq 'windows-x64') { "$target.exe" } else { $target }
             & $compiler build "$consumer/probe.tg" --release --strict --path $modules --path $stdlib --target $target -o (Join-Path $probeRoot.FullName $probe)
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $compiler build "$consumer/ms_adpcm_api.tg" --release --strict --path $modules --path $stdlib --target $target -o (Join-Path $probeRoot.FullName "ms-$probe")
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           python packaging/bundle.py build dist bundles --source $env:GITHUB_SHA --compiler $env:TIGR_REVISION
@@ -171,12 +173,15 @@ jobs:
           python packaging/bundle.py unpack bundles "$portable" "$TARGET" --source "$GITHUB_SHA" --compiler "$TIGR_REVISION"
           executable="$portable/dmiv"
           probe="$PWD/module/probes/$TARGET"
+          ms_probe="$PWD/module/probes/ms-$TARGET"
           if [[ "$TARGET" == windows-x64 ]]; then
             executable="$executable.exe"
             probe="$probe.exe"
+            ms_probe="$ms_probe.exe"
           fi
-          chmod +x "$probe"
+          chmod +x "$probe" "$ms_probe"
           "$probe"
+          "$ms_probe" 1000
           if [[ "$TARGET" == macos-* ]]; then
             test "$(lipo -archs "$executable")" = "$(uname -m)"
             codesign --verify --strict "$executable"
@@ -187,6 +192,7 @@ jobs:
           python "$tests/aiff_smoke.py" "$executable"
           python "$tests/ogg_opus_smoke.py" "$executable" --standalone
           python "$tests/alac_smoke.py" "$executable"
+          python "$tests/ms_adpcm_smoke.py" "$executable"
           python "$tests/image_find_smoke.py" "$executable"
           python "$tests/png_smoke.py" "$executable"
           python "$tests/mp4_avc_smoke.py" "$executable"
@@ -212,6 +218,7 @@ jobs:
               python "$tests/wav_resample_smoke.py" "$executable" --exclusive
               python "$tests/g711_smoke.py" "$executable" --exclusive
               python "$tests/ima_smoke.py" "$executable" --exclusive
+              python "$tests/ms_adpcm_smoke.py" "$executable" --exclusive
               python "$tests/raw_mkv_smoke.py" "$executable"
               python "$tests/hls_vod_smoke.py" "$executable" --exclusive
               if [[ "$TARGET" == linux-x64 ]]; then

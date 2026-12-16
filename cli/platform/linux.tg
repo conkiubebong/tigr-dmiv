@@ -13,6 +13,7 @@ from dmiv._ts_mp4_stream import _write_ts_mp4
 from dmiv._y4m_transition import Y4mTransition
 from dmiv._y4m_transition_stream import _Y4M_TRANSITION_BUFFER, _write_y4m_transition
 from dmiv._wav_transition import WavTransition
+from dmiv._ms_stream import _MS_BUFFER, _write_ms_adpcm
 from dmiv._ima_stream import _IMA_BUFFER, _write_ima_wave
 from dmiv._g711_stream import _G711_BUFFER, _write_wave_g711
 from dmiv._wave_stream import _WAV_TRANSITION_BUFFER, _seekable_rf64_probe, _write_wav_transition
@@ -585,6 +586,26 @@ def ima_decode_file(path: str, target: str) -> None:
                 _write_ima_wave(source, output.fd, size, buffer, _read_exact, _write_exact)
                 if _input_size(source) != size:
                     raise ValueError("WAVE source size changed during IMA ADPCM decoding")
+                output.publish()
+            finally:
+                output.discard()
+        finally:
+            mem.free(buffer)
+    finally:
+        _close(i32(source))
+
+
+def ms_adpcm_file(path: str, target: str, align: int) -> None:
+    source: int = _open_input(path)
+    try:
+        size: int = _input_size(source)
+        buffer: int = mem.alloc(_MS_BUFFER)
+        try:
+            output: _Output = _Output(target)
+            try:
+                _write_ms_adpcm(source, output.fd, size, buffer, align, _read_exact, _write_exact)
+                if _input_size(source) != size:
+                    raise ValueError("WAVE source size changed during Microsoft ADPCM conversion")
                 output.publish()
             finally:
                 output.discard()

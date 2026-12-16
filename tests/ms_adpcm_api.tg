@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import sys
+from dmiv import MediaInfo, ms_adpcm_to_wave, probe_bytes, wave_to_ms_adpcm
+
+
+def round_trip(check_metadata: bool) -> None:
+    pcm: list[int] = [82, 73, 70, 70, 42, 0, 0, 0, 87, 65, 86, 69,
+                      102, 109, 116, 32, 16, 0, 0, 0, 1, 0, 1, 0,
+                      64, 31, 0, 0, 128, 62, 0, 0, 2, 0, 16, 0,
+                      100, 97, 116, 97, 6, 0, 0, 0, 0, 0, 255, 127, 0, 0]
+    encoded: list[int] = wave_to_ms_adpcm(pcm, 33)
+    if check_metadata:
+        info: MediaInfo = probe_bytes(encoded)
+        assert info.tracks[0].codec == "adpcm_ms"
+        assert info.tracks[0].duration_ticks == 3
+    decoded: list[int] = ms_adpcm_to_wave(encoded)
+    assert len(decoded) == len(pcm)
+    for i in range(44, 48):
+        assert decoded[i] == pcm[i]
+    rejected: int = 0
+    try:
+        assert len(ms_adpcm_to_wave(encoded, 48)) == 50
+    except ValueError:
+        rejected += 1
+    encoded[90] = 255
+    try:
+        assert len(ms_adpcm_to_wave(encoded)) == 50
+    except ValueError:
+        rejected += 1
+    try:
+        assert len(wave_to_ms_adpcm(pcm, 33, 100)) == 124
+    except ValueError:
+        rejected += 1
+    assert rejected == 3
+
+
+rounds: int = 0
+if len(sys.argv) > 0:
+    text: str = sys.argv[len(sys.argv) - 1]
+    if text != "" and not text.endswith(".tg") and not text.endswith(".exe") and not text.endswith("ms_adpcm_api"):
+        rounds = int(text)
+round_trip(True)
+for _ in range(rounds):
+    round_trip(False)
+print("PASS Microsoft ADPCM API")

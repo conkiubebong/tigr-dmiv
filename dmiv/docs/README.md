@@ -7,7 +7,7 @@ DMIV (DaoMai Image & Video, module `tigr_dmiv`, import `dmiv`) is an independent
 - [Library API](library.md): public symbols exported by `dmiv`.
 - [Probing media](probe.md): WAVE, ISO BMFF, JPEG and PNG metadata.
 - [Still images](images.md): JPEG and PNG decode and Netpbm export.
-- [Audio](audio.md) covers AIFF import, IMA ADPCM WAVE and the PCM output contract.
+- [Audio](audio.md) covers AIFF import, IMA and Microsoft ADPCM WAVE and the PCM output contract.
 - [Ogg Opus](ogg-opus.md) covers inspecting local Opus recordings and copying their compressed audio to Matroska.
 - [MP4 and MOV](mp4.md): fast-start, packet index, AVC extraction and frame decode.
 - [Capability matrix](capabilities.md): what is implemented and how it is verified.

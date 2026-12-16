@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from ._media_stream import _PagedMediaInput
+from ._ms_adpcm import _ms_decode_block, _ms_encode_block
+from ._ms_wave import _MS_MAX_BLOCK_BYTES, _MS_MAX_OUTPUT, _MsEncode, _MsWave, _ms_decode_header, _ms_encode_format, _ms_encode_header, _ms_wave_format
+from ._wave_input import _WaveChunks, _read_wave_chunks
+
+
+_MS_PAGE: int = 65536
+_MS_BUFFER: int = 5 * _MS_MAX_BLOCK_BYTES
+
+
+def _ms_decode_stream(source: int, target: int, buffer: int, media: _MsWave,
+                      read: Callable[[int, int, int, int], None],
+                      write: Callable[[int, int, int], None]) -> None:
+    header: list[int] = _ms_decode_header(media, _MS_MAX_OUTPUT)
+    mem.write_u8s(buffer, header, 0, len(header))
+    write(target, buffer, len(header))
+    stride: int = media.layout.stride
+    page: int = max(1, _MS_PAGE // media.align) * media.align
+    pcm: int = buffer + page
+    left: int = media.frames
+    for offset in range(0, media.data_size, page):
+        size_in: int = min(page, media.data_size - offset)
+        read(source, buffer, media.data_at + offset, size_in)
+        written: int = 0
+        for position in range(0, size_in, media.align):
+            block_size: int = min(media.align, size_in - position)
+            frames: int = min(media.block_frames, left)
+            if not _ms_decode_block(buffer + position, pcm + written, block_size,
+                                    media.layout.channels, frames, media.coefficients):
+                raise ValueError("Microsoft ADPCM predictor is outside the table")
+            left -= frames
+            written += frames * stride
+        write(target, pcm, written)
+
+
+def _ms_encode_stream(source: int, target: int, buffer: int, plan: _MsEncode,
+                      read: Callable[[int, int, int, int], None],
+                      write: Callable[[int, int, int], None]) -> None:
+    header: list[int] = _ms_encode_header(plan, _MS_MAX_OUTPUT)
+    mem.write_u8s(buffer, header, 0, len(header))
+    write(target, buffer, len(header))
+    native_out: int = buffer + _MS_PAGE
+    stride: int = plan.clip.layout.stride
+    page: int = (_MS_PAGE // (plan.block_frames * stride)) * plan.block_frames
+    for offset in range(0, plan.clip.frames, page):
+        frames: int = min(page, plan.clip.frames - offset)
+        read(source, buffer, plan.clip.payload + offset * stride, frames * stride)
+        written: int = 0
+        for at in range(0, frames, plan.block_frames):
+            count: int = min(frames - at, plan.block_frames)
+            _ms_encode_block(buffer + at * stride, native_out + written, plan.clip.layout.channels,
+                             count, plan.block_frames)
+            written += plan.align
+        write(target, native_out, written)
+    if (plan.payload & 1) != 0:
+        mem.write_u8(buffer, 0)
+        write(target, buffer, 1)
+
+
+def _write_ms_adpcm(source: int, target: int, size: int, buffer: int, align: int,
+                    read: Callable[[int, int, int, int], None],
+                    write: Callable[[int, int, int], None]) -> None:
+    input: _PagedMediaInput = _PagedMediaInput(source, size, buffer, read, 8192)
+    empty: list[int] = []
+    chunks: _WaveChunks = _read_wave_chunks(input, empty)
+    if align == 0:
+        media: _MsWave = _ms_wave_format(input, empty, chunks)
+        _ms_decode_stream(source, target, buffer, media, read, write)
+    else:
+        plan: _MsEncode = _ms_encode_format(input, empty, chunks, align)
+        _ms_encode_stream(source, target, buffer, plan, read, write)

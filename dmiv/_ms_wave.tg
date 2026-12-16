@@ -1,0 +1,280 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from ._media_input import _MediaInput
+from ._ms_adpcm import _MS_COEFFICIENTS, _ms_decode_block, _ms_encode_block
+from ._pcm_wave import _MAX_BUFFERED_WAVE_BYTES, _PCM_GUID, _WaveLayout, _le, _wave_header, _write_wave_container
+from ._wave_input import _WaveChunks, _WaveClip, _pcm_clip, _read_wave_chunks, _speaker_count, _wave_u16
+
+
+_MS_MAX_OUTPUT: int = 0x7ffffffffffff000
+_MS_TAG: int = 2
+_MS_MAX_BLOCK_BYTES: int = 32773 * 6
+
+
+class _MsWave:
+    layout: _WaveLayout
+    align: int
+    block_frames: int
+    frames: int
+    data_at: int
+    data_size: int
+    coefficients: list[int]
+
+    def __init__(self, layout: _WaveLayout, align: int, block_frames: int, frames: int,
+                 data_at: int, data_size: int, coefficients: list[int]) -> None:
+        self.layout = layout
+        self.align = align
+        self.block_frames = block_frames
+        self.frames = frames
+        self.data_at = data_at
+        self.data_size = data_size
+        self.coefficients = coefficients
+
+
+class _MsEncode:
+    clip: _WaveClip
+    align: int
+    block_frames: int
+    blocks: int
+    payload: int
+
+    def __init__(self, clip: _WaveClip, align: int, block_frames: int, blocks: int) -> None:
+        self.clip = clip
+        self.align = align
+        self.block_frames = block_frames
+        self.blocks = blocks
+        self.payload = blocks * align
+
+
+def _is_ms_wave(source: _MediaInput, data: list[int], at: int, size: int) -> bool:
+    tag: int = _wave_u16(source, data, at)
+    if tag == _MS_TAG:
+        return True
+    if tag != 0xfffe or size < 40 or _wave_u16(source, data, at + 24) != _MS_TAG:
+        return False
+    for i in range(2, 16):
+        if source.octet(data, at + 24 + i) != _PCM_GUID[i]:
+            return False
+    return True
+
+
+def _ms_block_frames(align: int, channels: int) -> int:
+    body: int = align - 7 * channels
+    if body < 0 or (channels > 2 and align % channels != 0):
+        return 0
+    return 2 + body * 2 // channels
+
+
+def _ms_frame_count(source: _MediaInput, data: list[int], chunks: _WaveChunks,
+                    align: int, channels: int, block_frames: int) -> int:
+    remainder: int = chunks.payload_size % align
+    tail: int = 0
+    if remainder > 0:
+        tail = _ms_block_frames(remainder, channels)
+        if tail == 0:
+            raise ValueError("incomplete Microsoft ADPCM final block")
+    blocks: int = chunks.payload_size // align
+    if blocks > (_MS_MAX_OUTPUT - tail) // block_frames:
+        raise ValueError("Microsoft ADPCM frame count exceeds the supported range")
+    capacity: int = blocks * block_frames + tail
+    frames: int = chunks.rf_frames
+    if chunks.fact_at < 0 or (chunks.fact_at > 0 and chunks.fact_size < 4):
+        raise ValueError("invalid Microsoft ADPCM fact chunk")
+    if chunks.fact_at > 0:
+        fact: int = source.le32(data, chunks.fact_at)
+        if frames != 0 and fact != 0 and fact != min(frames, 0xffffffff):
+            raise ValueError("RF64 and fact sample counts disagree")
+        if frames == 0:
+            frames = fact
+    if frames == 0:
+        return capacity
+    if frames > capacity or frames <= capacity - (tail if tail != 0 else block_frames):
+        raise ValueError("Microsoft ADPCM sample count is outside the final block")
+    return frames
+
+
+def _ms_coefficients(source: _MediaInput, data: list[int], at: int, end: int) -> list[int]:
+    if at + 2 > end:
+        raise ValueError("missing Microsoft ADPCM predictor table")
+    count: int = _wave_u16(source, data, at)
+    if count < 1 or count > 256 or count * 4 > end - at - 2:
+        raise ValueError("invalid Microsoft ADPCM predictor table")
+    values: list[int] = []
+    for i in range(2 * count):
+        word: int = _wave_u16(source, data, at + 2 + 2 * i)
+        values.append((word ^ 32768) - 32768)
+    return values
+
+
+def _ms_format_coefficients(source: _MediaInput, data: list[int], at: int,
+                            extension: int, extended: bool) -> list[int]:
+    if not extended:
+        return _ms_coefficients(source, data, at + 20, at + 18 + extension)
+    if extension != 22:
+        return _ms_coefficients(source, data, at + 40, at + 18 + extension)
+    standard: list[int] = []
+    standard.extend(_MS_COEFFICIENTS)
+    return standard
+
+
+def _ms_wave_format(source: _MediaInput, data: list[int], chunks: _WaveChunks) -> _MsWave:
+    at: int = chunks.format_at
+    size: int = chunks.format_size
+    if size < 20 or not _is_ms_wave(source, data, at, size):
+        raise ValueError("expected Microsoft ADPCM RIFF or RF64 WAVE")
+    channels: int = _wave_u16(source, data, at + 2)
+    rate: int = source.le32(data, at + 4)
+    align: int = _wave_u16(source, data, at + 12)
+    bits: int = _wave_u16(source, data, at + 14)
+    extension: int = _wave_u16(source, data, at + 16)
+    extended: bool = _wave_u16(source, data, at) == 0xfffe
+    if channels < 1 or channels > 6 or rate == 0 or rate * 2 * channels > 0xffffffff or bits != 4:
+        raise ValueError("unsupported Microsoft ADPCM sample rate, channels or bit depth")
+    if extension < (22 if extended else 4) or extension > size - 18:
+        raise ValueError("invalid Microsoft ADPCM format extension")
+    samples: int = _wave_u16(source, data, at + 18)
+    if channels > 2 and samples == _ms_block_frames(align, 1):
+        # The planar layout can declare one channel's block size in fmt.
+        align *= channels
+    if samples < 2 or samples != _ms_block_frames(align, channels):
+        raise ValueError("Microsoft ADPCM block alignment and sample count disagree")
+    mask: int = 4 if channels == 1 else (3 if channels == 2 else 0)
+    if extended:
+        mask = source.le32(data, at + 20)
+        if mask != 0 and _speaker_count(mask) != channels:
+            raise ValueError("invalid Microsoft ADPCM channel mask")
+    coefficients: list[int] = _ms_format_coefficients(source, data, at, extension, extended)
+    frames: int = _ms_frame_count(source, data, chunks, align, channels, samples)
+    layout: _WaveLayout = _WaveLayout(rate, channels, 16, mask, extended)
+    return _MsWave(layout, align, samples, frames, chunks.payload, chunks.payload_size, coefficients)
+
+
+def _ms_decode_header(media: _MsWave, budget: int) -> list[int]:
+    stride: int = media.layout.stride
+    if budget < 1 or budget > _MS_MAX_OUTPUT or media.frames > budget // stride:
+        raise ValueError("Microsoft ADPCM output exceeds the WAVE byte budget")
+    payload: int = media.frames * stride
+    header: int = media.layout.header_size
+    rf64: bool = payload > 0xffffffff - (header - 8)
+    if payload > budget - header - 36 * int(rf64):
+        raise ValueError("Microsoft ADPCM output exceeds the WAVE byte budget")
+    return _wave_header(media.layout, media.frames, rf64)
+
+
+def _ms_encode_format(source: _MediaInput, data: list[int], chunks: _WaveChunks,
+                      align: int) -> _MsEncode:
+    clip: _WaveClip = _pcm_clip(source, data, chunks)
+    if clip.layout.depth != 16 or clip.layout.width != 2 or clip.layout.channels > 2:
+        raise ValueError("Microsoft ADPCM encoding requires mono or stereo PCM16 WAVE")
+    if align < 32 or align > 8192:
+        raise ValueError("Microsoft ADPCM block size is outside 32 through 8192 bytes")
+    frames: int = _ms_block_frames(align, clip.layout.channels)
+    blocks: int = clip.frames // frames + int(clip.frames % frames != 0)
+    return _MsEncode(clip, align, frames, blocks)
+
+
+def _ms_encode_header(plan: _MsEncode, budget: int) -> list[int]:
+    size: int = 90 + plan.payload + (plan.payload & 1)
+    frames: int = plan.clip.frames
+    rf64: bool = size - 8 > 0xffffffff or frames > 0xffffffff
+    if budget < 1 or budget > _MS_MAX_OUTPUT or size > budget - 36 * int(rf64):
+        raise ValueError("Microsoft ADPCM output exceeds the WAVE byte budget")
+    rate: int = plan.clip.layout.rate
+    out: list[int] = []
+    _write_wave_container(out, size - 8, plan.payload, frames, rf64)
+    _le(out, 0x20746d66, 4)
+    _le(out, 50, 4)
+    _le(out, _MS_TAG, 2)
+    _le(out, plan.clip.layout.channels, 2)
+    _le(out, rate, 4)
+    _le(out, rate * plan.align // plan.block_frames, 4)
+    _le(out, plan.align, 2)
+    _le(out, 4, 2)
+    _le(out, 32, 2)
+    _le(out, plan.block_frames, 2)
+    _le(out, len(_MS_COEFFICIENTS) // 2, 2)
+    for coefficient in _MS_COEFFICIENTS:
+        _le(out, coefficient, 2)
+    _le(out, 0x74636166, 4)
+    _le(out, 4, 4)
+    _le(out, min(0xffffffff, frames), 4)
+    _le(out, 0x61746164, 4)
+    _le(out, 0xffffffff if rf64 else plan.payload, 4)
+    return out
+
+
+def _ms_validate_octets(data: list[int]) -> None:
+    for octet in data:
+        if octet < 0 or octet > 255:
+            raise ValueError("WAVE input contains a value outside the byte range")
+
+
+def _ms_pack_bytes(target: int, data: list[int], at: int, count: int) -> None:
+    address: i64 = i64(target)
+    for i in range(count):
+        mem.write_u8(int(address), data[at + i])
+        address = address.wrapping_add(i64(1))
+
+
+def _ms_unpack_bytes(source: int, dest: list[int], at: int, count: int) -> None:
+    address: i64 = i64(source)
+    for i in range(count):
+        dest[at + i] = mem.read_u8(int(address))
+        address = address.wrapping_add(i64(1))
+
+
+def ms_adpcm_to_wave(data: list[int], max_output: int = _MAX_BUFFERED_WAVE_BYTES) -> list[int]:
+    """Decode Microsoft ADPCM in a RIFF or RF64 WAVE to interleaved PCM16."""
+    _ms_validate_octets(data)
+    source: _MediaInput = _MediaInput(len(data))
+    chunks: _WaveChunks = _read_wave_chunks(source, data)
+    media: _MsWave = _ms_wave_format(source, data, chunks)
+    output: list[int] = _ms_decode_header(media, max_output)
+    stride: int = media.layout.stride
+    dest: int = len(output)
+    output.resize(dest + media.frames * stride)
+    input_words: list[int] = []
+    input_words.resize((media.align + 7) // 8)
+    output_words: list[int] = []
+    output_words.resize((media.block_frames * stride + 7) // 8)
+    native_in: int = mem.address_of(input_words)
+    native_out: int = mem.address_of(output_words)
+    left: int = media.frames
+    for offset in range(0, media.data_size, media.align):
+        width: int = min(media.data_size - offset, media.align)
+        frames: int = min(media.block_frames, left)
+        _ms_pack_bytes(native_in, data, media.data_at + offset, width)
+        if not _ms_decode_block(native_in, native_out, width, media.layout.channels,
+                                frames, media.coefficients):
+            raise ValueError("Microsoft ADPCM predictor is outside the table")
+        count: int = frames * stride
+        _ms_unpack_bytes(native_out, output, dest, count)
+        dest += count
+        left -= frames
+    return output
+
+
+def wave_to_ms_adpcm(data: list[int], block_size: int = 1024,
+                     max_output: int = _MAX_BUFFERED_WAVE_BYTES) -> list[int]:
+    """Encode mono or stereo PCM16 WAVE as block-independent Microsoft ADPCM."""
+    _ms_validate_octets(data)
+    source: _MediaInput = _MediaInput(len(data))
+    chunks: _WaveChunks = _read_wave_chunks(source, data)
+    plan: _MsEncode = _ms_encode_format(source, data, chunks, block_size)
+    output: list[int] = _ms_encode_header(plan, max_output)
+    dest: int = len(output)
+    output.resize(dest + plan.payload + (plan.payload & 1))
+    stride: int = plan.clip.layout.stride
+    input_words: list[int] = []
+    input_words.resize((plan.block_frames * stride + 7) // 8)
+    output_words: list[int] = []
+    output_words.resize((block_size + 7) // 8)
+    native_in: int = mem.address_of(input_words)
+    native_out: int = mem.address_of(output_words)
+    for frame in range(0, plan.clip.frames, plan.block_frames):
+        count: int = min(plan.block_frames, plan.clip.frames - frame)
+        _ms_pack_bytes(native_in, data, plan.clip.payload + frame * stride, count * stride)
+        _ms_encode_block(native_in, native_out, plan.clip.layout.channels, count, plan.block_frames)
+        _ms_unpack_bytes(native_out, output, dest, block_size)
+        dest += block_size
+    return output

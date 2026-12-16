@@ -1,0 +1,147 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Microsoft ADPCM block recurrence from the Multimedia Data Standards."""
+import mem
+
+
+_MS_COEFFICIENTS: list[int] = [256, 0, 512, -256, 0, 0, 192, 64, 240, 0, 460, -208, 392, -232]
+_MS_ADAPT: list[int] = [230, 230, 230, 230, 307, 409, 512, 614,
+                        768, 614, 512, 409, 307, 230, 230, 230]
+# Constrain the step before the next adaptation product can exceed int32.
+_MS_DELTA_MAX: int = 2796202
+
+
+def _ms_predict(current: int, previous: int, a: int, b: int) -> int:
+    combined: int = a * current + b * previous
+    return (combined + ((combined >> 63) & 255)) >> 8
+
+
+def _ms_decode_block(source: int, target: int, width: int, channels: int, frames: int,
+                     coefficients: list[int]) -> bool:
+    for channel in range(channels):
+        head: i64 = i64(source)
+        lane_count: int = channels
+        lane: int = channel
+        if channels > 2:
+            # Multichannel packets group a complete mono block per channel.
+            head = head.wrapping_add(i64(channel * (width // channels)))
+            lane_count = 1
+            lane = 0
+        predictor: int = mem.read_u8(int(head.wrapping_add(i64(lane)))) * 2
+        if predictor >= len(coefficients):
+            return False
+        a: int = coefficients[predictor]
+        b: int = coefficients[predictor + 1]
+        delta: int = mem.read_i16(int(head.wrapping_add(i64(lane_count + 2 * lane))))
+        current: int = mem.read_i16(int(head.wrapping_add(i64(3 * lane_count + 2 * lane))))
+        previous: int = mem.read_i16(int(head.wrapping_add(i64(5 * lane_count + 2 * lane))))
+        dest: i64 = i64(target).wrapping_add(i64(2 * channel))
+        stride: i64 = i64(2 * channels)
+        mem.write_i16(int(dest), previous)
+        if frames > 1:
+            dest = dest.wrapping_add(stride)
+            mem.write_i16(int(dest), current)
+        payload: i64 = head.wrapping_add(i64(7 * lane_count))
+        nibble: int = lane
+        for _ in range(2, frames):
+            packed: int = mem.read_u8(int(payload.wrapping_add(i64(nibble >> 1))))
+            shift: int = ((nibble & 1) ^ 1) << 2
+            code: int = (packed >> shift) & 15
+            residual: int = (code ^ 8) - 8
+            sample: int = min(32767, max(-32768, _ms_predict(current, previous, a, b) + delta * residual))
+            previous = current
+            current = sample
+            delta = min(_MS_DELTA_MAX, max(16, (_MS_ADAPT[code] * delta) >> 8))
+            dest = dest.wrapping_add(stride)
+            mem.write_i16(int(dest), current)
+            nibble += lane_count
+    return True
+
+
+def _ms_encode_lane(source: int, target: int, channels: int, channel: int,
+                    frames: int, block_frames: int, predictor: int, step: int,
+                    emit: bool) -> int:
+    stride: int = 2 * channels
+    first: int = mem.read_i16(source + 2 * channel)
+    second: int = first
+    if frames > 1:
+        second = mem.read_i16(source + stride + 2 * channel)
+    if emit:
+        mem.write_u8(target + channel, predictor // 2)
+        mem.write_u16(target + channels + 2 * channel, step)
+        mem.write_i16(target + 3 * channels + 2 * channel, second)
+        mem.write_i16(target + 5 * channels + 2 * channel, first)
+    a: int = _MS_COEFFICIENTS[predictor]
+    b: int = _MS_COEFFICIENTS[predictor + 1]
+    previous: int = first
+    current: int = second
+    delta: int = step
+    nibble: int = channel
+    loss: int = 0
+    count: int = block_frames if emit else frames
+    for frame in range(2, count):
+        value: int = mem.read_i16(source + min(frame, frames - 1) * stride + 2 * channel)
+        estimate: int = _ms_predict(current, previous, a, b)
+        error: int = value - estimate
+        magnitude: int = (abs(error) + (delta >> 1)) // delta
+        correction: int = max(-8, -magnitude) if error < 0 else min(7, magnitude)
+        code: int = correction & 15
+        previous = current
+        current = min(32767, max(-32768, estimate + delta * correction))
+        delta = min(_MS_DELTA_MAX, max(16, (_MS_ADAPT[code] * delta) >> 8))
+        if emit:
+            address: int = target + 7 * channels + (nibble >> 1)
+            if (nibble & 1) == 0:
+                mem.write_u8(address, code << 4)
+            else:
+                mem.write_u8(address, mem.read_u8(address) | code)
+        else:
+            difference: int = value - current
+            loss += difference * difference
+        nibble += channels
+    return loss
+
+
+def _ms_encode_block(source: int, target: int, channels: int, frames: int,
+                     block_frames: int) -> None:
+    stride: int = 2 * channels
+    for channel in range(channels):
+        first: int = mem.read_i16(source + 2 * channel)
+        second: int = first
+        if frames > 1:
+            second = mem.read_i16(source + stride + 2 * channel)
+        look: int = min(frames, 34)
+        best: int = 0
+        least: int = 0x7fffffff
+        for choice in range(0, len(_MS_COEFFICIENTS), 2):
+            old: int = first
+            last: int = second
+            score: int = 0
+            for i in range(2, look):
+                value: int = mem.read_i16(source + i * stride + 2 * channel)
+                score += abs(value - _ms_predict(last, old, _MS_COEFFICIENTS[choice],
+                                                _MS_COEFFICIENTS[choice + 1]))
+                old = last
+                last = value
+            if score < least:
+                least = score
+                best = choice
+        step: int = min(32767, max(16, least // (4 * max(1, look - 2))))
+        # A good predictor on the prefix can fall behind at a late transient.
+        # Compare its reconstructed error with a first-order predictor over all real samples.
+        if best != 0:
+            differences: int = abs(second - first)
+            old: int = second
+            shorter: int = min(frames, 16)
+            for i in range(2, shorter):
+                value: int = mem.read_i16(source + i * stride + 2 * channel)
+                differences += abs(value - old)
+                old = value
+            fallback: int = min(32767, max(16, differences // max(1, shorter - 1)))
+            tested: int = _ms_encode_lane(source, target, channels, channel, frames,
+                                          block_frames, best, step, False)
+            plain: int = _ms_encode_lane(source, target, channels, channel, frames,
+                                         block_frames, 0, fallback, False)
+            if plain < tested:
+                best = 0
+                step = fallback
+        _ms_encode_lane(source, target, channels, channel, frames, block_frames, best, step, True)

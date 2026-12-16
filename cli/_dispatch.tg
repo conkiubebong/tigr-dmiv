@@ -59,6 +59,8 @@ _IMA_DECODE: int = 39
 _AIFF_DECODE: int = 40
 _REMUX_OGG_OPUS: int = 41
 _ALAC_DECODE: int = 42
+_MS_ADPCM_DECODE: int = 43
+_MS_ADPCM_ENCODE: int = 44
 
 def first_argument(args: list[str]) -> int:
     # Source runs and native Windows builds include an executable slot.
@@ -106,6 +108,8 @@ def command(args: list[str], first: int) -> int:
         print("       dmiv g711-encode INPUT.wav OUTPUT.wav --law alaw|mulaw")
         print("       dmiv g711-decode INPUT.wav OUTPUT.wav")
         print("       dmiv ima-decode INPUT.wav OUTPUT.wav")
+        print("       dmiv ms-adpcm-decode INPUT.wav OUTPUT.wav")
+        print("       dmiv ms-adpcm-encode INPUT.wav OUTPUT.wav [--block-size BYTES]")
         print("       dmiv aiff-decode INPUT.aiff OUTPUT.wav")
         print("       dmiv y4m-edit INPUT OUTPUT [--crop X Y WIDTH HEIGHT] [--trim START COUNT] [--flip-v]")
         print("       dmiv y4m-transition FIRST SECOND OUTPUT --frames COUNT [--start FRAME]")
@@ -211,6 +215,11 @@ def command(args: list[str], first: int) -> int:
         return _G711_ENCODE
     if len(args) == first + 3 and args[first] == "g711-decode":
         return _G711_DECODE
+    if len(args) == first + 3 and args[first] == "ms-adpcm-decode":
+        return _MS_ADPCM_DECODE
+    if args[first] == "ms-adpcm-encode":
+        if len(args) == first + 3 or (len(args) == first + 5 and args[first + 3] == "--block-size"):
+            return _MS_ADPCM_ENCODE
     if len(args) == first + 3 and args[first] == "ima-decode":
         return _IMA_DECODE
     if len(args) == first + 3 and args[first] == "aiff-decode":
@@ -738,6 +747,13 @@ def wav_transition_options(args: list[str], first: int) -> WavTransition:
     return options
 
 
+def ms_block_size(args: list[str], first: int) -> int:
+    block_size: int = int(args[first + 4]) if len(args) == first + 5 else 1024
+    if block_size < 32 or block_size > 8192:
+        raise ValueError("Microsoft ADPCM block size is outside 32 through 8192 bytes")
+    return block_size
+
+
 def wav_resample_rate(text: str) -> int:
     rate: int = 0
     if len(text) == 0:
@@ -773,7 +789,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             resample_wave: Callable[[str, str, int], None],
             g711_wave: Callable[[str, str, int], None],
             decode_ima: Callable[[str, str], None], decode_aiff: Callable[[str, str], None],
-            remux_ogg_opus: Callable[[str, str], None], decode_alac: Callable[[str, int, str], None]) -> int:
+            remux_ogg_opus: Callable[[str, str], None], decode_alac: Callable[[str, int, str], None],
+            ms_adpcm: Callable[[str, str, int], None]) -> int:
     first: int = first_argument(args)
     action: int = command(args, first)
     if action == _HELP:
@@ -843,6 +860,10 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             g711_wave(args[first + 1], args[first + 2], _g711_law(args[first + 4]))
         elif action == _G711_DECODE:
             g711_wave(args[first + 1], args[first + 2], 0)
+        elif action == _MS_ADPCM_DECODE:
+            ms_adpcm(args[first + 1], args[first + 2], 0)
+        elif action == _MS_ADPCM_ENCODE:
+            ms_adpcm(args[first + 1], args[first + 2], ms_block_size(args, first))
         elif action == _IMA_DECODE:
             decode_ima(args[first + 1], args[first + 2])
         elif action == _AIFF_DECODE:
