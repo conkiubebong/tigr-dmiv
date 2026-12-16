@@ -6,24 +6,24 @@ from dmiv._vendor.h264.decode.state import H264Decoder
 
 
 def check_planes(decoder: H264Decoder, mb_width: int, mb_height: int, slots: int) -> None:
-    decoder.sps.mb_width = mb_width
-    decoder.sps.mb_height = mb_height
+    decoder.parameters.sps.mb_width = mb_width
+    decoder.parameters.sps.mb_height = mb_height
     alloc_sequence(decoder, slots)
 
     luma_bytes: int = slots * mb_width * mb_height * 16 * 16
     chroma_bytes: int = slots * mb_width * mb_height * 8 * 8
     packed_bytes: int = luma_bytes + 2 * chroma_bytes + 21 * 21 + 16 * 16
-    assert len(decoder.frame_store) == (packed_bytes + 7) // 8
-    assert decoder.pool_u == decoder.pool_y + luma_bytes
-    assert decoder.pool_v == decoder.pool_u + chroma_bytes
-    assert decoder.patch == decoder.pool_v + chroma_bytes
-    assert decoder.ta == decoder.patch + 21 * 21
+    assert len(decoder.frames.frame_store) == (packed_bytes + 7) // 8
+    assert decoder.cursor.pool_u == decoder.cursor.pool_y + luma_bytes
+    assert decoder.cursor.pool_v == decoder.cursor.pool_u + chroma_bytes
+    assert decoder.cursor.patch == decoder.cursor.pool_v + chroma_bytes
+    assert decoder.cursor.ta == decoder.cursor.patch + 21 * 21
 
-    last_y: int = decoder.pool_u - 1
-    last_u: int = decoder.pool_v - 1
-    last_v: int = decoder.patch - 1
-    last_patch: int = decoder.ta - 1
-    last_sample: int = decoder.ta + 16 * 16 - 1
+    last_y: int = decoder.cursor.pool_u - 1
+    last_u: int = decoder.cursor.pool_v - 1
+    last_v: int = decoder.cursor.patch - 1
+    last_patch: int = decoder.cursor.ta - 1
+    last_sample: int = decoder.cursor.ta + 16 * 16 - 1
     assert mem.read_u8(last_y) == 0 and mem.read_u8(last_u) == 0
     assert mem.read_u8(last_v) == 0 and mem.read_u8(last_patch) == 0
     assert mem.read_u8(last_sample) == 0
@@ -32,10 +32,10 @@ def check_planes(decoder: H264Decoder, mb_width: int, mb_height: int, slots: int
     mem.write_u8(last_v, 255)
     mem.write_u8(last_patch, 17)
     mem.write_u8(last_sample, 63)
-    assert mem.read_u8(last_y) == 129 and mem.read_u8(decoder.pool_u) == 0
-    assert mem.read_u8(last_u) == 192 and mem.read_u8(decoder.pool_v) == 0
-    assert mem.read_u8(last_v) == 255 and mem.read_u8(decoder.patch) == 0
-    assert mem.read_u8(last_patch) == 17 and mem.read_u8(decoder.ta) == 0
+    assert mem.read_u8(last_y) == 129 and mem.read_u8(decoder.cursor.pool_u) == 0
+    assert mem.read_u8(last_u) == 192 and mem.read_u8(decoder.cursor.pool_v) == 0
+    assert mem.read_u8(last_v) == 255 and mem.read_u8(decoder.cursor.patch) == 0
+    assert mem.read_u8(last_patch) == 17 and mem.read_u8(decoder.cursor.ta) == 0
     assert mem.read_u8(last_sample) == 63
 
 
@@ -46,9 +46,9 @@ def check(rounds: int) -> None:
         check_planes(decoder, 24 + i % 2, 17, 2 + i % 3)
     h264_release_frames(decoder)
     h264_release_frames(decoder)
-    assert len(decoder.frame_store) == 0
-    assert decoder.pool_y == 0 and decoder.pool_u == 0 and decoder.pool_v == 0
-    assert decoder.patch == 0 and decoder.ta == 0
+    assert len(decoder.frames.frame_store) == 0
+    assert decoder.cursor.pool_y == 0 and decoder.cursor.pool_u == 0 and decoder.cursor.pool_v == 0
+    assert decoder.cursor.patch == 0 and decoder.cursor.ta == 0
 
 
 args: list[str] = sys.argv

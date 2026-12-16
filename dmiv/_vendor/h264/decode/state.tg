@@ -18,15 +18,15 @@ from dmiv._vendor.h264.bitstream.reader import BitReader
 H264_OK: int = 0
 H264_PICTURE: int = 1
 
-# --- error codes (decoder.err; entry points return the negated value) ------
+# --- error codes (decoder.cursor.err; entry points return the negated value) ------
 H264_ERR_NONE: int = 0
 H264_ERR_BITSTREAM: int = 1     # malformed or truncated data
-H264_ERR_UNSUPPORTED: int = 2   # feature outside the supported subset (see decoder.unsup)
+H264_ERR_UNSUPPORTED: int = 2   # feature outside the supported subset (see decoder.cursor.unsup)
 H264_ERR_MISSING_PS: int = 3    # slice refers to an SPS/PPS that was never received
 H264_ERR_MISSING_REF: int = 4   # a reference picture is missing (loss, mid-stream start, waiting for IDR)
 H264_ERR_INCOMPLETE: int = 5    # a picture ended with macroblocks missing
 
-# --- reasons for H264_ERR_UNSUPPORTED (decoder.unsup, Sps.unsup, Pps.unsup) -
+# --- reasons for H264_ERR_UNSUPPORTED (decoder.cursor.unsup, Sps.unsup, Pps.unsup) -
 UNSUP_NONE: int = 0
 UNSUP_CABAC: int = 1            # entropy_coding_mode_flag = 1
 UNSUP_INTERLACE: int = 2        # frame_mbs_only_flag = 0 (field pictures / MBAFF)
@@ -166,8 +166,22 @@ class Pps:
         self.redundant_pic_cnt_present = 0
         self.transform_8x8_mode = 0
 
+class _SliceOperations:
+    mod_idc: list[int]
+    mod_val: list[int]
+    mmco_op: list[int]
+    mmco_a: list[int]
+    mmco_b: list[int]
+
+    def __init__(self) -> None:
+        self.mod_idc = []
+        self.mod_val = []
+        self.mmco_op = []
+        self.mmco_a = []
+        self.mmco_b = []
+
+
 class SliceHdr:
-    """Slice header (7.3.3), baseline subset."""
     first_mb: int
     slice_type: int             # 0 = P, 2 = I (after % 5)
     pps_id: int
@@ -187,14 +201,9 @@ class SliceHdr:
     long_term_reference_flag: int
     adaptive_marking: int
     nmod: int                   # reference list modification operations
-    mod_idc: list[int]
-    mod_val: list[int]
     nmmco: int                  # memory management control operations
-    mmco_op: list[int]
-    mmco_a: list[int]
-    mmco_b: list[int]
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.first_mb = 0
         self.slice_type = 2
         self.pps_id = 0
@@ -214,34 +223,32 @@ class SliceHdr:
         self.long_term_reference_flag = 0
         self.adaptive_marking = 0
         self.nmod = 0
-        self.mod_idc = []
-        self.mod_val = []
         self.nmmco = 0
-        self.mmco_op = []
-        self.mmco_a = []
-        self.mmco_b = []
 
-class H264Decoder:
-    """All decoder state. Create with H264Decoder() and call h264_init()
-    (h264_decoder.tg) once before use."""
-    # --- status -----------------------------------------------------------
-    ready: int                  # h264_init() done
-    err: int                    # last error code (H264_ERR_*)
-    unsup: int                  # reason when err == H264_ERR_UNSUPPORTED
-    err_msg: str
-    wait_idr: int               # 1: discard everything up to the next IDR picture
-    # --- bit reader and VLC tables ----------------------------------------
-    br: BitReader
-    vlc: list[int]
-    vb_ct0: int
-    vb_ct1: int
-    vb_ct2: int
-    vb_ctc: int
-    vb_tz: list[int]
-    vb_tzc: list[int]
-    vb_run: list[int]
-    dq: list[int]               # dequantisation factor per (qP % 6) * 16 + raster position
-    # --- parameter sets ---------------------------------------------------
+
+class _BlockNeighbours:
+    nz_y: list[int]
+    ipm: list[int]
+    mvx: list[int]
+    mvy: list[int]
+    refidx: list[int]
+    refpic: list[int]
+    nz_cb: list[int]
+    nz_cr: list[int]
+    # --- reference list of the current slice ------------------------------
+
+    def __init__(self) -> None:
+        self.nz_y = []
+        self.ipm = []
+        self.mvx = []
+        self.mvy = []
+        self.refidx = []
+        self.refpic = []
+        self.nz_cb = []
+        self.nz_cr = []
+
+
+class _ParameterSets:
     sps_tab: list[int]
     pps_tab: list[int]
     sps: Sps                    # active SPS
@@ -249,6 +256,101 @@ class H264Decoder:
     tmp_sps: Sps
     tmp_pps: Pps
     sh: SliceHdr
+    operations: _SliceOperations
+
+    def __init__(self) -> None:
+        self.sps_tab = []
+        self.pps_tab = []
+        self.sps = Sps()
+        self.pps = Pps()
+        self.tmp_sps = Sps()
+        self.tmp_pps = Pps()
+        self.sh = SliceHdr()
+        self.operations = _SliceOperations()
+
+
+class _ReferencePictures:
+    frame_store: list[int]
+    slot_state: list[int]
+    slot_frame_num: list[int]
+    slot_pic_num: list[int]
+    slot_poc: list[int]
+    # --- current picture --------------------------------------------------
+    ref_list: list[int]
+
+    def __init__(self) -> None:
+        self.frame_store = []
+        self.slot_state = []
+        self.slot_frame_num = []
+        self.slot_pic_num = []
+        self.slot_poc = []
+        self.ref_list = []
+
+
+class _MacroblockTables:
+    mb_kind: list[int]
+    mb_slice: list[int]
+    mb_qp: list[int]
+    sl_disable: list[int]
+    sl_alpha: list[int]
+    sl_beta: list[int]
+    neighbours: _BlockNeighbours
+
+    def __init__(self) -> None:
+        self.mb_kind = []
+        self.mb_slice = []
+        self.mb_qp = []
+        self.sl_disable = []
+        self.sl_alpha = []
+        self.sl_beta = []
+        self.neighbours = _BlockNeighbours()
+
+
+class _ResidualWorkspace:
+    coef: list[int]             # 24 blocks * 16 coefficients, raster order inside a block
+    blk: list[int]              # one block in scan order
+    lvl: list[int]
+    blk_nz: list[int]           # per block: 0 = no residual, 1 = DC only, 2 = general
+    i4mode: list[int]
+    edge: list[int]
+    dc: list[int]               # DC levels: 0..15 luma, 16..19 Cb, 20..23 Cr
+
+    def __init__(self) -> None:
+        self.coef = []
+        self.blk = []
+        self.lvl = []
+        self.blk_nz = []
+        self.i4mode = []
+        self.edge = []
+        self.dc = []
+
+
+class _PredictionWorkspace:
+    tb: list[int]
+    tm: list[int]               # intermediate rows of the centre half-sample filter
+    sub_type: list[int]
+    part_ref: list[int]
+    bs_v: list[int]
+    bs_h: list[int]
+    st_sub: list[int]           # counts by sub-macroblock partition
+    dq: list[int]
+
+    def __init__(self) -> None:
+        self.tb = []
+        self.tm = []
+        self.sub_type = []
+        self.part_ref = []
+        self.bs_v = []
+        self.bs_h = []
+        self.st_sub = []
+        self.dq = []
+
+
+class _DecodeCursor:
+    ready: int                  # h264_init() done
+    err: int                    # last error code (H264_ERR_*)
+    unsup: int                  # reason when err == H264_ERR_UNSUPPORTED
+    wait_idr: int               # 1: discard everything up to the next IDR picture
     active_sps_id: int
     active_pps_id: int
     # --- geometry of the active sequence ----------------------------------
@@ -268,17 +370,9 @@ class H264Decoder:
     crop_t: int
     crop_b: int
     # --- frame store ------------------------------------------------------
-    # Owns the packed planes and scratch. The addresses below are valid only
-    # between alloc_sequence and replacement or release of frame_store.
-    frame_store: list[int]
     pool_y: int
     pool_u: int
     pool_v: int
-    slot_state: list[int]
-    slot_frame_num: list[int]
-    slot_pic_num: list[int]
-    slot_poc: list[int]
-    # --- current picture --------------------------------------------------
     pic_active: int
     cur_slot: int
     cur_y: int                  # offset of the current picture in pool_y
@@ -302,22 +396,6 @@ class H264Decoder:
     prev_frame_num: int
     prev_frame_num_offset: int
     # --- per macroblock / per block state of the current picture ----------
-    mb_kind: list[int]
-    mb_slice: list[int]
-    mb_qp: list[int]
-    sl_disable: list[int]
-    sl_alpha: list[int]
-    sl_beta: list[int]
-    nz_y: list[int]
-    ipm: list[int]
-    mvx: list[int]
-    mvy: list[int]
-    refidx: list[int]
-    refpic: list[int]
-    nz_cb: list[int]
-    nz_cr: list[int]
-    # --- reference list of the current slice ------------------------------
-    ref_list: list[int]
     ref_count: int
     # --- macroblock decoding state ----------------------------------------
     qp: int
@@ -332,22 +410,8 @@ class H264Decoder:
     pmx: int
     pmy: int
     # --- scratch ----------------------------------------------------------
-    coef: list[int]             # 24 blocks * 16 coefficients, raster order inside a block
-    blk: list[int]              # one block in scan order
-    lvl: list[int]
-    blk_nz: list[int]           # per block: 0 = no residual, 1 = DC only, 2 = general
-    i4mode: list[int]
-    edge: list[int]
     patch: int
     ta: int
-    tb: list[int]
-    tm: list[int]               # intermediate rows of the centre half-sample filter
-    dc: list[int]               # DC levels: 0..15 luma, 16..19 Cb, 20..23 Cr
-    sub_type: list[int]
-    part_ref: list[int]
-    bs_v: list[int]
-    bs_h: list[int]
-    # --- output -----------------------------------------------------------
     out_slot: int
     out_width: int
     out_height: int
@@ -360,7 +424,6 @@ class H264Decoder:
     cur_has_p: int
     skip_before_picture: int
     common_skip_ref: int        # -2 before the first P slice, -1 for mixed or missing references
-    # --- statistics (for reports and tests) -------------------------------
     st_i4: int
     st_i16: int
     st_ipcm: int
@@ -369,36 +432,17 @@ class H264Decoder:
     st_p8x16: int
     st_p8x8: int
     st_skip: int
-    st_sub: list[int]
     st_slices: int
     st_max_ref: int
     st_reorder: int
     st_mmco: int
     st_frac_mv: int
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.ready = 0
         self.err = 0
         self.unsup = 0
-        self.err_msg = ""
         self.wait_idr = 0
-        self.br = BitReader()
-        self.vlc = []
-        self.vb_ct0 = 0
-        self.vb_ct1 = 0
-        self.vb_ct2 = 0
-        self.vb_ctc = 0
-        self.vb_tz = []
-        self.vb_tzc = []
-        self.vb_run = []
-        self.dq = []
-        self.sps_tab = []
-        self.pps_tab = []
-        self.sps = Sps()
-        self.pps = Pps()
-        self.tmp_sps = Sps()
-        self.tmp_pps = Pps()
-        self.sh = SliceHdr()
         self.active_sps_id = -1
         self.active_pps_id = -1
         self.mbw = 0
@@ -416,14 +460,9 @@ class H264Decoder:
         self.crop_r = 0
         self.crop_t = 0
         self.crop_b = 0
-        self.frame_store = []
         self.pool_y = 0
         self.pool_u = 0
         self.pool_v = 0
-        self.slot_state = []
-        self.slot_frame_num = []
-        self.slot_pic_num = []
-        self.slot_poc = []
         self.pic_active = 0
         self.cur_slot = -1
         self.cur_y = 0
@@ -446,21 +485,6 @@ class H264Decoder:
         self.prev_poc_lsb = 0
         self.prev_frame_num = 0
         self.prev_frame_num_offset = 0
-        self.mb_kind = []
-        self.mb_slice = []
-        self.mb_qp = []
-        self.sl_disable = []
-        self.sl_alpha = []
-        self.sl_beta = []
-        self.nz_y = []
-        self.ipm = []
-        self.mvx = []
-        self.mvy = []
-        self.refidx = []
-        self.refpic = []
-        self.nz_cb = []
-        self.nz_cr = []
-        self.ref_list = []
         self.ref_count = 0
         self.qp = 0
         self.mb_x = 0
@@ -473,21 +497,8 @@ class H264Decoder:
         self.mvmask = 0
         self.pmx = 0
         self.pmy = 0
-        self.coef = []
-        self.blk = []
-        self.lvl = []
-        self.blk_nz = []
-        self.i4mode = []
-        self.edge = []
         self.patch = 0
         self.ta = 0
-        self.tb = []
-        self.tm = []
-        self.dc = []
-        self.sub_type = []
-        self.part_ref = []
-        self.bs_v = []
-        self.bs_h = []
         self.out_slot = -1
         self.out_width = 0
         self.out_height = 0
@@ -508,12 +519,38 @@ class H264Decoder:
         self.st_p8x16 = 0
         self.st_p8x8 = 0
         self.st_skip = 0
-        self.st_sub = []
         self.st_slices = 0
         self.st_max_ref = 0
         self.st_reorder = 0
         self.st_mmco = 0
         self.st_frac_mv = 0
+
+
+class H264Decoder:
+    """Own the decoder state. Call h264_init once before feeding NAL units.
+
+    The cursor contains only scalar values. Each of the other records owns
+    a bounded set of references that the DaoMai runtime can walk on drop.
+    """
+    err_msg: str
+    br: BitReader
+    parameters: _ParameterSets
+    frames: _ReferencePictures
+    blocks: _MacroblockTables
+    residual: _ResidualWorkspace
+    scratch: _PredictionWorkspace
+    cursor: _DecodeCursor
+
+    def __init__(self) -> None:
+        self.err_msg = ""
+        self.br = BitReader()
+        self.parameters = _ParameterSets()
+        self.frames = _ReferencePictures()
+        self.blocks = _MacroblockTables()
+        self.residual = _ResidualWorkspace()
+        self.scratch = _PredictionWorkspace()
+        self.cursor = _DecodeCursor()
+
 
 def fill_zeros(out: list[int], n: int):
     """Append n zeros."""
@@ -531,15 +568,15 @@ def fill_value(out: list[int], n: int, v: int):
 
 def set_error(d: H264Decoder, code: int, msg: str) -> int:
     """Record an error and return its negated code."""
-    d.err = code
+    d.cursor.err = code
     d.err_msg = msg
     if code != H264_ERR_UNSUPPORTED:
-        d.unsup = UNSUP_NONE
+        d.cursor.unsup = UNSUP_NONE
     return 0 - code
 
 def set_unsupported(d: H264Decoder, reason: int, msg: str) -> int:
-    d.err = H264_ERR_UNSUPPORTED
-    d.unsup = reason
+    d.cursor.err = H264_ERR_UNSUPPORTED
+    d.cursor.unsup = reason
     d.err_msg = "unsupported: " + msg
     return 0 - H264_ERR_UNSUPPORTED
 

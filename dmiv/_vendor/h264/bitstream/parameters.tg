@@ -341,8 +341,8 @@ def pps_load(tab: list[int], pps_id: int, p: Pps):
     p.transform_8x8_mode = tab[o + 17]
 
 def parse_slice_header(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
-    """Parse the slice header at d.br into d.sh, loading the PPS and SPS it
-    refers to into d.pps / d.sps. Returns 0 or a negative error (set_error)."""
+    """Parse the slice header at d.br into d.parameters.sh, loading the PPS and SPS it
+    refers to into d.parameters.pps / d.parameters.sps. Returns 0 or a negative error (set_error)."""
     sh_first_mb = br_ue(d.br)
     st = br_ue(d.br)
     pps_id = br_ue(d.br)
@@ -351,85 +351,85 @@ def parse_slice_header(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
     st = st % 5
     if pps_id >= MAX_PPS:
         return set_error(d, H264_ERR_BITSTREAM, "slice header: pic_parameter_set_id out of range")
-    if d.pps_tab[pps_id * PPS_STRIDE] == 0:
+    if d.parameters.pps_tab[pps_id * PPS_STRIDE] == 0:
         return set_error(d, H264_ERR_MISSING_PS, "slice refers to PPS " + str(pps_id) + " which was not received")
-    pps_load(d.pps_tab, pps_id, d.pps)
-    if d.sps_tab[d.pps.sps_id * SPS_STRIDE] == 0:
-        return set_error(d, H264_ERR_MISSING_PS, "PPS refers to SPS " + str(d.pps.sps_id) + " which was not received")
-    sps_load(d.sps_tab, d.pps.sps_id, d.sps)
-    if d.sps.unsup != UNSUP_NONE:
-        return set_unsupported(d, d.sps.unsup, unsup_name(d.sps.unsup) + " [SPS, profile_idc=" + str(d.sps.profile_idc) + "]")
-    if d.pps.unsup != UNSUP_NONE:
-        return set_unsupported(d, d.pps.unsup, unsup_name(d.pps.unsup) + " [PPS, profile_idc=" + str(d.sps.profile_idc) + "]")
+    pps_load(d.parameters.pps_tab, pps_id, d.parameters.pps)
+    if d.parameters.sps_tab[d.parameters.pps.sps_id * SPS_STRIDE] == 0:
+        return set_error(d, H264_ERR_MISSING_PS, "PPS refers to SPS " + str(d.parameters.pps.sps_id) + " which was not received")
+    sps_load(d.parameters.sps_tab, d.parameters.pps.sps_id, d.parameters.sps)
+    if d.parameters.sps.unsup != UNSUP_NONE:
+        return set_unsupported(d, d.parameters.sps.unsup, unsup_name(d.parameters.sps.unsup) + " [SPS, profile_idc=" + str(d.parameters.sps.profile_idc) + "]")
+    if d.parameters.pps.unsup != UNSUP_NONE:
+        return set_unsupported(d, d.parameters.pps.unsup, unsup_name(d.parameters.pps.unsup) + " [PPS, profile_idc=" + str(d.parameters.sps.profile_idc) + "]")
     if st == 1:
         return set_unsupported(d, UNSUP_B_SLICE, "B slices (slice_type=1)")
     if st == 3 or st == 4:
         return set_unsupported(d, UNSUP_SP_SI, "SP/SI slices (slice_type=" + str(st) + ")")
-    d.sh.first_mb = sh_first_mb
-    d.sh.slice_type = st
-    d.sh.pps_id = pps_id
-    d.sh.frame_num = br_u(d.br, d.sps.log2_max_frame_num)
-    d.sh.idr_pic_id = 0
+    d.parameters.sh.first_mb = sh_first_mb
+    d.parameters.sh.slice_type = st
+    d.parameters.sh.pps_id = pps_id
+    d.parameters.sh.frame_num = br_u(d.br, d.parameters.sps.log2_max_frame_num)
+    d.parameters.sh.idr_pic_id = 0
     if nal_type == 5:
-        d.sh.idr_pic_id = br_ue(d.br)
-        if d.sh.idr_pic_id > 65535:
+        d.parameters.sh.idr_pic_id = br_ue(d.br)
+        if d.parameters.sh.idr_pic_id > 65535:
             return set_error(d, H264_ERR_BITSTREAM, "slice header: idr_pic_id out of range")
-    d.sh.poc_lsb = 0
-    d.sh.delta_poc_bottom = 0
-    d.sh.delta_poc0 = 0
-    d.sh.delta_poc1 = 0
-    if d.sps.poc_type == 0:
-        d.sh.poc_lsb = br_u(d.br, d.sps.log2_max_poc_lsb)
-        if d.pps.bottom_field_pic_order == 1:
-            d.sh.delta_poc_bottom = br_se(d.br)
-    elif d.sps.poc_type == 1 and d.sps.delta_pic_order_always_zero == 0:
-        d.sh.delta_poc0 = br_se(d.br)
-        if d.pps.bottom_field_pic_order == 1:
-            d.sh.delta_poc1 = br_se(d.br)
-    d.sh.redundant_pic_cnt = 0
-    if d.pps.redundant_pic_cnt_present == 1:
-        d.sh.redundant_pic_cnt = br_ue(d.br)
-    d.sh.num_ref_idx_active = d.pps.num_ref_idx_l0_default
-    d.sh.nmod = 0
-    d.sh.mod_idc = []
-    d.sh.mod_val = []
+    d.parameters.sh.poc_lsb = 0
+    d.parameters.sh.delta_poc_bottom = 0
+    d.parameters.sh.delta_poc0 = 0
+    d.parameters.sh.delta_poc1 = 0
+    if d.parameters.sps.poc_type == 0:
+        d.parameters.sh.poc_lsb = br_u(d.br, d.parameters.sps.log2_max_poc_lsb)
+        if d.parameters.pps.bottom_field_pic_order == 1:
+            d.parameters.sh.delta_poc_bottom = br_se(d.br)
+    elif d.parameters.sps.poc_type == 1 and d.parameters.sps.delta_pic_order_always_zero == 0:
+        d.parameters.sh.delta_poc0 = br_se(d.br)
+        if d.parameters.pps.bottom_field_pic_order == 1:
+            d.parameters.sh.delta_poc1 = br_se(d.br)
+    d.parameters.sh.redundant_pic_cnt = 0
+    if d.parameters.pps.redundant_pic_cnt_present == 1:
+        d.parameters.sh.redundant_pic_cnt = br_ue(d.br)
+    d.parameters.sh.num_ref_idx_active = d.parameters.pps.num_ref_idx_l0_default
+    d.parameters.sh.nmod = 0
+    d.parameters.operations.mod_idc = []
+    d.parameters.operations.mod_val = []
     if st == 0:
         if br_bit(d.br) == 1:
-            d.sh.num_ref_idx_active = br_ue(d.br) + 1
-        if d.sh.num_ref_idx_active > 16:
+            d.parameters.sh.num_ref_idx_active = br_ue(d.br) + 1
+        if d.parameters.sh.num_ref_idx_active > 16:
             return set_error(d, H264_ERR_BITSTREAM, "slice header: num_ref_idx_l0_active_minus1 > 15 in a frame")
         if br_bit(d.br) == 1:
             while True:
                 idc = br_ue(d.br)
                 if idc == 3:
                     break
-                if idc > 3 or d.br.err != 0 or d.sh.nmod > 66:
+                if idc > 3 or d.br.err != 0 or d.parameters.sh.nmod > 66:
                     return set_error(d, H264_ERR_BITSTREAM, "slice header: bad ref_pic_list_modification")
                 v = br_ue(d.br)
-                d.sh.mod_idc.append(idc)
-                d.sh.mod_val.append(v)
-                d.sh.nmod = d.sh.nmod + 1
-        if d.pps.weighted_pred == 1:
+                d.parameters.operations.mod_idc.append(idc)
+                d.parameters.operations.mod_val.append(v)
+                d.parameters.sh.nmod = d.parameters.sh.nmod + 1
+        if d.parameters.pps.weighted_pred == 1:
             return set_unsupported(d, UNSUP_WEIGHTED_PRED, "weighted prediction (weighted_pred_flag=1)")
-    d.sh.no_output_of_prior_pics = 0
-    d.sh.long_term_reference_flag = 0
-    d.sh.adaptive_marking = 0
-    d.sh.nmmco = 0
-    d.sh.mmco_op = []
-    d.sh.mmco_a = []
-    d.sh.mmco_b = []
+    d.parameters.sh.no_output_of_prior_pics = 0
+    d.parameters.sh.long_term_reference_flag = 0
+    d.parameters.sh.adaptive_marking = 0
+    d.parameters.sh.nmmco = 0
+    d.parameters.operations.mmco_op = []
+    d.parameters.operations.mmco_a = []
+    d.parameters.operations.mmco_b = []
     if ref_idc != 0:
         if nal_type == 5:
-            d.sh.no_output_of_prior_pics = br_bit(d.br)
-            d.sh.long_term_reference_flag = br_bit(d.br)
+            d.parameters.sh.no_output_of_prior_pics = br_bit(d.br)
+            d.parameters.sh.long_term_reference_flag = br_bit(d.br)
         else:
-            d.sh.adaptive_marking = br_bit(d.br)
-            if d.sh.adaptive_marking == 1:
+            d.parameters.sh.adaptive_marking = br_bit(d.br)
+            if d.parameters.sh.adaptive_marking == 1:
                 while True:
                     op = br_ue(d.br)
                     if op == 0:
                         break
-                    if op > 6 or d.br.err != 0 or d.sh.nmmco > 66:
+                    if op > 6 or d.br.err != 0 or d.parameters.sh.nmmco > 66:
                         return set_error(d, H264_ERR_BITSTREAM, "slice header: bad memory_management_control_operation")
                     a = 0
                     b = 0
@@ -441,26 +441,26 @@ def parse_slice_header(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
                         b = br_ue(d.br)
                     if op == 4:
                         a = br_ue(d.br)
-                    d.sh.mmco_op.append(op)
-                    d.sh.mmco_a.append(a)
-                    d.sh.mmco_b.append(b)
-                    d.sh.nmmco = d.sh.nmmco + 1
-    d.sh.qp_delta = br_se(d.br)
-    d.sh.disable_deblock = 0
-    d.sh.alpha_off = 0
-    d.sh.beta_off = 0
-    if d.pps.deblocking_control == 1:
-        d.sh.disable_deblock = br_ue(d.br)
-        if d.sh.disable_deblock > 2:
+                    d.parameters.operations.mmco_op.append(op)
+                    d.parameters.operations.mmco_a.append(a)
+                    d.parameters.operations.mmco_b.append(b)
+                    d.parameters.sh.nmmco = d.parameters.sh.nmmco + 1
+    d.parameters.sh.qp_delta = br_se(d.br)
+    d.parameters.sh.disable_deblock = 0
+    d.parameters.sh.alpha_off = 0
+    d.parameters.sh.beta_off = 0
+    if d.parameters.pps.deblocking_control == 1:
+        d.parameters.sh.disable_deblock = br_ue(d.br)
+        if d.parameters.sh.disable_deblock > 2:
             return set_error(d, H264_ERR_BITSTREAM, "slice header: disable_deblocking_filter_idc > 2")
-        if d.sh.disable_deblock != 1:
-            d.sh.alpha_off = br_se(d.br)
-            d.sh.beta_off = br_se(d.br)
-            if d.sh.alpha_off < -6 or d.sh.alpha_off > 6 or d.sh.beta_off < -6 or d.sh.beta_off > 6:
+        if d.parameters.sh.disable_deblock != 1:
+            d.parameters.sh.alpha_off = br_se(d.br)
+            d.parameters.sh.beta_off = br_se(d.br)
+            if d.parameters.sh.alpha_off < -6 or d.parameters.sh.alpha_off > 6 or d.parameters.sh.beta_off < -6 or d.parameters.sh.beta_off > 6:
                 return set_error(d, H264_ERR_BITSTREAM, "slice header: deblocking offset out of range")
     if d.br.err != 0:
         return set_error(d, H264_ERR_BITSTREAM, "slice header truncated")
-    qp = d.pps.pic_init_qp + d.sh.qp_delta
+    qp = d.parameters.pps.pic_init_qp + d.parameters.sh.qp_delta
     if qp < 0 or qp > 51:
         return set_error(d, H264_ERR_BITSTREAM, "slice header: slice QP out of range")
     return 0

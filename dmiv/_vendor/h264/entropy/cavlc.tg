@@ -4,7 +4,7 @@
 # level_prefix / level_suffix, total_zeros, run_before.
 #
 # VLC decoding uses one small generic table per code table, built once by
-# cavlc_init() from the (length, code) lists of h264_tables.tg:
+# from the (length, code) lists of the H.264 syntax tables:
 #   header: for each number z of leading zero bits (0..16) two ints,
 #           [index of the sub-table, number sb of suffix bits];
 #   sub-table: 2^sb entries indexed by the sb bits that follow the first
@@ -95,39 +95,63 @@ def vlc_get(r: BitReader, vlc: list[int], base: int) -> int:
         return -1
     return e & 255
 
-def cavlc_init(d: H264Decoder):
-    """Build all VLC tables into d.vlc."""
-    d.vlc = []
-    d.vb_tz = []
-    d.vb_tzc = []
-    d.vb_run = []
-    d.vb_ct0 = vlc_build(d.vlc, CT0_LEN, CT0_CODE, 0, 68)
-    d.vb_ct1 = vlc_build(d.vlc, CT1_LEN, CT1_CODE, 0, 68)
-    d.vb_ct2 = vlc_build(d.vlc, CT2_LEN, CT2_CODE, 0, 68)
-    d.vb_ctc = vlc_build(d.vlc, CTC_LEN, CTC_CODE, 0, 20)
-    d.vb_tz.append(0)
+class _CavlcTables:
+    vlc: list[int]
+    total_zeros: list[int]
+    chroma_zeros: list[int]
+    run_before: list[int]
+    coeff_token_0: int
+    coeff_token_1: int
+    coeff_token_2: int
+    coeff_token_chroma: int
+
+    def __init__(self) -> None:
+        self.vlc = []
+        self.total_zeros = []
+        self.chroma_zeros = []
+        self.run_before = []
+        self.coeff_token_0 = 0
+        self.coeff_token_1 = 0
+        self.coeff_token_2 = 0
+        self.coeff_token_chroma = 0
+
+
+def _build_cavlc_tables() -> _CavlcTables:
+    tables: _CavlcTables = _CavlcTables()
+    tables.coeff_token_0 = vlc_build(tables.vlc, CT0_LEN, CT0_CODE, 0, 68)
+    tables.coeff_token_1 = vlc_build(tables.vlc, CT1_LEN, CT1_CODE, 0, 68)
+    tables.coeff_token_2 = vlc_build(tables.vlc, CT2_LEN, CT2_CODE, 0, 68)
+    tables.coeff_token_chroma = vlc_build(tables.vlc, CTC_LEN, CTC_CODE, 0, 20)
+    tables.total_zeros.append(0)
     tc = 1
     while tc <= 15:
-        b = vlc_build(d.vlc, TZ_LEN, TZ_CODE, TZ_OFF[tc], 17 - tc)
-        d.vb_tz.append(b)
+        b = vlc_build(tables.vlc, TZ_LEN, TZ_CODE, TZ_OFF[tc], 17 - tc)
+        tables.total_zeros.append(b)
         tc = tc + 1
-    d.vb_tzc.append(0)
+    tables.chroma_zeros.append(0)
     tc = 1
     while tc <= 3:
-        b = vlc_build(d.vlc, TZC_LEN, TZC_CODE, TZC_OFF[tc], 5 - tc)
-        d.vb_tzc.append(b)
+        b = vlc_build(tables.vlc, TZC_LEN, TZC_CODE, TZC_OFF[tc], 5 - tc)
+        tables.chroma_zeros.append(b)
         tc = tc + 1
-    d.vb_run.append(0)
+    tables.run_before.append(0)
     zl = 1
     while zl <= 7:
-        b = vlc_build(d.vlc, RUN_LEN, RUN_CODE, RUN_OFF[zl], RUN_OFF[zl + 1] - RUN_OFF[zl])
-        d.vb_run.append(b)
+        b = vlc_build(tables.vlc, RUN_LEN, RUN_CODE, RUN_OFF[zl], RUN_OFF[zl + 1] - RUN_OFF[zl])
+        tables.run_before.append(b)
         zl = zl + 1
+    return tables
+
+
+# Syntax tables are built once during module initialization. Decoders
+# only read them, so separate streams can decode concurrently.
+_CAVLC_TABLES: _CavlcTables = _build_cavlc_tables()
+
 
 def cavlc_residual(d: H264Decoder, nc: int, max_coeff: int) -> int:
     """residual_block_cavlc(): parse one block of up to max_coeff (4, 15 or
     16) coefficients. nc is the nC of 9.2.1 (-1 for chroma DC). Returns
-    TotalCoeff, with the levels in d.blk[0..max_coeff) in scan order when it
+    TotalCoeff, with the levels in d.residual.blk[0..max_coeff) in scan order when it
     is > 0, or -1 (d.br.err set) for invalid data."""
     tc = 0
     t1 = 0
@@ -139,18 +163,18 @@ def cavlc_residual(d: H264Decoder, nc: int, max_coeff: int) -> int:
     else:
         tok = 0
         if nc < 0:
-            tok = vlc_get(d.br, d.vlc, d.vb_ctc)
+            tok = vlc_get(d.br, _CAVLC_TABLES.vlc, _CAVLC_TABLES.coeff_token_chroma)
             if tok < 0:
                 return -1
             t1 = tok // 5
             tc = tok % 5
         else:
             if nc < 2:
-                tok = vlc_get(d.br, d.vlc, d.vb_ct0)
+                tok = vlc_get(d.br, _CAVLC_TABLES.vlc, _CAVLC_TABLES.coeff_token_0)
             elif nc < 4:
-                tok = vlc_get(d.br, d.vlc, d.vb_ct1)
+                tok = vlc_get(d.br, _CAVLC_TABLES.vlc, _CAVLC_TABLES.coeff_token_1)
             else:
-                tok = vlc_get(d.br, d.vlc, d.vb_ct2)
+                tok = vlc_get(d.br, _CAVLC_TABLES.vlc, _CAVLC_TABLES.coeff_token_2)
             if tok < 0:
                 return -1
             t1 = tok // 17
@@ -164,7 +188,7 @@ def cavlc_residual(d: H264Decoder, nc: int, max_coeff: int) -> int:
         return -1
     i = 0
     while i < max_coeff:
-        d.blk[i] = 0
+        d.residual.blk[i] = 0
         i = i + 1
     suffix_length = 0
     if tc > 10 and t1 < 3:
@@ -215,7 +239,7 @@ def cavlc_residual(d: H264Decoder, nc: int, max_coeff: int) -> int:
                 mag = 0 - mag
             if mag > (3 << (suffix_length - 1)) and suffix_length < 6:
                 suffix_length = suffix_length + 1
-        d.lvl[i] = lv
+        d.residual.lvl[i] = lv
         i = i + 1
     if d.br.pos > d.br.limit:
         d.br.err = 1
@@ -224,9 +248,9 @@ def cavlc_residual(d: H264Decoder, nc: int, max_coeff: int) -> int:
     total_zeros = 0
     if tc < max_coeff:
         if max_coeff == 4:
-            total_zeros = vlc_get(d.br, d.vlc, d.vb_tzc[tc])
+            total_zeros = vlc_get(d.br, _CAVLC_TABLES.vlc, _CAVLC_TABLES.chroma_zeros[tc])
         else:
-            total_zeros = vlc_get(d.br, d.vlc, d.vb_tz[tc])
+            total_zeros = vlc_get(d.br, _CAVLC_TABLES.vlc, _CAVLC_TABLES.total_zeros[tc])
         if total_zeros < 0:
             return -1
     pos = tc - 1 + total_zeros
@@ -236,14 +260,14 @@ def cavlc_residual(d: H264Decoder, nc: int, max_coeff: int) -> int:
     zeros_left = total_zeros
     i = 0
     while i < tc:
-        d.blk[pos] = d.lvl[i]
+        d.residual.blk[pos] = d.residual.lvl[i]
         if i < tc - 1:
             run = 0
             if zeros_left > 0:
                 zl = zeros_left
                 if zl > 7:
                     zl = 7
-                run = vlc_get(d.br, d.vlc, d.vb_run[zl])
+                run = vlc_get(d.br, _CAVLC_TABLES.vlc, _CAVLC_TABLES.run_before[zl])
                 if run < 0 or run > zeros_left:
                     d.br.err = 1
                     return -1

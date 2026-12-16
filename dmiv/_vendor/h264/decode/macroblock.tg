@@ -25,54 +25,54 @@ def chroma_qp(qp: int, offset: int) -> int:
 def mb_begin(d: H264Decoder, mb: int):
     """Set the position and neighbour availability (6.4.9, same slice and
     already decoded) of macroblock `mb` and clear its coefficient counts."""
-    d.mb_addr = mb
-    d.mb_x = mb % d.mbw
-    d.mb_y = mb // d.mbw
-    sn = d.slice_num
-    d.avail_a = 0
-    d.avail_b = 0
-    d.avail_c = 0
-    d.avail_d = 0
-    if d.mb_x > 0 and d.mb_slice[mb - 1] == sn:
-        d.avail_a = 1
-    if d.mb_y > 0:
-        if d.mb_slice[mb - d.mbw] == sn:
-            d.avail_b = 1
-        if d.mb_x + 1 < d.mbw and d.mb_slice[mb - d.mbw + 1] == sn:
-            d.avail_c = 1
-        if d.mb_x > 0 and d.mb_slice[mb - d.mbw - 1] == sn:
-            d.avail_d = 1
-    d.mb_slice[mb] = sn
-    d.mvmask = 0
-    g = (d.mb_y * 4) * d.b4w + d.mb_x * 4
+    d.cursor.mb_addr = mb
+    d.cursor.mb_x = mb % d.cursor.mbw
+    d.cursor.mb_y = mb // d.cursor.mbw
+    sn = d.cursor.slice_num
+    d.cursor.avail_a = 0
+    d.cursor.avail_b = 0
+    d.cursor.avail_c = 0
+    d.cursor.avail_d = 0
+    if d.cursor.mb_x > 0 and d.blocks.mb_slice[mb - 1] == sn:
+        d.cursor.avail_a = 1
+    if d.cursor.mb_y > 0:
+        if d.blocks.mb_slice[mb - d.cursor.mbw] == sn:
+            d.cursor.avail_b = 1
+        if d.cursor.mb_x + 1 < d.cursor.mbw and d.blocks.mb_slice[mb - d.cursor.mbw + 1] == sn:
+            d.cursor.avail_c = 1
+        if d.cursor.mb_x > 0 and d.blocks.mb_slice[mb - d.cursor.mbw - 1] == sn:
+            d.cursor.avail_d = 1
+    d.blocks.mb_slice[mb] = sn
+    d.cursor.mvmask = 0
+    g = (d.cursor.mb_y * 4) * d.cursor.b4w + d.cursor.mb_x * 4
     y = 0
     while y < 4:
-        o = g + y * d.b4w
-        d.nz_y[o] = 0
-        d.nz_y[o + 1] = 0
-        d.nz_y[o + 2] = 0
-        d.nz_y[o + 3] = 0
+        o = g + y * d.cursor.b4w
+        d.blocks.neighbours.nz_y[o] = 0
+        d.blocks.neighbours.nz_y[o + 1] = 0
+        d.blocks.neighbours.nz_y[o + 2] = 0
+        d.blocks.neighbours.nz_y[o + 3] = 0
         y = y + 1
-    c = (d.mb_y * 2) * d.b2w + d.mb_x * 2
-    d.nz_cb[c] = 0
-    d.nz_cb[c + 1] = 0
-    d.nz_cb[c + d.b2w] = 0
-    d.nz_cb[c + d.b2w + 1] = 0
-    d.nz_cr[c] = 0
-    d.nz_cr[c + 1] = 0
-    d.nz_cr[c + d.b2w] = 0
-    d.nz_cr[c + d.b2w + 1] = 0
+    c = (d.cursor.mb_y * 2) * d.cursor.b2w + d.cursor.mb_x * 2
+    d.blocks.neighbours.nz_cb[c] = 0
+    d.blocks.neighbours.nz_cb[c + 1] = 0
+    d.blocks.neighbours.nz_cb[c + d.cursor.b2w] = 0
+    d.blocks.neighbours.nz_cb[c + d.cursor.b2w + 1] = 0
+    d.blocks.neighbours.nz_cr[c] = 0
+    d.blocks.neighbours.nz_cr[c + 1] = 0
+    d.blocks.neighbours.nz_cr[c + d.cursor.b2w] = 0
+    d.blocks.neighbours.nz_cr[c + d.cursor.b2w + 1] = 0
 
 def luma_nc(d: H264Decoder, bx: int, by: int, g: int) -> int:
     """nC of 9.2.1 for the luma block (bx, by) at grid index g."""
-    has_l = bx > 0 or d.avail_a != 0
-    has_t = by > 0 or d.avail_b != 0
+    has_l = bx > 0 or d.cursor.avail_a != 0
+    has_t = by > 0 or d.cursor.avail_b != 0
     if has_l and has_t:
-        return (d.nz_y[g - 1] + d.nz_y[g - d.b4w] + 1) >> 1
+        return (d.blocks.neighbours.nz_y[g - 1] + d.blocks.neighbours.nz_y[g - d.cursor.b4w] + 1) >> 1
     if has_l:
-        return d.nz_y[g - 1]
+        return d.blocks.neighbours.nz_y[g - 1]
     if has_t:
-        return d.nz_y[g - d.b4w]
+        return d.blocks.neighbours.nz_y[g - d.cursor.b4w]
     return 0
 
 def chroma_nc(nz: list[int], cx: int, cy: int, c: int, stride: int, avail_a: int, avail_b: int) -> int:
@@ -87,16 +87,16 @@ def chroma_nc(nz: list[int], cx: int, cy: int, c: int, stride: int, avail_a: int
     return 0
 
 def parse_residual(d: H264Decoder, cbp: int, i16: int) -> int:
-    """residual() of 7.3.5.3 with scaling (8.5.9, 8.5.12.1): fills d.coef
-    with scaled coefficients and d.blk_nz with what each block needs.
+    """residual() of 7.3.5.3 with scaling (8.5.9, 8.5.12.1): fills d.residual.coef
+    with scaled coefficients and d.residual.blk_nz with what each block needs.
     Returns 0 or -1 (bitstream error)."""
-    qp = d.qp
+    qp = d.cursor.qp
     q6 = qp // 6
     qm = (qp % 6) * 16
-    gbase = (d.mb_y * 4) * d.b4w + d.mb_x * 4
+    gbase = (d.cursor.mb_y * 4) * d.cursor.b4w + d.cursor.mb_x * 4
     k = 0
     while k < 24:
-        d.blk_nz[k] = 0
+        d.residual.blk_nz[k] = 0
         k = k + 1
     if i16 != 0:
         nc = luma_nc(d, 0, 0, gbase)
@@ -106,22 +106,22 @@ def parse_residual(d: H264Decoder, cbp: int, i16: int) -> int:
         if tc > 0:
             i = 0
             while i < 16:
-                d.dc[ZIGZAG4[i]] = d.blk[i]
+                d.residual.dc[ZIGZAG4[i]] = d.residual.blk[i]
                 i = i + 1
-            luma_dc_transform(d.dc, qp)
+            luma_dc_transform(d.residual.dc, qp)
             k = 0
             while k < 16:
-                v = d.dc[k]
+                v = d.residual.dc[k]
                 if v != 0:
-                    d.coef[k * 16] = v
-                    d.blk_nz[k] = 1
+                    d.residual.coef[k * 16] = v
+                    d.residual.blk_nz[k] = 1
                 k = k + 1
     k = 0
     while k < 16:
         if ((cbp >> (k >> 2)) & 1) != 0:
             bx = BLK_X[k]
             by = BLK_Y[k]
-            g = gbase + by * d.b4w + bx
+            g = gbase + by * d.cursor.b4w + bx
             nc = luma_nc(d, bx, by, g)
             sb = by * 4 + bx
             co = sb * 16
@@ -132,12 +132,12 @@ def parse_residual(d: H264Decoder, cbp: int, i16: int) -> int:
                 if tc > 0:
                     i = 0
                     while i < 15:
-                        lv = d.blk[i]
+                        lv = d.residual.blk[i]
                         if lv != 0:
                             pos = ZIGZAG4[i + 1]
-                            d.coef[co + pos] = (lv * d.dq[qm + pos]) << q6
+                            d.residual.coef[co + pos] = (lv * d.scratch.dq[qm + pos]) << q6
                         i = i + 1
-                    d.blk_nz[sb] = 2
+                    d.residual.blk_nz[sb] = 2
             else:
                 tc = cavlc_residual(d, nc, 16)
                 if tc < 0:
@@ -145,61 +145,61 @@ def parse_residual(d: H264Decoder, cbp: int, i16: int) -> int:
                 if tc > 0:
                     i = 0
                     while i < 16:
-                        lv = d.blk[i]
+                        lv = d.residual.blk[i]
                         if lv != 0:
                             pos = ZIGZAG4[i]
-                            d.coef[co + pos] = (lv * d.dq[qm + pos]) << q6
+                            d.residual.coef[co + pos] = (lv * d.scratch.dq[qm + pos]) << q6
                         i = i + 1
-                    if tc == 1 and d.blk[0] != 0:
-                        d.blk_nz[sb] = 1
+                    if tc == 1 and d.residual.blk[0] != 0:
+                        d.residual.blk_nz[sb] = 1
                     else:
-                        d.blk_nz[sb] = 2
-            d.nz_y[g] = tc
+                        d.residual.blk_nz[sb] = 2
+            d.blocks.neighbours.nz_y[g] = tc
         k = k + 1
     cc = cbp >> 4
     if cc != 0:
         comp = 0
         while comp < 2:
-            qpc = chroma_qp(qp, d.pps.chroma_qp_offset)
+            qpc = chroma_qp(qp, d.parameters.pps.chroma_qp_offset)
             if comp == 1:
-                qpc = chroma_qp(qp, d.pps.chroma_qp_offset2)
+                qpc = chroma_qp(qp, d.parameters.pps.chroma_qp_offset2)
             tc = cavlc_residual(d, -1, 4)
             if tc < 0:
                 return -1
             if tc > 0:
                 o = 16 + comp * 4
-                d.dc[o] = d.blk[0]
-                d.dc[o + 1] = d.blk[1]
-                d.dc[o + 2] = d.blk[2]
-                d.dc[o + 3] = d.blk[3]
-                chroma_dc_transform(d.dc, o, qpc)
+                d.residual.dc[o] = d.residual.blk[0]
+                d.residual.dc[o + 1] = d.residual.blk[1]
+                d.residual.dc[o + 2] = d.residual.blk[2]
+                d.residual.dc[o + 3] = d.residual.blk[3]
+                chroma_dc_transform(d.residual.dc, o, qpc)
                 k = 0
                 while k < 4:
-                    v = d.dc[o + k]
+                    v = d.residual.dc[o + k]
                     if v != 0:
-                        d.coef[256 + comp * 64 + k * 16] = v
-                        d.blk_nz[16 + comp * 4 + k] = 1
+                        d.residual.coef[256 + comp * 64 + k * 16] = v
+                        d.residual.blk_nz[16 + comp * 4 + k] = 1
                     k = k + 1
             comp = comp + 1
         if cc == 2:
-            cbase = (d.mb_y * 2) * d.b2w + d.mb_x * 2
+            cbase = (d.cursor.mb_y * 2) * d.cursor.b2w + d.cursor.mb_x * 2
             comp = 0
             while comp < 2:
-                qpc = chroma_qp(qp, d.pps.chroma_qp_offset)
+                qpc = chroma_qp(qp, d.parameters.pps.chroma_qp_offset)
                 if comp == 1:
-                    qpc = chroma_qp(qp, d.pps.chroma_qp_offset2)
+                    qpc = chroma_qp(qp, d.parameters.pps.chroma_qp_offset2)
                 c6 = qpc // 6
                 cm = (qpc % 6) * 16
                 k = 0
                 while k < 4:
                     cx = k & 1
                     cy = k >> 1
-                    c = cbase + cy * d.b2w + cx
+                    c = cbase + cy * d.cursor.b2w + cx
                     nc = 0
                     if comp == 0:
-                        nc = chroma_nc(d.nz_cb, cx, cy, c, d.b2w, d.avail_a, d.avail_b)
+                        nc = chroma_nc(d.blocks.neighbours.nz_cb, cx, cy, c, d.cursor.b2w, d.cursor.avail_a, d.cursor.avail_b)
                     else:
-                        nc = chroma_nc(d.nz_cr, cx, cy, c, d.b2w, d.avail_a, d.avail_b)
+                        nc = chroma_nc(d.blocks.neighbours.nz_cr, cx, cy, c, d.cursor.b2w, d.cursor.avail_a, d.cursor.avail_b)
                     tc = cavlc_residual(d, nc, 15)
                     if tc < 0:
                         return -1
@@ -207,16 +207,16 @@ def parse_residual(d: H264Decoder, cbp: int, i16: int) -> int:
                         co = 256 + comp * 64 + k * 16
                         i = 0
                         while i < 15:
-                            lv = d.blk[i]
+                            lv = d.residual.blk[i]
                             if lv != 0:
                                 pos = ZIGZAG4[i + 1]
-                                d.coef[co + pos] = (lv * d.dq[cm + pos]) << c6
+                                d.residual.coef[co + pos] = (lv * d.scratch.dq[cm + pos]) << c6
                             i = i + 1
-                        d.blk_nz[16 + comp * 4 + k] = 2
+                        d.residual.blk_nz[16 + comp * 4 + k] = 2
                     if comp == 0:
-                        d.nz_cb[c] = tc
+                        d.blocks.neighbours.nz_cb[c] = tc
                     else:
-                        d.nz_cr[c] = tc
+                        d.blocks.neighbours.nz_cr[c] = tc
                     k = k + 1
                 comp = comp + 1
     return 0
@@ -224,17 +224,17 @@ def parse_residual(d: H264Decoder, cbp: int, i16: int) -> int:
 def add_luma_block(d: H264Decoder, sb: int):
     """Add the residual of luma block sb (raster index inside the
     macroblock) to the picture."""
-    f = d.blk_nz[sb]
+    f = d.residual.blk_nz[sb]
     if f == 0:
         return
-    po = d.cur_y + (d.mb_y * 16 + (sb >> 2) * 4) * d.width + d.mb_x * 16 + (sb & 3) * 4
+    po = d.cursor.cur_y + (d.cursor.mb_y * 16 + (sb >> 2) * 4) * d.cursor.width + d.cursor.mb_x * 16 + (sb & 3) * 4
     co = sb * 16
     if f == 1:
-        v = d.coef[co]
-        d.coef[co] = 0
-        idct_dc_add(v, d.pool_y, po, d.width)
+        v = d.residual.coef[co]
+        d.residual.coef[co] = 0
+        idct_dc_add(v, d.cursor.pool_y, po, d.cursor.width)
     else:
-        idct4x4_add(d.coef, co, d.pool_y, po, d.width)
+        idct4x4_add(d.residual.coef, co, d.cursor.pool_y, po, d.cursor.width)
 
 def add_luma_residual(d: H264Decoder):
     sb = 0
@@ -243,27 +243,27 @@ def add_luma_residual(d: H264Decoder):
         sb = sb + 1
 
 def add_chroma_residual(d: H264Decoder):
-    base = d.cur_c + (d.mb_y * 8) * d.cwidth + d.mb_x * 8
+    base = d.cursor.cur_c + (d.cursor.mb_y * 8) * d.cursor.cwidth + d.cursor.mb_x * 8
     comp = 0
     while comp < 2:
         k = 0
         while k < 4:
-            f = d.blk_nz[16 + comp * 4 + k]
+            f = d.residual.blk_nz[16 + comp * 4 + k]
             if f != 0:
-                po = base + (k >> 1) * 4 * d.cwidth + (k & 1) * 4
+                po = base + (k >> 1) * 4 * d.cursor.cwidth + (k & 1) * 4
                 co = 256 + comp * 64 + k * 16
                 if f == 1:
-                    v = d.coef[co]
-                    d.coef[co] = 0
+                    v = d.residual.coef[co]
+                    d.residual.coef[co] = 0
                     if comp == 0:
-                        idct_dc_add(v, d.pool_u, po, d.cwidth)
+                        idct_dc_add(v, d.cursor.pool_u, po, d.cursor.cwidth)
                     else:
-                        idct_dc_add(v, d.pool_v, po, d.cwidth)
+                        idct_dc_add(v, d.cursor.pool_v, po, d.cursor.cwidth)
                 else:
                     if comp == 0:
-                        idct4x4_add(d.coef, co, d.pool_u, po, d.cwidth)
+                        idct4x4_add(d.residual.coef, co, d.cursor.pool_u, po, d.cursor.cwidth)
                     else:
-                        idct4x4_add(d.coef, co, d.pool_v, po, d.cwidth)
+                        idct4x4_add(d.residual.coef, co, d.cursor.pool_v, po, d.cursor.cwidth)
             k = k + 1
         comp = comp + 1
 
@@ -271,7 +271,7 @@ def read_qp_delta(d: H264Decoder) -> int:
     dqp = br_se(d.br)
     if dqp < -26 or dqp > 25:
         return -1
-    d.qp = (d.qp + dqp + 52) % 52
+    d.cursor.qp = (d.cursor.qp + dqp + 52) % 52
     return 0
 
 def decode_ipcm(d: H264Decoder, mb: int) -> int:
@@ -281,55 +281,55 @@ def decode_ipcm(d: H264Decoder, mb: int) -> int:
     i = d.br.pos >> 3
     y = 0
     while y < 16:
-        po = d.cur_y + (d.mb_y * 16 + y) * d.width + d.mb_x * 16
+        po = d.cursor.cur_y + (d.cursor.mb_y * 16 + y) * d.cursor.width + d.cursor.mb_x * 16
         x = 0
         while x < 16:
-            mem.write_u8(d.pool_y + (po + x), d.br.data[i])
+            mem.write_u8(d.cursor.pool_y + (po + x), d.br.data[i])
             i = i + 1
             x = x + 1
         y = y + 1
     y = 0
     while y < 8:
-        po = d.cur_c + (d.mb_y * 8 + y) * d.cwidth + d.mb_x * 8
+        po = d.cursor.cur_c + (d.cursor.mb_y * 8 + y) * d.cursor.cwidth + d.cursor.mb_x * 8
         x = 0
         while x < 8:
-            mem.write_u8(d.pool_u + (po + x), d.br.data[i])
+            mem.write_u8(d.cursor.pool_u + (po + x), d.br.data[i])
             i = i + 1
             x = x + 1
         y = y + 1
     y = 0
     while y < 8:
-        po = d.cur_c + (d.mb_y * 8 + y) * d.cwidth + d.mb_x * 8
+        po = d.cursor.cur_c + (d.cursor.mb_y * 8 + y) * d.cursor.cwidth + d.cursor.mb_x * 8
         x = 0
         while x < 8:
-            mem.write_u8(d.pool_v + (po + x), d.br.data[i])
+            mem.write_u8(d.cursor.pool_v + (po + x), d.br.data[i])
             i = i + 1
             x = x + 1
         y = y + 1
     d.br.pos = i * 8
-    d.mb_kind[mb] = MB_IPCM
+    d.blocks.mb_kind[mb] = MB_IPCM
     # 8.7.2.2: an I_PCM macroblock is deblocked with qP = 0; QP prediction
     # for the next macroblock is unchanged (mb_qp_delta inferred as 0).
-    d.mb_qp[mb] = 0
-    g = (d.mb_y * 4) * d.b4w + d.mb_x * 4
+    d.blocks.mb_qp[mb] = 0
+    g = (d.cursor.mb_y * 4) * d.cursor.b4w + d.cursor.mb_x * 4
     y = 0
     while y < 4:
-        o = g + y * d.b4w
-        d.nz_y[o] = 16
-        d.nz_y[o + 1] = 16
-        d.nz_y[o + 2] = 16
-        d.nz_y[o + 3] = 16
+        o = g + y * d.cursor.b4w
+        d.blocks.neighbours.nz_y[o] = 16
+        d.blocks.neighbours.nz_y[o + 1] = 16
+        d.blocks.neighbours.nz_y[o + 2] = 16
+        d.blocks.neighbours.nz_y[o + 3] = 16
         y = y + 1
-    c = (d.mb_y * 2) * d.b2w + d.mb_x * 2
-    d.nz_cb[c] = 16
-    d.nz_cb[c + 1] = 16
-    d.nz_cb[c + d.b2w] = 16
-    d.nz_cb[c + d.b2w + 1] = 16
-    d.nz_cr[c] = 16
-    d.nz_cr[c + 1] = 16
-    d.nz_cr[c + d.b2w] = 16
-    d.nz_cr[c + d.b2w + 1] = 16
-    d.st_ipcm = d.st_ipcm + 1
+    c = (d.cursor.mb_y * 2) * d.cursor.b2w + d.cursor.mb_x * 2
+    d.blocks.neighbours.nz_cb[c] = 16
+    d.blocks.neighbours.nz_cb[c + 1] = 16
+    d.blocks.neighbours.nz_cb[c + d.cursor.b2w] = 16
+    d.blocks.neighbours.nz_cb[c + d.cursor.b2w + 1] = 16
+    d.blocks.neighbours.nz_cr[c] = 16
+    d.blocks.neighbours.nz_cr[c + 1] = 16
+    d.blocks.neighbours.nz_cr[c + d.cursor.b2w] = 16
+    d.blocks.neighbours.nz_cr[c + d.cursor.b2w + 1] = 16
+    d.cursor.st_ipcm = d.cursor.st_ipcm + 1
     return 0
 
 def neighbour_i4_mode(d: H264Decoder, nb_mb: int, g_nb: int, inside: bool, avail: int) -> int:
@@ -338,48 +338,48 @@ def neighbour_i4_mode(d: H264Decoder, nb_mb: int, g_nb: int, inside: bool, avail
     dcPredModePredictedFlag 1 (not available, or inter with
     constrained_intra_pred)."""
     if inside:
-        return d.ipm[g_nb]
+        return d.blocks.neighbours.ipm[g_nb]
     if avail == 0:
         return -1
-    kind = d.mb_kind[nb_mb]
+    kind = d.blocks.mb_kind[nb_mb]
     if kind >= MB_P:
-        if d.pps.constrained_intra_pred == 1:
+        if d.parameters.pps.constrained_intra_pred == 1:
             return -1
         return 2
     if kind == MB_I4x4:
-        return d.ipm[g_nb]
+        return d.blocks.neighbours.ipm[g_nb]
     return 2
 
 def decode_intra_mb(d: H264Decoder, mb: int, mbt: int) -> int:
     """Intra macroblock other than I_PCM. mbt is the I-slice mb_type."""
-    cip = d.pps.constrained_intra_pred
-    ia = d.avail_a
-    ib = d.avail_b
-    ic = d.avail_c
-    idd = d.avail_d
+    cip = d.parameters.pps.constrained_intra_pred
+    ia = d.cursor.avail_a
+    ib = d.cursor.avail_b
+    ic = d.cursor.avail_c
+    idd = d.cursor.avail_d
     if cip == 1:
-        if ia != 0 and d.mb_kind[mb - 1] >= MB_P:
+        if ia != 0 and d.blocks.mb_kind[mb - 1] >= MB_P:
             ia = 0
-        if ib != 0 and d.mb_kind[mb - d.mbw] >= MB_P:
+        if ib != 0 and d.blocks.mb_kind[mb - d.cursor.mbw] >= MB_P:
             ib = 0
-        if ic != 0 and d.mb_kind[mb - d.mbw + 1] >= MB_P:
+        if ic != 0 and d.blocks.mb_kind[mb - d.cursor.mbw + 1] >= MB_P:
             ic = 0
-        if idd != 0 and d.mb_kind[mb - d.mbw - 1] >= MB_P:
+        if idd != 0 and d.blocks.mb_kind[mb - d.cursor.mbw - 1] >= MB_P:
             idd = 0
-    gbase = (d.mb_y * 4) * d.b4w + d.mb_x * 4
+    gbase = (d.cursor.mb_y * 4) * d.cursor.b4w + d.cursor.mb_x * 4
     i16 = 0
     i16mode = 0
     cbp = 0
     if mbt == 0:
-        d.mb_kind[mb] = MB_I4x4
-        d.st_i4 = d.st_i4 + 1
+        d.blocks.mb_kind[mb] = MB_I4x4
+        d.cursor.st_i4 = d.cursor.st_i4 + 1
         k = 0
         while k < 16:
             bx = BLK_X[k]
             by = BLK_Y[k]
-            g = gbase + by * d.b4w + bx
-            ma = neighbour_i4_mode(d, mb - 1, g - 1, bx > 0, d.avail_a)
-            mbm = neighbour_i4_mode(d, mb - d.mbw, g - d.b4w, by > 0, d.avail_b)
+            g = gbase + by * d.cursor.b4w + bx
+            ma = neighbour_i4_mode(d, mb - 1, g - 1, bx > 0, d.cursor.avail_a)
+            mbm = neighbour_i4_mode(d, mb - d.cursor.mbw, g - d.cursor.b4w, by > 0, d.cursor.avail_b)
             pred = ma
             if mbm < pred:
                 pred = mbm
@@ -392,12 +392,12 @@ def decode_intra_mb(d: H264Decoder, mb: int, mbt: int) -> int:
                     mode = rem
                 else:
                     mode = rem + 1
-            d.ipm[g] = mode
-            d.i4mode[k] = mode
+            d.blocks.neighbours.ipm[g] = mode
+            d.residual.i4mode[k] = mode
             k = k + 1
     else:
-        d.mb_kind[mb] = MB_I16x16
-        d.st_i16 = d.st_i16 + 1
+        d.blocks.mb_kind[mb] = MB_I16x16
+        d.cursor.st_i16 = d.cursor.st_i16 + 1
         i16 = 1
         t = mbt - 1
         i16mode = t % 4
@@ -414,14 +414,14 @@ def decode_intra_mb(d: H264Decoder, mb: int, mbt: int) -> int:
     if cbp > 0 or i16 != 0:
         if read_qp_delta(d) < 0:
             return set_error(d, H264_ERR_BITSTREAM, "mb_qp_delta out of range at macroblock " + str(mb))
-    d.mb_qp[mb] = d.qp
+    d.blocks.mb_qp[mb] = d.cursor.qp
     if parse_residual(d, cbp, i16) < 0:
         return set_error(d, H264_ERR_BITSTREAM, "invalid residual data at macroblock " + str(mb))
     # --- reconstruction ---
-    w = d.width
-    ybase = d.cur_y + (d.mb_y * 16) * w + d.mb_x * 16
+    w = d.cursor.width
+    ybase = d.cursor.cur_y + (d.cursor.mb_y * 16) * w + d.cursor.mb_x * 16
     if i16 != 0:
-        if pred16x16(d.pool_y, ybase, w, i16mode, ia, ib, idd) < 0:
+        if pred16x16(d.cursor.pool_y, ybase, w, i16mode, ia, ib, idd) < 0:
             return set_error(d, H264_ERR_BITSTREAM, "Intra16x16 mode needs unavailable neighbours at macroblock " + str(mb))
         add_luma_residual(d)
     else:
@@ -453,58 +453,58 @@ def decode_intra_mb(d: H264Decoder, mb: int, mbt: int) -> int:
             elif bx == 1 and (by == 1 or by == 3):
                 has_tr = 0
             po = ybase + by * 4 * w + bx * 4
-            if pred4x4(d.pool_y, po, w, d.i4mode[k], has_left, has_top, has_tl, has_tr, d.edge) < 0:
+            if pred4x4(d.cursor.pool_y, po, w, d.residual.i4mode[k], has_left, has_top, has_tl, has_tr, d.residual.edge) < 0:
                 return set_error(d, H264_ERR_BITSTREAM, "Intra4x4 mode needs unavailable neighbours at macroblock " + str(mb))
             add_luma_block(d, by * 4 + bx)
             k = k + 1
-    cbase = d.cur_c + (d.mb_y * 8) * d.cwidth + d.mb_x * 8
-    if pred_chroma8x8(d.pool_u, cbase, d.cwidth, chroma_mode, ia, ib, idd) < 0:
+    cbase = d.cursor.cur_c + (d.cursor.mb_y * 8) * d.cursor.cwidth + d.cursor.mb_x * 8
+    if pred_chroma8x8(d.cursor.pool_u, cbase, d.cursor.cwidth, chroma_mode, ia, ib, idd) < 0:
         return set_error(d, H264_ERR_BITSTREAM, "chroma intra mode needs unavailable neighbours at macroblock " + str(mb))
-    pred_chroma8x8(d.pool_v, cbase, d.cwidth, chroma_mode, ia, ib, idd)
+    pred_chroma8x8(d.cursor.pool_v, cbase, d.cursor.cwidth, chroma_mode, ia, ib, idd)
     add_chroma_residual(d)
     return 0
 
 def inter_part(d: H264Decoder, bx: int, by: int, w4: int, h4: int, ref: int, mode: int) -> int:
     """Read the motion vector difference of one partition, predict, store
     and motion-compensate it. Returns 0 or a negative error."""
-    if ref < 0 or ref >= d.sh.num_ref_idx_active:
-        return set_error(d, H264_ERR_BITSTREAM, "ref_idx_l0 out of range at macroblock " + str(d.mb_addr))
-    slot = d.ref_list[ref]
+    if ref < 0 or ref >= d.parameters.sh.num_ref_idx_active:
+        return set_error(d, H264_ERR_BITSTREAM, "ref_idx_l0 out of range at macroblock " + str(d.cursor.mb_addr))
+    slot = d.frames.ref_list[ref]
     if slot < 0:
-        return set_error(d, H264_ERR_MISSING_REF, "reference index " + str(ref) + " has no picture (macroblock " + str(d.mb_addr) + ")")
+        return set_error(d, H264_ERR_MISSING_REF, "reference index " + str(ref) + " has no picture (macroblock " + str(d.cursor.mb_addr) + ")")
     mvdx = br_se(d.br)
     mvdy = br_se(d.br)
     if d.br.err != 0:
-        return set_error(d, H264_ERR_BITSTREAM, "motion vector data truncated at macroblock " + str(d.mb_addr))
+        return set_error(d, H264_ERR_BITSTREAM, "motion vector data truncated at macroblock " + str(d.cursor.mb_addr))
     mv_predict(d, bx, by, w4, ref, mode)
-    mx = d.pmx + mvdx
-    my = d.pmy + mvdy
+    mx = d.cursor.pmx + mvdx
+    my = d.cursor.pmy + mvdy
     if mx < -16384 or mx > 16383 or my < -16384 or my > 16383:
-        return set_error(d, H264_ERR_BITSTREAM, "motion vector out of range at macroblock " + str(d.mb_addr))
-    if ref > d.st_max_ref:
-        d.st_max_ref = ref
+        return set_error(d, H264_ERR_BITSTREAM, "motion vector out of range at macroblock " + str(d.cursor.mb_addr))
+    if ref > d.cursor.st_max_ref:
+        d.cursor.st_max_ref = ref
     mv_store(d, bx, by, w4, h4, ref, slot, mx, my)
     mc_partition(d, bx, by, w4, h4, slot, mx, my)
     return 0
 
 def read_ref_idx(d: H264Decoder) -> int:
-    n = d.sh.num_ref_idx_active
+    n = d.parameters.sh.num_ref_idx_active
     if n > 1:
         return br_te(d.br, n - 1)
     return 0
 
 def decode_inter_mb(d: H264Decoder, mb: int, mbt: int) -> int:
     """P macroblock with mb_type 0..4 (Table 7-13)."""
-    d.mb_kind[mb] = MB_P
+    d.blocks.mb_kind[mb] = MB_P
     rc = 0
     if mbt == 0:
-        d.st_p16 = d.st_p16 + 1
+        d.cursor.st_p16 = d.cursor.st_p16 + 1
         r0 = read_ref_idx(d)
         rc = inter_part(d, 0, 0, 4, 4, r0, 0)
         if rc < 0:
             return rc
     elif mbt == 1:
-        d.st_p16x8 = d.st_p16x8 + 1
+        d.cursor.st_p16x8 = d.cursor.st_p16x8 + 1
         r0 = read_ref_idx(d)
         r1 = read_ref_idx(d)
         rc = inter_part(d, 0, 0, 4, 2, r0, 1)
@@ -514,7 +514,7 @@ def decode_inter_mb(d: H264Decoder, mb: int, mbt: int) -> int:
         if rc < 0:
             return rc
     elif mbt == 2:
-        d.st_p8x16 = d.st_p8x16 + 1
+        d.cursor.st_p8x16 = d.cursor.st_p8x16 + 1
         r0 = read_ref_idx(d)
         r1 = read_ref_idx(d)
         rc = inter_part(d, 0, 0, 2, 4, r0, 3)
@@ -524,28 +524,28 @@ def decode_inter_mb(d: H264Decoder, mb: int, mbt: int) -> int:
         if rc < 0:
             return rc
     else:
-        d.st_p8x8 = d.st_p8x8 + 1
+        d.cursor.st_p8x8 = d.cursor.st_p8x8 + 1
         i = 0
         while i < 4:
             st = br_ue(d.br)
             if d.br.err != 0 or st > 3:
                 return set_error(d, H264_ERR_BITSTREAM, "bad sub_mb_type at macroblock " + str(mb))
-            d.sub_type[i] = st
-            d.st_sub[st] = d.st_sub[st] + 1
+            d.scratch.sub_type[i] = st
+            d.scratch.st_sub[st] = d.scratch.st_sub[st] + 1
             i = i + 1
         i = 0
         while i < 4:
             r = 0
             if mbt == 3:
                 r = read_ref_idx(d)
-            d.part_ref[i] = r
+            d.scratch.part_ref[i] = r
             i = i + 1
         i = 0
         while i < 4:
             ox = (i & 1) * 2
             oy = (i >> 1) * 2
-            st = d.sub_type[i]
-            r = d.part_ref[i]
+            st = d.scratch.sub_type[i]
+            r = d.scratch.part_ref[i]
             if st == 0:
                 rc = inter_part(d, ox, oy, 2, 2, r, 0)
                 if rc < 0:
@@ -584,7 +584,7 @@ def decode_inter_mb(d: H264Decoder, mb: int, mbt: int) -> int:
     if cbp > 0:
         if read_qp_delta(d) < 0:
             return set_error(d, H264_ERR_BITSTREAM, "mb_qp_delta out of range at macroblock " + str(mb))
-    d.mb_qp[mb] = d.qp
+    d.blocks.mb_qp[mb] = d.cursor.qp
     if parse_residual(d, cbp, 0) < 0:
         return set_error(d, H264_ERR_BITSTREAM, "invalid residual data at macroblock " + str(mb))
     add_luma_residual(d)
@@ -593,59 +593,59 @@ def decode_inter_mb(d: H264Decoder, mb: int, mbt: int) -> int:
 
 def _skip_begin(d: H264Decoder, mb: int) -> None:
     mb_begin(d, mb)
-    d.mb_kind[mb] = MB_PSKIP
-    d.mb_qp[mb] = d.qp
+    d.blocks.mb_kind[mb] = MB_PSKIP
+    d.blocks.mb_qp[mb] = d.cursor.qp
 
 
 def decode_skip_mb(d: H264Decoder, mb: int) -> int:
     """P_Skip: 16x16 prediction from reference index 0, no residual."""
     _skip_begin(d, mb)
-    slot = d.ref_list[0]
+    slot = d.frames.ref_list[0]
     if slot < 0:
         return set_error(d, H264_ERR_MISSING_REF, "P_Skip macroblock " + str(mb) + " has no reference picture")
     mv_predict_skip(d)
-    mx = d.pmx
-    my = d.pmy
+    mx = d.cursor.pmx
+    my = d.cursor.pmy
     mv_store(d, 0, 0, 4, 4, 0, slot, mx, my)
     mc_partition(d, 0, 0, 4, 4, slot, mx, my)
-    d.st_skip = d.st_skip + 1
+    d.cursor.st_skip = d.cursor.st_skip + 1
     return 0
 
 
 def _copy_zero_skip_row(d: H264Decoder, slot: int, first: int, count: int) -> None:
-    y_stride: int = d.width
-    c_stride: int = d.cwidth
+    y_stride: int = d.cursor.width
+    c_stride: int = d.cursor.cwidth
     y_width: int = count * 16
     c_width: int = count * 8
-    y_offset: int = (first // d.mbw) * 16 * y_stride + (first % d.mbw) * 16
-    c_offset: int = (first // d.mbw) * 8 * c_stride + (first % d.mbw) * 8
-    y_source: int = slot * d.ysize + y_offset
-    c_source: int = slot * d.csize + c_offset
-    y_target: int = d.cur_y + y_offset
-    c_target: int = d.cur_c + c_offset
+    y_offset: int = (first // d.cursor.mbw) * 16 * y_stride + (first % d.cursor.mbw) * 16
+    c_offset: int = (first // d.cursor.mbw) * 8 * c_stride + (first % d.cursor.mbw) * 8
+    y_source: int = slot * d.cursor.ysize + y_offset
+    c_source: int = slot * d.cursor.csize + c_offset
+    y_target: int = d.cursor.cur_y + y_offset
+    c_target: int = d.cursor.cur_c + c_offset
     for y in range(16):
         offset: int = y * y_stride
-        mem.copy(d.pool_y + y_target + offset, d.pool_y + y_source + offset, y_width)
+        mem.copy(d.cursor.pool_y + y_target + offset, d.cursor.pool_y + y_source + offset, y_width)
     for y in range(8):
         offset: int = y * c_stride
-        mem.copy(d.pool_u + c_target + offset, d.pool_u + c_source + offset, c_width)
-        mem.copy(d.pool_v + c_target + offset, d.pool_v + c_source + offset, c_width)
+        mem.copy(d.cursor.pool_u + c_target + offset, d.cursor.pool_u + c_source + offset, c_width)
+        mem.copy(d.cursor.pool_v + c_target + offset, d.cursor.pool_v + c_source + offset, c_width)
 
 
 def _decode_skip_run(d: H264Decoder, first: int, count: int) -> int:
-    slot: int = d.ref_list[0]
+    slot: int = d.frames.ref_list[0]
     if count == 1 or slot < 0:
         return decode_skip_mb(d, first)
 
     mb: int = first
     end: int = first + count
     while mb < end:
-        row_end: int = min(end, mb + d.mbw - mb % d.mbw)
+        row_end: int = min(end, mb + d.cursor.mbw - mb % d.cursor.mbw)
         while mb < row_end:
             _skip_begin(d, mb)
             mv_predict_skip(d)
-            mv_store(d, 0, 0, 4, 4, 0, slot, d.pmx, d.pmy)
-            if d.pmx == 0 and d.pmy == 0:
+            mv_store(d, 0, 0, 4, 4, 0, slot, d.cursor.pmx, d.cursor.pmy)
+            if d.cursor.pmx == 0 and d.cursor.pmy == 0:
                 # Every later skip in this row has this same-slice, zero-MV
                 # reference-0 block on its left, which forces a zero predictor.
                 start: int = mb
@@ -656,9 +656,9 @@ def _decode_skip_run(d: H264Decoder, first: int, count: int) -> int:
                     mb += 1
                 _copy_zero_skip_row(d, slot, start, mb - start)
             else:
-                mc_partition(d, 0, 0, 4, 4, slot, d.pmx, d.pmy)
+                mc_partition(d, 0, 0, 4, 4, slot, d.cursor.pmx, d.cursor.pmy)
                 mb += 1
-    d.st_skip += count
+    d.cursor.st_skip += count
     return 0
 
 
@@ -668,7 +668,7 @@ def decode_mb(d: H264Decoder, mb: int) -> int:
     mbt = br_ue(d.br)
     if d.br.err != 0:
         return set_error(d, H264_ERR_BITSTREAM, "slice data truncated at macroblock " + str(mb))
-    is_p = d.sh.slice_type == 0
+    is_p = d.parameters.sh.slice_type == 0
     rc = 0
     if is_p and mbt < 5:
         rc = decode_inter_mb(d, mb, mbt)
@@ -690,12 +690,12 @@ def decode_mb(d: H264Decoder, mb: int) -> int:
     return 0
 
 def decode_slice_data(d: H264Decoder) -> int:
-    """slice_data() of 7.3.4 for CAVLC, starting at d.sh.first_mb. Updates
-    d.mbs_done. Returns 0 or a negative error."""
-    total = d.mbw * d.mbh
-    mb = d.sh.first_mb
-    d.qp = d.pps.pic_init_qp + d.sh.qp_delta
-    is_p = d.sh.slice_type == 0
+    """slice_data() of 7.3.4 for CAVLC, starting at d.parameters.sh.first_mb. Updates
+    d.cursor.mbs_done. Returns 0 or a negative error."""
+    total = d.cursor.mbw * d.cursor.mbh
+    mb = d.parameters.sh.first_mb
+    d.cursor.qp = d.parameters.pps.pic_init_qp + d.parameters.sh.qp_delta
+    is_p = d.parameters.sh.slice_type == 0
     more = br_more_data(d.br)
     if not more:
         return set_error(d, H264_ERR_BITSTREAM, "slice without macroblock data")
@@ -718,5 +718,5 @@ def decode_slice_data(d: H264Decoder) -> int:
                 return rc
             mb = mb + 1
             more = br_more_data(d.br)
-    d.mbs_done = mb
+    d.cursor.mbs_done = mb
     return 0

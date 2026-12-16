@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  TIGR_REVISION: c5e17c30ce1b4cf629f0252b64c682ca1072b8b8
+  TIGR_REVISION: 625ac4dcf85d57e6d674382f459aa6e0862c470d
 
 jobs:
   build:
@@ -99,25 +99,25 @@ jobs:
               & $compiler run --strict --path $stdlib "$check.tg"
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
-            foreach ($audioCheck in ('wav_resample_api', 'g711_api', 'ima_api', 'aiff_api', 'ogg_opus_api', 'alac_api', 'ms_adpcm_api')) {
-              & $compiler run --strict --path $stdlib "$audioCheck.tg" -- 8
+            foreach ($repeatedCheck in ('wav_resample_api', 'g711_api', 'ima_api', 'aiff_api', 'ogg_opus_api', 'alac_api', 'ms_adpcm_api', 'h264_lifetime')) {
+              & $compiler run --strict --path $stdlib "$repeatedCheck.tg" -- 8
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-              $driver = Join-Path $PWD "$audioCheck.exe"
-              & $compiler build "$audioCheck.tg" --strict --release --path $stdlib --mem-stats -o $driver
+              $driver = Join-Path $PWD "$repeatedCheck.exe"
+              & $compiler build "$repeatedCheck.tg" --strict --release --path $stdlib --mem-stats -o $driver
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               $live = foreach ($repetitions in @(0, 10, 1000)) {
                 $run = & $driver $repetitions 2>&1
                 if ($LASTEXITCODE -ne 0) { throw ($run | Out-String) }
                 $summary = $run | Out-String
                 if ($summary -notmatch 'mem: alloc=\d+ free=\d+ live=(\d+)') {
-                  throw "Missing $audioCheck memory statistics"
+                  throw "Missing $repeatedCheck memory statistics"
                 }
-                Write-Host "$audioCheck repetitions $repetitions"
+                Write-Host "$repeatedCheck repetitions $repetitions"
                 Write-Host $summary.Trim()
                 [int]$Matches[1]
               }
               if (@($live | Select-Object -Unique).Count -ne 1) {
-                throw "$audioCheck retained allocations after repeated calls"
+                throw "$repeatedCheck retained allocations after repeated calls"
               }
             }
           } finally {
@@ -181,7 +181,7 @@ jobs:
             target: linux-x64
           - runner: macos-15-intel
             target: macos-x64
-          - runner: macos-26
+          - runner: macos-15
             target: macos-arm64
     runs-on: ${{ matrix.runner }}
     steps:

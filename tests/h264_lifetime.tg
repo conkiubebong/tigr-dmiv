@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import sys
+from dmiv import h264_annexb_y4m, y4m_h264_annexb
+
+
+def append_ascii(output: list[int], text: str) -> None:
+    for i in range(len(text)):
+        output.append(ord(text[i]))
+
+
+def decode_and_check(encoded: list[int], reference: list[int]) -> None:
+    output: list[int] = h264_annexb_y4m(encoded, 30, 1, len(reference))
+    assert len(output) == len(reference)
+    for i in range(len(reference)):
+        assert output[i] == reference[i]
+
+
+def reject_budget(encoded: list[int], limit: int) -> None:
+    try:
+        output: list[int] = h264_annexb_y4m(encoded, 30, 1, limit)
+    except ValueError as error:
+        assert str(error) == "buffered Y4M exceeds its output budget"
+        return
+    raise ValueError("H.264 decoder accepted output beyond its budget")
+
+
+def main(rounds: int) -> None:
+    reference: list[int] = []
+    append_ascii(reference, "YUV4MPEG2 W16 H16 F30:1 Ip A0:0 C420mpeg2\nFRAME\n")
+    for i in range(384):
+        reference.append((i * 31 + 7) & 255)
+    encoded: list[int] = y4m_h264_annexb(reference)
+    for _ in range(rounds):
+        decode_and_check(encoded, reference)
+        reject_budget(encoded, len(reference) - 1)
+
+
+args: list[str] = sys.argv
+main(int(args[len(args) - 1]))
+print("PASS H.264 decoder lifetime")

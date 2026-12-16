@@ -52,11 +52,11 @@ class _H264Frames:
     def _picture(self, sink: _Y4mSink) -> None:
         d: H264Decoder = self.decoder
         if self.width == 0:
-            self.width = d.out_width
-            self.height = d.out_height
+            self.width = d.cursor.out_width
+            self.height = d.cursor.out_height
             sink.line("YUV4MPEG2 W" + str(self.width) + " H" + str(self.height) + " F" +
                       str(self.numerator) + ":" + str(self.denominator) + " Ip A0:0 C420mpeg2\n")
-        elif d.out_width != self.width or d.out_height != self.height:
+        elif d.cursor.out_width != self.width or d.cursor.out_height != self.height:
             raise ValueError("Y4M frame dimensions changed")
         if self.expected > 0:
             # one picture per sample is the usual case: size the output once
@@ -64,15 +64,15 @@ class _H264Frames:
             sink.reserve(sink.used + self.expected * frame_bytes)
             self.expected = 0
         sink.line("FRAME\n")
-        luma: int = d.crop_t * d.width + d.crop_l
-        chroma: int = (d.crop_t >> 1) * d.cwidth + (d.crop_l >> 1)
-        y_slot: int = d.out_slot * d.ysize
-        c_slot: int = d.out_slot * d.csize
+        luma: int = d.cursor.crop_t * d.cursor.width + d.cursor.crop_l
+        chroma: int = (d.cursor.crop_t >> 1) * d.cursor.cwidth + (d.cursor.crop_l >> 1)
+        y_slot: int = d.cursor.out_slot * d.cursor.ysize
+        c_slot: int = d.cursor.out_slot * d.cursor.csize
         cw: int = (self.width + 1) >> 1
         ch: int = (self.height + 1) >> 1
-        _frame_plane(d.pool_y + y_slot, luma, d.width, d.height, self.width, self.height, sink)
-        _frame_plane(d.pool_u + c_slot, chroma, d.cwidth, d.cheight, cw, ch, sink)
-        _frame_plane(d.pool_v + c_slot, chroma, d.cwidth, d.cheight, cw, ch, sink)
+        _frame_plane(d.cursor.pool_y + y_slot, luma, d.cursor.width, d.cursor.height, self.width, self.height, sink)
+        _frame_plane(d.cursor.pool_u + c_slot, chroma, d.cursor.cwidth, d.cursor.cheight, cw, ch, sink)
+        _frame_plane(d.cursor.pool_v + c_slot, chroma, d.cursor.cwidth, d.cursor.cheight, cw, ch, sink)
 
     def unit(self, source: _MediaInput, data: list[int], start: int, count: int, sink: _Y4mSink) -> None:
         if count <= 0 or count > _MAX_NAL_BYTES:
@@ -92,7 +92,7 @@ class _H264Frames:
             self._picture(sink)
 
     def finish(self) -> None:
-        if self.decoder.pic_active != 0:
+        if self.decoder.cursor.pic_active != 0:
             raise ValueError("truncated H.264 picture")
         if self.width == 0:
             raise ValueError("H.264 input did not contain a complete picture")

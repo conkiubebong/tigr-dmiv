@@ -31,144 +31,142 @@ from dmiv._vendor.h264.bitstream.reader import br_load_bytes, nal_unit_type, nal
 from dmiv._vendor.h264.decode.state import H264Decoder, set_error, set_unsupported, fill_zeros, fill_value, H264_OK, H264_PICTURE, H264_ERR_BITSTREAM, H264_ERR_UNSUPPORTED, H264_ERR_MISSING_REF, H264_ERR_INCOMPLETE, UNSUP_ASO, UNSUP_DATA_PARTITIONING, UNSUP_LONG_TERM, UNSUP_FRAME_GAP, SLOT_FREE, SLOT_SHORT, SPS_STRIDE, PPS_STRIDE, MAX_SPS, MAX_PPS
 from dmiv._vendor.h264.entropy.tables import NORM_ADJUST, POS_CLASS
 from dmiv._vendor.h264.bitstream.parameters import parse_sps, parse_pps, sps_store, pps_store, parse_slice_header
-from dmiv._vendor.h264.entropy.cavlc import cavlc_init
 from dmiv._vendor.h264.decode.macroblock import decode_slice_data
 from dmiv._vendor.h264.decode.deblock import deblock_picture
 
 def h264_init(d: H264Decoder):
     """Build the tables and scratch buffers. Call once per decoder."""
-    cavlc_init(d)
-    d.dq = []
+    d.scratch.dq = []
     m = 0
     while m < 6:
         pos = 0
         while pos < 16:
             v = NORM_ADJUST[m * 3 + POS_CLASS[pos]]
-            d.dq.append(v)
+            d.scratch.dq.append(v)
             pos = pos + 1
         m = m + 1
-    d.sps_tab = []
-    fill_zeros(d.sps_tab, MAX_SPS * SPS_STRIDE)
-    d.pps_tab = []
-    fill_zeros(d.pps_tab, MAX_PPS * PPS_STRIDE)
-    d.coef = []
-    fill_zeros(d.coef, 384)
-    d.blk = []
-    fill_zeros(d.blk, 16)
-    d.lvl = []
-    fill_zeros(d.lvl, 16)
-    d.blk_nz = []
-    fill_zeros(d.blk_nz, 24)
-    d.i4mode = []
-    fill_zeros(d.i4mode, 16)
-    d.edge = []
-    fill_zeros(d.edge, 13)
-    d.tb = []
-    fill_zeros(d.tb, 256)
-    d.tm = []
-    fill_zeros(d.tm, 336)
-    d.dc = []
-    fill_zeros(d.dc, 24)
-    d.sub_type = []
-    fill_zeros(d.sub_type, 4)
-    d.part_ref = []
-    fill_zeros(d.part_ref, 4)
-    d.bs_v = []
-    fill_zeros(d.bs_v, 16)
-    d.bs_h = []
-    fill_zeros(d.bs_h, 16)
-    d.ref_list = []
-    fill_value(d.ref_list, 34, -1)
-    d.st_sub = []
-    fill_zeros(d.st_sub, 4)
+    d.parameters.sps_tab = []
+    fill_zeros(d.parameters.sps_tab, MAX_SPS * SPS_STRIDE)
+    d.parameters.pps_tab = []
+    fill_zeros(d.parameters.pps_tab, MAX_PPS * PPS_STRIDE)
+    d.residual.coef = []
+    fill_zeros(d.residual.coef, 384)
+    d.residual.blk = []
+    fill_zeros(d.residual.blk, 16)
+    d.residual.lvl = []
+    fill_zeros(d.residual.lvl, 16)
+    d.residual.blk_nz = []
+    fill_zeros(d.residual.blk_nz, 24)
+    d.residual.i4mode = []
+    fill_zeros(d.residual.i4mode, 16)
+    d.residual.edge = []
+    fill_zeros(d.residual.edge, 13)
+    d.scratch.tb = []
+    fill_zeros(d.scratch.tb, 256)
+    d.scratch.tm = []
+    fill_zeros(d.scratch.tm, 336)
+    d.residual.dc = []
+    fill_zeros(d.residual.dc, 24)
+    d.scratch.sub_type = []
+    fill_zeros(d.scratch.sub_type, 4)
+    d.scratch.part_ref = []
+    fill_zeros(d.scratch.part_ref, 4)
+    d.scratch.bs_v = []
+    fill_zeros(d.scratch.bs_v, 16)
+    d.scratch.bs_h = []
+    fill_zeros(d.scratch.bs_h, 16)
+    d.frames.ref_list = []
+    fill_value(d.frames.ref_list, 34, -1)
+    d.scratch.st_sub = []
+    fill_zeros(d.scratch.st_sub, 4)
     # Decoding can only start at an IDR picture.
-    d.wait_idr = 1
-    d.ready = 1
+    d.cursor.wait_idr = 1
+    d.cursor.ready = 1
 
 def alloc_sequence(d: H264Decoder, nslots: int):
-    """Allocate the frame store and the per-picture tables for d.sps."""
-    d.mbw = d.sps.mb_width
-    d.mbh = d.sps.mb_height
-    d.width = d.mbw * 16
-    d.height = d.mbh * 16
-    d.cwidth = d.mbw * 8
-    d.cheight = d.mbh * 8
-    d.ysize = d.width * d.height
-    d.csize = d.cwidth * d.cheight
-    d.b4w = d.mbw * 4
-    d.b2w = d.mbw * 2
-    d.nslots = nslots
-    luma_bytes: int = nslots * d.ysize
-    chroma_bytes: int = nslots * d.csize
+    """Allocate the frame store and the per-picture tables for d.parameters.sps."""
+    d.cursor.mbw = d.parameters.sps.mb_width
+    d.cursor.mbh = d.parameters.sps.mb_height
+    d.cursor.width = d.cursor.mbw * 16
+    d.cursor.height = d.cursor.mbh * 16
+    d.cursor.cwidth = d.cursor.mbw * 8
+    d.cursor.cheight = d.cursor.mbh * 8
+    d.cursor.ysize = d.cursor.width * d.cursor.height
+    d.cursor.csize = d.cursor.cwidth * d.cursor.cheight
+    d.cursor.b4w = d.cursor.mbw * 4
+    d.cursor.b2w = d.cursor.mbw * 2
+    d.cursor.nslots = nslots
+    luma_bytes: int = nslots * d.cursor.ysize
+    chroma_bytes: int = nslots * d.cursor.csize
     picture_bytes: int = luma_bytes + 2 * chroma_bytes
     patch_bytes: int = 21 * 21
     half_sample_bytes: int = 16 * 16
     # The owning word list is resized before taking addresses. Each stored
     # sample occupies one byte, and the trailing scratch spans share its lifetime.
-    d.frame_store = []
-    d.frame_store.resize((picture_bytes + patch_bytes + half_sample_bytes + 7) // 8)
-    d.pool_y = mem.address_of(d.frame_store)
-    d.pool_u = d.pool_y + luma_bytes
-    d.pool_v = d.pool_u + chroma_bytes
-    d.patch = d.pool_y + picture_bytes
-    d.ta = d.patch + patch_bytes
-    d.slot_state = []
-    fill_zeros(d.slot_state, nslots)
-    d.slot_frame_num = []
-    fill_zeros(d.slot_frame_num, nslots)
-    d.slot_pic_num = []
-    fill_zeros(d.slot_pic_num, nslots)
-    d.slot_poc = []
-    fill_zeros(d.slot_poc, nslots)
-    total = d.mbw * d.mbh
-    d.mb_kind = []
-    d.mb_kind.resize(total)
-    d.mb_slice = []
-    fill_value(d.mb_slice, total, -1)
-    d.mb_qp = []
-    d.mb_qp.resize(total)
+    d.frames.frame_store = []
+    d.frames.frame_store.resize((picture_bytes + patch_bytes + half_sample_bytes + 7) // 8)
+    d.cursor.pool_y = mem.address_of(d.frames.frame_store)
+    d.cursor.pool_u = d.cursor.pool_y + luma_bytes
+    d.cursor.pool_v = d.cursor.pool_u + chroma_bytes
+    d.cursor.patch = d.cursor.pool_y + picture_bytes
+    d.cursor.ta = d.cursor.patch + patch_bytes
+    d.frames.slot_state = []
+    fill_zeros(d.frames.slot_state, nslots)
+    d.frames.slot_frame_num = []
+    fill_zeros(d.frames.slot_frame_num, nslots)
+    d.frames.slot_pic_num = []
+    fill_zeros(d.frames.slot_pic_num, nslots)
+    d.frames.slot_poc = []
+    fill_zeros(d.frames.slot_poc, nslots)
+    total = d.cursor.mbw * d.cursor.mbh
+    d.blocks.mb_kind = []
+    d.blocks.mb_kind.resize(total)
+    d.blocks.mb_slice = []
+    fill_value(d.blocks.mb_slice, total, -1)
+    d.blocks.mb_qp = []
+    d.blocks.mb_qp.resize(total)
     n4 = total * 16
-    d.nz_y = []
-    d.nz_y.resize(n4)
-    d.ipm = []
-    d.ipm.resize(n4)
-    d.mvx = []
-    d.mvx.resize(n4)
-    d.mvy = []
-    d.mvy.resize(n4)
-    d.refidx = []
-    fill_value(d.refidx, n4, -1)
-    d.refpic = []
-    fill_value(d.refpic, n4, -1)
-    d.nz_cb = []
-    d.nz_cb.resize(total * 4)
-    d.nz_cr = []
-    d.nz_cr.resize(total * 4)
-    d.out_slot = -1
+    d.blocks.neighbours.nz_y = []
+    d.blocks.neighbours.nz_y.resize(n4)
+    d.blocks.neighbours.ipm = []
+    d.blocks.neighbours.ipm.resize(n4)
+    d.blocks.neighbours.mvx = []
+    d.blocks.neighbours.mvx.resize(n4)
+    d.blocks.neighbours.mvy = []
+    d.blocks.neighbours.mvy.resize(n4)
+    d.blocks.neighbours.refidx = []
+    fill_value(d.blocks.neighbours.refidx, n4, -1)
+    d.blocks.neighbours.refpic = []
+    fill_value(d.blocks.neighbours.refpic, n4, -1)
+    d.blocks.neighbours.nz_cb = []
+    d.blocks.neighbours.nz_cb.resize(total * 4)
+    d.blocks.neighbours.nz_cr = []
+    d.blocks.neighbours.nz_cr.resize(total * 4)
+    d.cursor.out_slot = -1
 
 def free_all_slots(d: H264Decoder):
     i = 0
-    while i < d.nslots:
-        d.slot_state[i] = SLOT_FREE
+    while i < d.cursor.nslots:
+        d.frames.slot_state[i] = SLOT_FREE
         i = i + 1
 
 def compute_pic_nums(d: H264Decoder, cur_frame_num: int):
     """8.2.4.1 for frames: PicNum = FrameNumWrap of every short-term
     reference, relative to the current frame_num."""
-    max_fn = 1 << d.sps.log2_max_frame_num
+    max_fn = 1 << d.parameters.sps.log2_max_frame_num
     i = 0
-    while i < d.nslots:
-        if d.slot_state[i] == SLOT_SHORT:
-            fn = d.slot_frame_num[i]
+    while i < d.cursor.nslots:
+        if d.frames.slot_state[i] == SLOT_SHORT:
+            fn = d.frames.slot_frame_num[i]
             if fn > cur_frame_num:
                 fn = fn - max_fn
-            d.slot_pic_num[i] = fn
+            d.frames.slot_pic_num[i] = fn
         i = i + 1
 
 def find_short(d: H264Decoder, pic_num: int) -> int:
     i = 0
-    while i < d.nslots:
-        if d.slot_state[i] == SLOT_SHORT and i != d.cur_slot and d.slot_pic_num[i] == pic_num:
+    while i < d.cursor.nslots:
+        if d.frames.slot_state[i] == SLOT_SHORT and i != d.cursor.cur_slot and d.frames.slot_pic_num[i] == pic_num:
             return i
         i = i + 1
     return -1
@@ -176,8 +174,8 @@ def find_short(d: H264Decoder, pic_num: int) -> int:
 def count_short(d: H264Decoder) -> int:
     n = 0
     i = 0
-    while i < d.nslots:
-        if d.slot_state[i] == SLOT_SHORT and i != d.cur_slot:
+    while i < d.cursor.nslots:
+        if d.frames.slot_state[i] == SLOT_SHORT and i != d.cursor.cur_slot:
             n = n + 1
         i = i + 1
     return n
@@ -187,49 +185,49 @@ def free_oldest_short(d: H264Decoder):
     FrameNumWrap."""
     best = -1
     i = 0
-    while i < d.nslots:
-        if d.slot_state[i] == SLOT_SHORT and i != d.cur_slot:
-            if best < 0 or d.slot_pic_num[i] < d.slot_pic_num[best]:
+    while i < d.cursor.nslots:
+        if d.frames.slot_state[i] == SLOT_SHORT and i != d.cursor.cur_slot:
+            if best < 0 or d.frames.slot_pic_num[i] < d.frames.slot_pic_num[best]:
                 best = i
         i = i + 1
     if best >= 0:
-        d.slot_state[best] = SLOT_FREE
+        d.frames.slot_state[best] = SLOT_FREE
 
 def build_ref_list(d: H264Decoder) -> int:
     """RefPicList0 of the current P slice: initial order (8.2.4.2.1,
     descending PicNum) and modification (8.2.4.3). Returns 0 or an error."""
-    cur = d.sh.frame_num
-    max_fn = 1 << d.sps.log2_max_frame_num
-    n = d.sh.num_ref_idx_active
+    cur = d.parameters.sh.frame_num
+    max_fn = 1 << d.parameters.sps.log2_max_frame_num
+    n = d.parameters.sh.num_ref_idx_active
     compute_pic_nums(d, cur)
     i = 0
     while i < 34:
-        d.ref_list[i] = -1
+        d.frames.ref_list[i] = -1
         i = i + 1
     count = 0
     last = max_fn + 1
     while count < n:
         best = -1
         s = 0
-        while s < d.nslots:
-            if d.slot_state[s] == SLOT_SHORT and s != d.cur_slot and d.slot_pic_num[s] < last:
-                if best < 0 or d.slot_pic_num[s] > d.slot_pic_num[best]:
+        while s < d.cursor.nslots:
+            if d.frames.slot_state[s] == SLOT_SHORT and s != d.cursor.cur_slot and d.frames.slot_pic_num[s] < last:
+                if best < 0 or d.frames.slot_pic_num[s] > d.frames.slot_pic_num[best]:
                     best = s
             s = s + 1
         if best < 0:
             break
-        d.ref_list[count] = best
-        last = d.slot_pic_num[best]
+        d.frames.ref_list[count] = best
+        last = d.frames.slot_pic_num[best]
         count = count + 1
-    d.ref_count = count
+    d.cursor.ref_count = count
     pred = cur
     idx = 0
     k = 0
-    while k < d.sh.nmod:
-        idc = d.sh.mod_idc[k]
+    while k < d.parameters.sh.nmod:
+        idc = d.parameters.operations.mod_idc[k]
         if idc == 2:
             return set_unsupported(d, UNSUP_LONG_TERM, "long-term reference in ref_pic_list_modification")
-        absd = d.sh.mod_val[k] + 1
+        absd = d.parameters.operations.mod_val[k] + 1
         if absd > max_fn or idx >= n:
             return set_error(d, H264_ERR_BITSTREAM, "bad ref_pic_list_modification")
         nowrap = 0
@@ -250,120 +248,120 @@ def build_ref_list(d: H264Decoder) -> int:
             return set_error(d, H264_ERR_MISSING_REF, "reference list modification names picture number " + str(pn) + " which is not in the buffer")
         c = n
         while c > idx:
-            d.ref_list[c] = d.ref_list[c - 1]
+            d.frames.ref_list[c] = d.frames.ref_list[c - 1]
             c = c - 1
-        d.ref_list[idx] = slot
+        d.frames.ref_list[idx] = slot
         idx = idx + 1
         nidx = idx
         c = idx
         while c <= n:
-            v = d.ref_list[c]
+            v = d.frames.ref_list[c]
             if v != slot:
-                d.ref_list[nidx] = v
+                d.frames.ref_list[nidx] = v
                 nidx = nidx + 1
             c = c + 1
-        d.ref_list[n] = -1
-        d.st_reorder = d.st_reorder + 1
+        d.frames.ref_list[n] = -1
+        d.cursor.st_reorder = d.cursor.st_reorder + 1
         k = k + 1
     return 0
 
 def abandon_picture(d: H264Decoder):
     """Drop the picture being decoded and wait for the next IDR."""
-    if d.pic_active != 0:
-        d.dropped = d.dropped + 1
-    d.pic_active = 0
-    d.wait_idr = 1
+    if d.cursor.pic_active != 0:
+        d.cursor.dropped = d.cursor.dropped + 1
+    d.cursor.pic_active = 0
+    d.cursor.wait_idr = 1
 
 def start_picture(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
     """First slice of a new picture: activate the sequence, compute POC,
     pick a frame-store slot and reset the per-picture tables."""
-    want = d.sps.max_num_ref_frames
+    want = d.parameters.sps.max_num_ref_frames
     if want < 1:
         want = 1
     want = want + 1
-    reconfigure: bool = d.mbw != d.sps.mb_width or d.mbh != d.sps.mb_height or d.nslots != want
+    reconfigure: bool = d.cursor.mbw != d.parameters.sps.mb_width or d.cursor.mbh != d.parameters.sps.mb_height or d.cursor.nslots != want
     if reconfigure and nal_type != 5:
         return set_error(d, H264_ERR_MISSING_REF, "sequence parameters changed without an IDR picture")
-    max_fn = 1 << d.sps.log2_max_frame_num
-    fn = d.sh.frame_num
+    max_fn = 1 << d.parameters.sps.log2_max_frame_num
+    fn = d.parameters.sh.frame_num
     if nal_type == 5:
         if ref_idc == 0:
             return set_error(d, H264_ERR_BITSTREAM, "IDR picture with nal_ref_idc 0")
-        if d.sh.long_term_reference_flag == 1:
+        if d.parameters.sh.long_term_reference_flag == 1:
             return set_unsupported(d, UNSUP_LONG_TERM, "long-term reference pictures (long_term_reference_flag=1)")
         if reconfigure:
             alloc_sequence(d, want)
         free_all_slots(d)
-        d.wait_idr = 0
-        d.prev_ref_frame_num = 0
-        d.prev_poc_msb = 0
-        d.prev_poc_lsb = 0
-        d.prev_frame_num = 0
-        d.prev_frame_num_offset = 0
+        d.cursor.wait_idr = 0
+        d.cursor.prev_ref_frame_num = 0
+        d.cursor.prev_poc_msb = 0
+        d.cursor.prev_poc_lsb = 0
+        d.cursor.prev_frame_num = 0
+        d.cursor.prev_frame_num_offset = 0
     else:
         # 7.4.3: in a frame-only stream every picture after a reference
         # picture carries PrevRefFrameNum + 1 (non-reference pictures share
         # that value with the reference picture that follows them); an equal
         # value is only legal between the two fields of a frame.
-        if fn == d.prev_ref_frame_num and max_fn > 1:
+        if fn == d.cursor.prev_ref_frame_num and max_fn > 1:
             return set_error(d, H264_ERR_BITSTREAM, "frame_num " + str(fn) + " repeats the previous reference picture's (duplicated picture or damaged stream)")
-        if fn != (d.prev_ref_frame_num + 1) % max_fn:
-            if d.sps.gaps_allowed == 1:
+        if fn != (d.cursor.prev_ref_frame_num + 1) % max_fn:
+            if d.parameters.sps.gaps_allowed == 1:
                 return set_unsupported(d, UNSUP_FRAME_GAP, "gap in frame_num (gaps_in_frame_num_value_allowed_flag=1)")
-            return set_error(d, H264_ERR_MISSING_REF, "frame_num jumps from " + str(d.prev_ref_frame_num) + " to " + str(fn) + ": pictures are missing")
+            return set_error(d, H264_ERR_MISSING_REF, "frame_num jumps from " + str(d.cursor.prev_ref_frame_num) + " to " + str(fn) + ": pictures are missing")
         k = 0
-        while k < d.sh.nmmco:
-            op = d.sh.mmco_op[k]
+        while k < d.parameters.sh.nmmco:
+            op = d.parameters.operations.mmco_op[k]
             if op != 1 and op != 5:
                 return set_unsupported(d, UNSUP_LONG_TERM, "long-term reference pictures (memory_management_control_operation " + str(op) + ")")
             k = k + 1
     # --- picture order count (8.2.1) ---
     poc = 0
-    if d.sps.poc_type == 0:
-        max_lsb = 1 << d.sps.log2_max_poc_lsb
-        lsb = d.sh.poc_lsb
-        msb = d.prev_poc_msb
-        if lsb < d.prev_poc_lsb and d.prev_poc_lsb - lsb >= max_lsb // 2:
-            msb = d.prev_poc_msb + max_lsb
-        elif lsb > d.prev_poc_lsb and lsb - d.prev_poc_lsb > max_lsb // 2:
-            msb = d.prev_poc_msb - max_lsb
+    if d.parameters.sps.poc_type == 0:
+        max_lsb = 1 << d.parameters.sps.log2_max_poc_lsb
+        lsb = d.parameters.sh.poc_lsb
+        msb = d.cursor.prev_poc_msb
+        if lsb < d.cursor.prev_poc_lsb and d.cursor.prev_poc_lsb - lsb >= max_lsb // 2:
+            msb = d.cursor.prev_poc_msb + max_lsb
+        elif lsb > d.cursor.prev_poc_lsb and lsb - d.cursor.prev_poc_lsb > max_lsb // 2:
+            msb = d.cursor.prev_poc_msb - max_lsb
         top = msb + lsb
-        bottom = top + d.sh.delta_poc_bottom
+        bottom = top + d.parameters.sh.delta_poc_bottom
         poc = top
         if bottom < poc:
             poc = bottom
         if ref_idc != 0:
-            d.prev_poc_msb = msb
-            d.prev_poc_lsb = lsb
-    elif d.sps.poc_type == 2:
+            d.cursor.prev_poc_msb = msb
+            d.cursor.prev_poc_lsb = lsb
+    elif d.parameters.sps.poc_type == 2:
         off = 0
         if nal_type != 5:
-            off = d.prev_frame_num_offset
-            if d.prev_frame_num > fn:
+            off = d.cursor.prev_frame_num_offset
+            if d.cursor.prev_frame_num > fn:
                 off = off + max_fn
             poc = 2 * (off + fn)
             if ref_idc == 0:
                 poc = poc - 1
-        d.prev_frame_num_offset = off
-        d.prev_frame_num = fn
-    d.crop_l = d.sps.crop_left
-    d.crop_r = d.sps.crop_right
-    d.crop_t = d.sps.crop_top
-    d.crop_b = d.sps.crop_bottom
+        d.cursor.prev_frame_num_offset = off
+        d.cursor.prev_frame_num = fn
+    d.cursor.crop_l = d.parameters.sps.crop_left
+    d.cursor.crop_r = d.parameters.sps.crop_right
+    d.cursor.crop_t = d.parameters.sps.crop_top
+    d.cursor.crop_b = d.parameters.sps.crop_bottom
     # --- frame store slot ---
-    d.cur_slot = -1
+    d.cursor.cur_slot = -1
     slot = -1
     tries = 0
     while slot < 0 and tries < 2:
         i = 0
-        while i < d.nslots:
-            if d.slot_state[i] == SLOT_FREE and i != d.out_slot and slot < 0:
+        while i < d.cursor.nslots:
+            if d.frames.slot_state[i] == SLOT_FREE and i != d.cursor.out_slot and slot < 0:
                 slot = i
             i = i + 1
         if slot < 0:
             i = 0
-            while i < d.nslots:
-                if d.slot_state[i] == SLOT_FREE and slot < 0:
+            while i < d.cursor.nslots:
+                if d.frames.slot_state[i] == SLOT_FREE and slot < 0:
                     slot = i
                 i = i + 1
         if slot < 0:
@@ -372,37 +370,37 @@ def start_picture(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
         tries = tries + 1
     if slot < 0:
         return set_error(d, H264_ERR_BITSTREAM, "no free picture buffer")
-    d.cur_slot = slot
-    d.cur_y = slot * d.ysize
-    d.cur_c = slot * d.csize
-    d.cur_idr = 0
+    d.cursor.cur_slot = slot
+    d.cursor.cur_y = slot * d.cursor.ysize
+    d.cursor.cur_c = slot * d.cursor.csize
+    d.cursor.cur_idr = 0
     if nal_type == 5:
-        d.cur_idr = 1
-    d.cur_ref_idc = ref_idc
-    d.cur_frame_num = fn
-    d.cur_poc = poc
-    d.cur_pps_id = d.sh.pps_id
-    d.cur_idr_pic_id = d.sh.idr_pic_id
-    d.cur_poc_lsb = d.sh.poc_lsb
-    d.cur_delta_poc_bottom = d.sh.delta_poc_bottom
-    d.cur_delta_poc0 = d.sh.delta_poc0
-    d.cur_delta_poc1 = d.sh.delta_poc1
-    d.cur_mmco5 = 0
-    d.cur_has_p = 0
-    d.skip_before_picture = d.st_skip
-    d.common_skip_ref = -2
-    d.mbs_done = 0
-    d.slice_num = 0
-    d.sl_disable = []
-    d.sl_alpha = []
-    d.sl_beta = []
-    total = d.mbw * d.mbh
+        d.cursor.cur_idr = 1
+    d.cursor.cur_ref_idc = ref_idc
+    d.cursor.cur_frame_num = fn
+    d.cursor.cur_poc = poc
+    d.cursor.cur_pps_id = d.parameters.sh.pps_id
+    d.cursor.cur_idr_pic_id = d.parameters.sh.idr_pic_id
+    d.cursor.cur_poc_lsb = d.parameters.sh.poc_lsb
+    d.cursor.cur_delta_poc_bottom = d.parameters.sh.delta_poc_bottom
+    d.cursor.cur_delta_poc0 = d.parameters.sh.delta_poc0
+    d.cursor.cur_delta_poc1 = d.parameters.sh.delta_poc1
+    d.cursor.cur_mmco5 = 0
+    d.cursor.cur_has_p = 0
+    d.cursor.skip_before_picture = d.cursor.st_skip
+    d.cursor.common_skip_ref = -2
+    d.cursor.mbs_done = 0
+    d.cursor.slice_num = 0
+    d.blocks.sl_disable = []
+    d.blocks.sl_alpha = []
+    d.blocks.sl_beta = []
+    total = d.cursor.mbw * d.cursor.mbh
     i = 0
     while i < total:
-        d.mb_slice[i] = -1
-        d.mb_kind[i] = 0
+        d.blocks.mb_slice[i] = -1
+        d.blocks.mb_kind[i] = 0
         i = i + 1
-    d.pic_active = 1
+    d.cursor.pic_active = 1
     return 0
 
 def finish_picture(d: H264Decoder):
@@ -410,88 +408,88 @@ def finish_picture(d: H264Decoder):
     # In an all-skip picture, each slice starts with a zero P_Skip predictor
     # and propagates it through its remaining macroblocks. If every slice
     # references the same picture, all boundaries then have strength zero.
-    if d.common_skip_ref < 0 or d.st_skip - d.skip_before_picture != d.mbw * d.mbh:
+    if d.cursor.common_skip_ref < 0 or d.cursor.st_skip - d.cursor.skip_before_picture != d.cursor.mbw * d.cursor.mbh:
         deblock_picture(d)
-    slot = d.cur_slot
-    fn = d.cur_frame_num
-    if d.cur_ref_idc != 0:
-        if d.cur_idr == 0:
+    slot = d.cursor.cur_slot
+    fn = d.cursor.cur_frame_num
+    if d.cursor.cur_ref_idc != 0:
+        if d.cursor.cur_idr == 0:
             compute_pic_nums(d, fn)
-            if d.sh.adaptive_marking == 1:
+            if d.parameters.sh.adaptive_marking == 1:
                 k = 0
-                while k < d.sh.nmmco:
-                    op = d.sh.mmco_op[k]
+                while k < d.parameters.sh.nmmco:
+                    op = d.parameters.operations.mmco_op[k]
                     if op == 1:
-                        s = find_short(d, fn - (d.sh.mmco_a[k] + 1))
+                        s = find_short(d, fn - (d.parameters.operations.mmco_a[k] + 1))
                         if s >= 0:
-                            d.slot_state[s] = SLOT_FREE
+                            d.frames.slot_state[s] = SLOT_FREE
                     elif op == 5:
                         i = 0
-                        while i < d.nslots:
+                        while i < d.cursor.nslots:
                             if i != slot:
-                                d.slot_state[i] = SLOT_FREE
+                                d.frames.slot_state[i] = SLOT_FREE
                             i = i + 1
-                        d.cur_mmco5 = 1
-                    d.st_mmco = d.st_mmco + 1
+                        d.cursor.cur_mmco5 = 1
+                    d.cursor.st_mmco = d.cursor.st_mmco + 1
                     k = k + 1
-            limit = d.nslots - 1
+            limit = d.cursor.nslots - 1
             while count_short(d) >= limit:
                 free_oldest_short(d)
-        if d.cur_mmco5 == 1:
+        if d.cursor.cur_mmco5 == 1:
             fn = 0
-            d.prev_poc_msb = 0
-            d.prev_poc_lsb = 0
-            d.prev_frame_num_offset = 0
-            d.prev_frame_num = 0
-        d.slot_state[slot] = SLOT_SHORT
-        d.slot_frame_num[slot] = fn
-        d.slot_pic_num[slot] = fn
-        d.slot_poc[slot] = d.cur_poc
-        d.prev_ref_frame_num = fn
-    d.out_slot = slot
-    d.out_width = d.width - d.crop_l - d.crop_r
-    d.out_height = d.height - d.crop_t - d.crop_b
-    d.out_frame_num = d.cur_frame_num
-    d.out_poc = d.cur_poc
-    d.out_idr = d.cur_idr
-    d.out_type = 2
-    if d.cur_has_p != 0:
-        d.out_type = 0
-    d.pictures = d.pictures + 1
-    d.pic_active = 0
-    d.cur_slot = -1
+            d.cursor.prev_poc_msb = 0
+            d.cursor.prev_poc_lsb = 0
+            d.cursor.prev_frame_num_offset = 0
+            d.cursor.prev_frame_num = 0
+        d.frames.slot_state[slot] = SLOT_SHORT
+        d.frames.slot_frame_num[slot] = fn
+        d.frames.slot_pic_num[slot] = fn
+        d.frames.slot_poc[slot] = d.cursor.cur_poc
+        d.cursor.prev_ref_frame_num = fn
+    d.cursor.out_slot = slot
+    d.cursor.out_width = d.cursor.width - d.cursor.crop_l - d.cursor.crop_r
+    d.cursor.out_height = d.cursor.height - d.cursor.crop_t - d.cursor.crop_b
+    d.cursor.out_frame_num = d.cursor.cur_frame_num
+    d.cursor.out_poc = d.cursor.cur_poc
+    d.cursor.out_idr = d.cursor.cur_idr
+    d.cursor.out_type = 2
+    if d.cursor.cur_has_p != 0:
+        d.cursor.out_type = 0
+    d.cursor.pictures = d.cursor.pictures + 1
+    d.cursor.pic_active = 0
+    d.cursor.cur_slot = -1
 
 def decode_slice(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
     rc = parse_slice_header(d, nal_type, ref_idc)
     if rc < 0:
         abandon_picture(d)
         return rc
-    if d.sh.redundant_pic_cnt > 0:
+    if d.parameters.sh.redundant_pic_cnt > 0:
         return H264_OK
-    if nal_type != 5 and d.wait_idr != 0:
+    if nal_type != 5 and d.cursor.wait_idr != 0:
         return set_error(d, H264_ERR_MISSING_REF, "picture skipped: waiting for an IDR picture")
-    new_pic = d.pic_active == 0
+    new_pic = d.cursor.pic_active == 0
     if not new_pic:
         # 7.4.1.2.4: first VCL NAL unit of a new primary coded picture
-        if d.sh.frame_num != d.cur_frame_num or d.sh.pps_id != d.cur_pps_id:
+        if d.parameters.sh.frame_num != d.cursor.cur_frame_num or d.parameters.sh.pps_id != d.cursor.cur_pps_id:
             new_pic = True
-        elif (ref_idc == 0) != (d.cur_ref_idc == 0):
+        elif (ref_idc == 0) != (d.cursor.cur_ref_idc == 0):
             new_pic = True
-        elif (nal_type == 5) != (d.cur_idr == 1):
+        elif (nal_type == 5) != (d.cursor.cur_idr == 1):
             new_pic = True
-        elif nal_type == 5 and d.sh.idr_pic_id != d.cur_idr_pic_id:
+        elif nal_type == 5 and d.parameters.sh.idr_pic_id != d.cursor.cur_idr_pic_id:
             new_pic = True
-        elif d.sh.poc_lsb != d.cur_poc_lsb or d.sh.delta_poc_bottom != d.cur_delta_poc_bottom:
+        elif d.parameters.sh.poc_lsb != d.cursor.cur_poc_lsb or d.parameters.sh.delta_poc_bottom != d.cursor.cur_delta_poc_bottom:
             new_pic = True
-        elif d.sh.delta_poc0 != d.cur_delta_poc0 or d.sh.delta_poc1 != d.cur_delta_poc1:
+        elif d.parameters.sh.delta_poc0 != d.cursor.cur_delta_poc0 or d.parameters.sh.delta_poc1 != d.cursor.cur_delta_poc1:
             new_pic = True
     if new_pic:
-        if d.pic_active != 0:
-            done = d.mbs_done
+        if d.cursor.pic_active != 0:
+            done = d.cursor.mbs_done
             abandon_picture(d)
             if nal_type != 5:
                 return set_error(d, H264_ERR_INCOMPLETE, "previous picture ended after " + str(done) + " macroblocks; waiting for an IDR picture")
-        if d.sh.first_mb != 0:
+        if d.parameters.sh.first_mb != 0:
             abandon_picture(d)
             return set_unsupported(d, UNSUP_ASO, "picture does not start at macroblock 0 (arbitrary slice order, or a lost slice)")
         rc = start_picture(d, nal_type, ref_idc)
@@ -499,37 +497,37 @@ def decode_slice(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
             abandon_picture(d)
             return rc
     else:
-        if d.sh.first_mb != d.mbs_done:
-            first = d.sh.first_mb
-            done = d.mbs_done
+        if d.parameters.sh.first_mb != d.cursor.mbs_done:
+            first = d.parameters.sh.first_mb
+            done = d.cursor.mbs_done
             abandon_picture(d)
             if first < done:
                 return set_unsupported(d, UNSUP_ASO, "slice starts at macroblock " + str(first) + " but " + str(done) + " are already decoded (arbitrary slice order or repeated slice)")
             return set_error(d, H264_ERR_INCOMPLETE, "slice starts at macroblock " + str(first) + " but only " + str(done) + " are decoded (lost slice or FMO/ASO)")
-    if d.sh.first_mb >= d.mbw * d.mbh:
+    if d.parameters.sh.first_mb >= d.cursor.mbw * d.cursor.mbh:
         abandon_picture(d)
         return set_error(d, H264_ERR_BITSTREAM, "first_mb_in_slice outside the picture")
-    d.sl_disable.append(d.sh.disable_deblock)
-    d.sl_alpha.append(d.sh.alpha_off)
-    d.sl_beta.append(d.sh.beta_off)
-    d.st_slices = d.st_slices + 1
-    if d.sh.slice_type == 0:
-        d.cur_has_p = 1
+    d.blocks.sl_disable.append(d.parameters.sh.disable_deblock)
+    d.blocks.sl_alpha.append(d.parameters.sh.alpha_off)
+    d.blocks.sl_beta.append(d.parameters.sh.beta_off)
+    d.cursor.st_slices = d.cursor.st_slices + 1
+    if d.parameters.sh.slice_type == 0:
+        d.cursor.cur_has_p = 1
         rc = build_ref_list(d)
         if rc < 0:
             abandon_picture(d)
             return rc
-        skip_ref: int = d.ref_list[0]
-        if d.common_skip_ref == -2:
-            d.common_skip_ref = skip_ref
-        elif d.common_skip_ref != skip_ref:
-            d.common_skip_ref = -1
+        skip_ref: int = d.frames.ref_list[0]
+        if d.cursor.common_skip_ref == -2:
+            d.cursor.common_skip_ref = skip_ref
+        elif d.cursor.common_skip_ref != skip_ref:
+            d.cursor.common_skip_ref = -1
     rc = decode_slice_data(d)
     if rc < 0:
         abandon_picture(d)
         return rc
-    d.slice_num = d.slice_num + 1
-    if d.mbs_done == d.mbw * d.mbh:
+    d.cursor.slice_num = d.cursor.slice_num + 1
+    if d.cursor.mbs_done == d.cursor.mbw * d.cursor.mbh:
         finish_picture(d)
         return H264_PICTURE
     return H264_OK
@@ -547,15 +545,15 @@ def h264_decode_nal(d: H264Decoder, data: list[int], start: int, end: int) -> in
     ref_idc = nal_ref_idc(hdr)
     if t == 7:
         br_load_bytes(d.br, data, start + 1, end)
-        if parse_sps(d.br, d.tmp_sps) != 0:
+        if parse_sps(d.br, d.parameters.tmp_sps) != 0:
             return set_error(d, H264_ERR_BITSTREAM, "malformed sequence parameter set")
-        sps_store(d.sps_tab, d.tmp_sps)
+        sps_store(d.parameters.sps_tab, d.parameters.tmp_sps)
         return H264_OK
     if t == 8:
         br_load_bytes(d.br, data, start + 1, end)
-        if parse_pps(d.br, d.tmp_pps) != 0:
+        if parse_pps(d.br, d.parameters.tmp_pps) != 0:
             return set_error(d, H264_ERR_BITSTREAM, "malformed picture parameter set")
-        pps_store(d.pps_tab, d.tmp_pps)
+        pps_store(d.parameters.pps_tab, d.parameters.tmp_pps)
         return H264_OK
     if t == 1 or t == 5:
         br_load_bytes(d.br, data, start + 1, end)
@@ -570,10 +568,10 @@ def h264_decode_nal(d: H264Decoder, data: list[int], start: int, end: int) -> in
 def h264_reset(d: H264Decoder):
     """Forget the picture in progress and all references (parameter sets
     are kept). The next picture decoded must be an IDR picture."""
-    d.pic_active = 0
-    d.wait_idr = 1
-    d.err = 0
-    d.unsup = 0
+    d.cursor.pic_active = 0
+    d.cursor.wait_idr = 1
+    d.cursor.err = 0
+    d.cursor.unsup = 0
     d.err_msg = ""
 
 
@@ -584,34 +582,34 @@ def h264_release_frames(d: H264Decoder) -> None:
     an IDR. Use h264_reset when the next stream can reuse the same buffers.
     """
     h264_reset(d)
-    d.out_slot = -1
-    d.out_width = 0
-    d.out_height = 0
-    d.nslots = 0
-    d.frame_store = []
-    d.pool_y = 0
-    d.pool_u = 0
-    d.pool_v = 0
-    d.patch = 0
-    d.ta = 0
-    d.slot_state = []
-    d.slot_frame_num = []
-    d.slot_pic_num = []
-    d.slot_poc = []
-    d.mb_kind = []
-    d.mb_slice = []
-    d.mb_qp = []
-    d.nz_y = []
-    d.ipm = []
-    d.mvx = []
-    d.mvy = []
-    d.refidx = []
-    d.refpic = []
-    d.nz_cb = []
-    d.nz_cr = []
-    d.sl_disable = []
-    d.sl_alpha = []
-    d.sl_beta = []
+    d.cursor.out_slot = -1
+    d.cursor.out_width = 0
+    d.cursor.out_height = 0
+    d.cursor.nslots = 0
+    d.frames.frame_store = []
+    d.cursor.pool_y = 0
+    d.cursor.pool_u = 0
+    d.cursor.pool_v = 0
+    d.cursor.patch = 0
+    d.cursor.ta = 0
+    d.frames.slot_state = []
+    d.frames.slot_frame_num = []
+    d.frames.slot_pic_num = []
+    d.frames.slot_poc = []
+    d.blocks.mb_kind = []
+    d.blocks.mb_slice = []
+    d.blocks.mb_qp = []
+    d.blocks.neighbours.nz_y = []
+    d.blocks.neighbours.ipm = []
+    d.blocks.neighbours.mvx = []
+    d.blocks.neighbours.mvy = []
+    d.blocks.neighbours.refidx = []
+    d.blocks.neighbours.refpic = []
+    d.blocks.neighbours.nz_cb = []
+    d.blocks.neighbours.nz_cr = []
+    d.blocks.sl_disable = []
+    d.blocks.sl_alpha = []
+    d.blocks.sl_beta = []
     d.br.data = []
     d.br.pos = 0
     d.br.limit = 0

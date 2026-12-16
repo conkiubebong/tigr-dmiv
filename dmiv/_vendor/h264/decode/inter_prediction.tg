@@ -6,8 +6,8 @@
 # 8.4.2.2.2 chroma eighth-sample).
 #
 # Motion data lives in picture-wide grids with one entry per 4x4 luma
-# block: d.refidx (reference index, -1 for intra), d.mvx / d.mvy (quarter
-# samples), d.refpic (frame-store slot of the reference, for deblocking).
+# block: d.blocks.neighbours.refidx (reference index, -1 for intra), d.blocks.neighbours.mvx / d.blocks.neighbours.mvy (quarter
+# samples), d.blocks.neighbours.refpic (frame-store slot of the reference, for deblocking).
 
 import mem
 from dmiv._vendor.h264.decode.state import H264Decoder
@@ -30,28 +30,28 @@ def mv_predict(d: H264Decoder, bx: int, by: int, w4: int, ref: int, mode: int):
     is (bx, by) inside the current macroblock and which is w4 blocks wide.
     mode: 0 median; 1 = 16x8 upper (prefer B); 2 = 16x8 lower (prefer A);
     3 = 8x16 left (prefer A); 4 = 8x16 right (prefer C).
-    Result in d.pmx, d.pmy."""
-    g = (d.mb_y * 4 + by) * d.b4w + d.mb_x * 4 + bx
+    Result in d.cursor.pmx, d.cursor.pmy."""
+    g = (d.cursor.mb_y * 4 + by) * d.cursor.b4w + d.cursor.mb_x * 4 + bx
     avail_a = 0
     ref_a = -1
     ax = 0
     ay = 0
-    if bx > 0 or d.avail_a != 0:
+    if bx > 0 or d.cursor.avail_a != 0:
         avail_a = 1
         i = g - 1
-        ref_a = d.refidx[i]
-        ax = d.mvx[i]
-        ay = d.mvy[i]
+        ref_a = d.blocks.neighbours.refidx[i]
+        ax = d.blocks.neighbours.mvx[i]
+        ay = d.blocks.neighbours.mvy[i]
     avail_b = 0
     ref_b = -1
     bxv = 0
     byv = 0
-    if by > 0 or d.avail_b != 0:
+    if by > 0 or d.cursor.avail_b != 0:
         avail_b = 1
-        i = g - d.b4w
-        ref_b = d.refidx[i]
-        bxv = d.mvx[i]
-        byv = d.mvy[i]
+        i = g - d.cursor.b4w
+        ref_b = d.blocks.neighbours.refidx[i]
+        bxv = d.blocks.neighbours.mvx[i]
+        byv = d.blocks.neighbours.mvy[i]
     # C, replaced by D when C is not available (6.4.11.7)
     avail_c = 0
     ref_c = -1
@@ -60,47 +60,47 @@ def mv_predict(d: H264Decoder, bx: int, by: int, w4: int, ref: int, mode: int):
     cx = bx + w4
     if by == 0:
         if cx < 4:
-            avail_c = d.avail_b
+            avail_c = d.cursor.avail_b
         else:
-            avail_c = d.avail_c
+            avail_c = d.cursor.avail_c
     elif cx < 4:
-        avail_c = (d.mvmask >> ((by - 1) * 4 + cx)) & 1
+        avail_c = (d.cursor.mvmask >> ((by - 1) * 4 + cx)) & 1
     if avail_c != 0:
-        i = g - d.b4w + w4
-        ref_c = d.refidx[i]
-        cxv = d.mvx[i]
-        cyv = d.mvy[i]
+        i = g - d.cursor.b4w + w4
+        ref_c = d.blocks.neighbours.refidx[i]
+        cxv = d.blocks.neighbours.mvx[i]
+        cyv = d.blocks.neighbours.mvy[i]
     else:
         avail_d = 0
         if bx > 0 and by > 0:
             avail_d = 1
         elif bx > 0:
-            avail_d = d.avail_b
+            avail_d = d.cursor.avail_b
         elif by > 0:
-            avail_d = d.avail_a
+            avail_d = d.cursor.avail_a
         else:
-            avail_d = d.avail_d
+            avail_d = d.cursor.avail_d
         if avail_d != 0:
             avail_c = 1
-            i = g - d.b4w - 1
-            ref_c = d.refidx[i]
-            cxv = d.mvx[i]
-            cyv = d.mvy[i]
+            i = g - d.cursor.b4w - 1
+            ref_c = d.blocks.neighbours.refidx[i]
+            cxv = d.blocks.neighbours.mvx[i]
+            cyv = d.blocks.neighbours.mvy[i]
     if mode == 1 and ref_b == ref:
-        d.pmx = bxv
-        d.pmy = byv
+        d.cursor.pmx = bxv
+        d.cursor.pmy = byv
         return
     if (mode == 2 or mode == 3) and ref_a == ref:
-        d.pmx = ax
-        d.pmy = ay
+        d.cursor.pmx = ax
+        d.cursor.pmy = ay
         return
     if mode == 4 and ref_c == ref:
-        d.pmx = cxv
-        d.pmy = cyv
+        d.cursor.pmx = cxv
+        d.cursor.pmy = cyv
         return
     if avail_b == 0 and avail_c == 0 and avail_a != 0:
-        d.pmx = ax
-        d.pmy = ay
+        d.cursor.pmx = ax
+        d.cursor.pmy = ay
         return
     n = 0
     if ref_a == ref:
@@ -111,50 +111,50 @@ def mv_predict(d: H264Decoder, bx: int, by: int, w4: int, ref: int, mode: int):
         n = n + 1
     if n == 1:
         if ref_a == ref:
-            d.pmx = ax
-            d.pmy = ay
+            d.cursor.pmx = ax
+            d.cursor.pmy = ay
         elif ref_b == ref:
-            d.pmx = bxv
-            d.pmy = byv
+            d.cursor.pmx = bxv
+            d.cursor.pmy = byv
         else:
-            d.pmx = cxv
-            d.pmy = cyv
+            d.cursor.pmx = cxv
+            d.cursor.pmy = cyv
         return
-    d.pmx = median3(ax, bxv, cxv)
-    d.pmy = median3(ay, byv, cyv)
+    d.cursor.pmx = median3(ax, bxv, cxv)
+    d.cursor.pmy = median3(ay, byv, cyv)
 
 def mv_predict_skip(d: H264Decoder):
-    """Motion vector of a P_Skip macroblock (8.4.1.1). Result in d.pmx, d.pmy."""
-    if d.avail_a == 0 or d.avail_b == 0:
-        d.pmx = 0
-        d.pmy = 0
+    """Motion vector of a P_Skip macroblock (8.4.1.1). Result in d.cursor.pmx, d.cursor.pmy."""
+    if d.cursor.avail_a == 0 or d.cursor.avail_b == 0:
+        d.cursor.pmx = 0
+        d.cursor.pmy = 0
         return
-    g = (d.mb_y * 4) * d.b4w + d.mb_x * 4
+    g = (d.cursor.mb_y * 4) * d.cursor.b4w + d.cursor.mb_x * 4
     i = g - 1
-    if d.refidx[i] == 0 and d.mvx[i] == 0 and d.mvy[i] == 0:
-        d.pmx = 0
-        d.pmy = 0
+    if d.blocks.neighbours.refidx[i] == 0 and d.blocks.neighbours.mvx[i] == 0 and d.blocks.neighbours.mvy[i] == 0:
+        d.cursor.pmx = 0
+        d.cursor.pmy = 0
         return
-    i = g - d.b4w
-    if d.refidx[i] == 0 and d.mvx[i] == 0 and d.mvy[i] == 0:
-        d.pmx = 0
-        d.pmy = 0
+    i = g - d.cursor.b4w
+    if d.blocks.neighbours.refidx[i] == 0 and d.blocks.neighbours.mvx[i] == 0 and d.blocks.neighbours.mvy[i] == 0:
+        d.cursor.pmx = 0
+        d.cursor.pmy = 0
         return
     mv_predict(d, 0, 0, 4, 0, 0)
 
 def mv_store(d: H264Decoder, bx: int, by: int, w4: int, h4: int, ref: int, slot: int, mx: int, my: int):
     """Record the motion of a partition in the grids and mark its blocks as
-    decoded in d.mvmask."""
+    decoded in d.cursor.mvmask."""
     y = 0
     while y < h4:
-        g = (d.mb_y * 4 + by + y) * d.b4w + d.mb_x * 4 + bx
+        g = (d.cursor.mb_y * 4 + by + y) * d.cursor.b4w + d.cursor.mb_x * 4 + bx
         x = 0
         while x < w4:
-            d.refidx[g + x] = ref
-            d.refpic[g + x] = slot
-            d.mvx[g + x] = mx
-            d.mvy[g + x] = my
-            d.mvmask = d.mvmask | (1 << ((by + y) * 4 + bx + x))
+            d.blocks.neighbours.refidx[g + x] = ref
+            d.blocks.neighbours.refpic[g + x] = slot
+            d.blocks.neighbours.mvx[g + x] = mx
+            d.blocks.neighbours.mvy[g + x] = my
+            d.cursor.mvmask = d.cursor.mvmask | (1 << ((by + y) * 4 + bx + x))
             x = x + 1
         y = y + 1
 
@@ -485,8 +485,8 @@ def mc_luma_frac(d: H264Decoder, src: int, g0: int, ss: int, db: int, w: int, h:
     """Quarter-sample luma prediction (fx, fy in 0..3, not both 0) of the
     w x h block whose integer-position sample is src[g0] (row stride ss),
     written to the current picture at byte offset db in pool_y."""
-    dst = d.pool_y
-    ds = d.width
+    dst = d.cursor.pool_y
+    ds = d.cursor.width
     if fy == 0:
         if fx == 2:
             mcf_h_put(src, g0, ss, dst, db, ds, w, h)
@@ -499,43 +499,43 @@ def mc_luma_frac(d: H264Decoder, src: int, g0: int, ss: int, db: int, w: int, h:
             mcf_v_avg_src(src, g0, ss, dst, db, ds, w, h, (fy >> 1) * ss)
     elif fx == 2:
         if fy == 2:
-            mcf_hv_put(src, g0, ss, d.tm, dst, db, ds, w, h)
+            mcf_hv_put(src, g0, ss, d.scratch.tm, dst, db, ds, w, h)
         else:
-            mc_filt_hv(src, g0, ss, d.tm, d.ta, w, h)
-            mcf_h_avg_tmp(src, g0 + (fy >> 1) * ss, ss, d.ta, dst, db, ds, w, h)
+            mc_filt_hv(src, g0, ss, d.scratch.tm, d.cursor.ta, w, h)
+            mcf_h_avg_tmp(src, g0 + (fy >> 1) * ss, ss, d.cursor.ta, dst, db, ds, w, h)
     elif fy == 2:
-        mc_filt_hv(src, g0, ss, d.tm, d.ta, w, h)
-        mcf_v_avg_tmp(src, g0 + (fx >> 1), ss, d.ta, dst, db, ds, w, h)
+        mc_filt_hv(src, g0, ss, d.scratch.tm, d.cursor.ta, w, h)
+        mcf_v_avg_tmp(src, g0 + (fx >> 1), ss, d.cursor.ta, dst, db, ds, w, h)
     else:
-        mc_filt_h(src, g0 + (fy >> 1) * ss, ss, d.ta, w, h)
-        mcf_v_avg_tmp(src, g0 + (fx >> 1), ss, d.ta, dst, db, ds, w, h)
+        mc_filt_h(src, g0 + (fy >> 1) * ss, ss, d.cursor.ta, w, h)
+        mcf_v_avg_tmp(src, g0 + (fx >> 1), ss, d.cursor.ta, dst, db, ds, w, h)
 
 def mc_luma(d: H264Decoder, slot: int, x0: int, y0: int, w: int, h: int, mx: int, my: int):
     """Predict the w x h luma block at (x0, y0) of the current picture from
     reference slot `slot` with motion vector (mx, my) in quarter samples."""
-    pw = d.width
-    ph = d.height
+    pw = d.cursor.width
+    ph = d.cursor.height
     fx = mx & 3
     fy = my & 3
     ix = x0 + (mx >> 2)
     iy = y0 + (my >> 2)
-    sbase = slot * d.ysize
-    dst = d.cur_y + y0 * pw + x0
+    sbase = slot * d.cursor.ysize
+    dst = d.cursor.cur_y + y0 * pw + x0
     if fx == 0 and fy == 0:
         if ix >= 0 and iy >= 0 and ix + w <= pw and iy + h <= ph:
-            mc_copy_within(d.pool_y, sbase + iy * pw + ix, dst, pw, w, h)
+            mc_copy_within(d.cursor.pool_y, sbase + iy * pw + ix, dst, pw, w, h)
         else:
-            mc_fetch_patch(d.pool_y, sbase, pw, ph, ix, iy, d.patch, w, h)
-            mc_put(d.pool_y, dst, pw, d.patch, w, h)
+            mc_fetch_patch(d.cursor.pool_y, sbase, pw, ph, ix, iy, d.cursor.patch, w, h)
+            mc_put(d.cursor.pool_y, dst, pw, d.cursor.patch, w, h)
         return
-    d.st_frac_mv = d.st_frac_mv + 1
+    d.cursor.st_frac_mv = d.cursor.st_frac_mv + 1
     inside = ix >= 2 and iy >= 2 and ix + w + 3 <= pw and iy + h + 3 <= ph
     if inside:
-        mc_luma_frac(d, d.pool_y, sbase + iy * pw + ix, pw, dst, w, h, fx, fy)
+        mc_luma_frac(d, d.cursor.pool_y, sbase + iy * pw + ix, pw, dst, w, h, fx, fy)
     else:
         qw = w + 5
-        mc_fetch_patch(d.pool_y, sbase, pw, ph, ix - 2, iy - 2, d.patch, qw, h + 5)
-        mc_luma_frac(d, d.patch, 2 * qw + 2, qw, dst, w, h, fx, fy)
+        mc_fetch_patch(d.cursor.pool_y, sbase, pw, ph, ix - 2, iy - 2, d.cursor.patch, qw, h + 5)
+        mc_luma_frac(d, d.cursor.patch, 2 * qw + 2, qw, dst, w, h, fx, fy)
 
 # ---------------------------------------------------------------------------
 # Chroma interpolation (4:2:0: the luma vector is in units of 1/8 chroma
@@ -603,11 +603,11 @@ def mc_chroma_plane(pool: int, sbase: int, dbase: int, cw: int, ch: int, x0: int
 def mc_partition(d: H264Decoder, bx: int, by: int, w4: int, h4: int, slot: int, mx: int, my: int):
     """Luma and chroma prediction of one partition of the current
     macroblock (position and size in 4x4-block units)."""
-    lx = d.mb_x * 16 + bx * 4
-    ly = d.mb_y * 16 + by * 4
+    lx = d.cursor.mb_x * 16 + bx * 4
+    ly = d.cursor.mb_y * 16 + by * 4
     mc_luma(d, slot, lx, ly, w4 * 4, h4 * 4, mx, my)
-    sb = slot * d.csize
+    sb = slot * d.cursor.csize
     cx = lx >> 1
     cy = ly >> 1
-    mc_chroma_plane(d.pool_u, sb, d.cur_c, d.cwidth, d.cheight, cx, cy, w4 * 2, h4 * 2, mx, my)
-    mc_chroma_plane(d.pool_v, sb, d.cur_c, d.cwidth, d.cheight, cx, cy, w4 * 2, h4 * 2, mx, my)
+    mc_chroma_plane(d.cursor.pool_u, sb, d.cursor.cur_c, d.cursor.cwidth, d.cursor.cheight, cx, cy, w4 * 2, h4 * 2, mx, my)
+    mc_chroma_plane(d.cursor.pool_v, sb, d.cursor.cur_c, d.cursor.cwidth, d.cursor.cheight, cx, cy, w4 * 2, h4 * 2, mx, my)
