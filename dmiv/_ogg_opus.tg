@@ -1,0 +1,296 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._ebml import _MAX_INT
+from ._media_input import _MediaInput
+from ._ogg import _OGG_BOS, _OggPacket, _OggReader
+from ._opus_clock import _opus_toc_frame_samples
+
+
+_OGG_OPUS_INDEX_LIMIT: int = 1048576
+_OPUS_HEAD: int = 0x646165487375704f
+_OPUS_TAGS: int = 0x736761547375704f
+
+
+class OggOpusFormat:
+    """Identification packet fields and the original codec initialization bytes."""
+    channels: int
+    input_sample_rate: int
+    pre_skip: int
+    output_gain_q8: int
+    mapping_family: int
+    stream_count: int
+    head: list[int]
+
+    def __init__(self) -> None:
+        self.channels = 0
+        self.input_sample_rate = 0
+        self.pre_skip = 0
+        self.output_gain_q8 = 0
+        self.mapping_family = 0
+        self.stream_count = 0
+        self.head = []
+
+
+class OggOpusClock:
+    """Packet count and playback positions in samples at 48 kHz."""
+    packet_count: int
+    initial_granule: int
+    final_granule: int
+    coded_samples: int
+    sample_count: int
+
+    def __init__(self) -> None:
+        self.packet_count = 0
+        self.initial_granule = -1
+        self.final_granule = 0
+        self.coded_samples = 0
+        self.sample_count = 0
+
+
+class OggOpusInfo:
+    """Opus format, stream serial number, gapless clock and text comments."""
+    format: OggOpusFormat
+    clock: OggOpusClock
+    serial_number: int
+    vendor: str
+    comments: list[str]
+
+    def __init__(self) -> None:
+        self.format = OggOpusFormat()
+        self.clock = OggOpusClock()
+        self.serial_number = 0
+        self.vendor = ""
+        self.comments = []
+
+
+class _OggOpusIndex:
+    packet_ends: list[int]
+    durations: list[int]
+    offsets: list[int]
+    sizes: list[int]
+
+    def __init__(self) -> None:
+        self.packet_ends = []
+        self.durations = []
+        self.offsets = []
+        self.sizes = []
+
+
+def _opus_le(data: list[int], input: _MediaInput, packet: _OggPacket, at: int, width: int) -> int:
+    value: int = 0
+    for i in range(width):
+        value |= packet.octet(data, input, at + i) << (8 * i)
+    return value
+
+
+def _opus_head(data: list[int], input: _MediaInput, packet: _OggPacket, format: OggOpusFormat) -> None:
+    if packet.size < 19 or packet.granule != 0 or not packet.ends_page or packet.eos:
+        raise ValueError("invalid Ogg Opus identification page")
+    if _opus_le(data, input, packet, 0, 8) != _OPUS_HEAD:
+        raise ValueError("unsupported Ogg codec")
+    version: int = packet.octet(data, input, 8)
+    format.channels = packet.octet(data, input, 9)
+    if version < 1 or version > 15 or format.channels == 0:
+        raise ValueError("invalid Opus identification version or channels")
+    format.pre_skip = _opus_le(data, input, packet, 10, 2)
+    format.input_sample_rate = _opus_le(data, input, packet, 12, 4)
+    gain: int = _opus_le(data, input, packet, 16, 2)
+    format.output_gain_q8 = gain - 65536 if gain >= 32768 else gain
+    format.mapping_family = packet.octet(data, input, 18)
+    need: int = 19
+    if format.mapping_family == 0:
+        if format.channels > 2:
+            raise ValueError("invalid channels for Opus mapping family zero")
+        format.stream_count = 1
+    else:
+        if format.mapping_family != 1 and format.mapping_family != 255:
+            raise ValueError("unsupported Opus channel mapping family")
+        need = 21 + format.channels
+        if packet.size < need or (format.mapping_family == 1 and format.channels > 8):
+            raise ValueError("invalid Opus channel mapping table")
+        format.stream_count = packet.octet(data, input, 19)
+        coupled: int = packet.octet(data, input, 20)
+        decoded: int = format.stream_count + coupled
+        if coupled > format.stream_count or format.stream_count == 0 or decoded > 255:
+            raise ValueError("invalid Opus mapped stream counts")
+        for channel in range(format.channels):
+            position: int = packet.octet(data, input, 21 + channel)
+            if position != 255 and position >= decoded:
+                raise ValueError("invalid Opus channel index")
+    if version == 1 and packet.size != need:
+        raise ValueError("unexpected trailing Opus identification bytes")
+    for i in range(packet.size):
+        format.head.append(packet.octet(data, input, i))
+
+
+def _opus_text(data: list[int], input: _MediaInput, packet: _OggPacket, at: int, end: int) -> str:
+    raw: list[u8] = []
+    raw.resize(end - at)
+    for i in range(end - at):
+        raw[i] = u8(packet.octet(data, input, at + i))
+    return raw.decode_utf8()
+
+
+def _opus_tags(data: list[int], input: _MediaInput, packet: _OggPacket, info: OggOpusInfo) -> None:
+    if packet.size < 16 or packet.granule != 0 or not packet.ends_page:
+        raise ValueError("invalid Ogg Opus comment page")
+    if _opus_le(data, input, packet, 0, 8) != _OPUS_TAGS:
+        raise ValueError("missing OpusTags header")
+    vendor_size: int = _opus_le(data, input, packet, 8, 4)
+    if vendor_size > packet.size - 16:
+        raise ValueError("truncated OpusTags vendor")
+    at: int = 12 + vendor_size
+    comments: int = _opus_le(data, input, packet, at, 4)
+    at += 4
+    if comments > (packet.size - at) // 4 or comments > 65536:
+        raise ValueError("invalid OpusTags comment count")
+    info.vendor = _opus_text(data, input, packet, 12, 12 + vendor_size)
+    for i in range(comments):
+        if packet.size - at < 4:
+            raise ValueError("truncated OpusTags comment length")
+        length: int = _opus_le(data, input, packet, at, 4)
+        at += 4
+        if length > packet.size - at:
+            raise ValueError("truncated OpusTags comment")
+        entry: str = _opus_text(data, input, packet, at, at + length)
+        info.comments.append(entry)
+        at += length
+
+
+class _OpusFraming:
+    at: int
+    duration: int
+
+    def __init__(self) -> None:
+        self.at = 0
+        self.duration = 0
+
+
+def _opus_length(data: list[int], input: _MediaInput, packet: _OggPacket, frame: _OpusFraming) -> int:
+    first: int = packet.octet(data, input, frame.at)
+    frame.at += 1
+    if first >= 252:
+        first += 4 * packet.octet(data, input, frame.at)
+        frame.at += 1
+    return first
+
+
+def _opus_framing(data: list[int], input: _MediaInput, packet: _OggPacket, frame: _OpusFraming,
+                  self_delimited: bool) -> None:
+    toc: int = packet.octet(data, input, frame.at)
+    frame.at += 1
+    code: int = toc & 3
+    count: int = 1 if code == 0 else 2
+    vbr: bool = code == 2
+    padding: int = 0
+    if code == 3:
+        flags: int = packet.octet(data, input, frame.at)
+        frame.at += 1
+        count = flags & 63
+        vbr = flags & 128 != 0
+        if flags & 64:
+            size: int = 255
+            while size == 255:
+                size = packet.octet(data, input, frame.at)
+                frame.at += 1
+                padding += 254 if size == 255 else size
+                if padding > packet.size - frame.at:
+                    raise ValueError("truncated Opus packet padding")
+    duration: int = _opus_toc_frame_samples(toc) * count
+    if duration == 0 or duration > 5760:
+        raise ValueError("invalid Opus packet duration")
+    earlier: int = 0
+    if vbr:
+        for i in range(count - 1):
+            earlier += _opus_length(data, input, packet, frame)
+    remaining: int = packet.size - frame.at - padding
+    last: int = 0
+    payload: int = 0
+    if self_delimited:
+        last = _opus_length(data, input, packet, frame)
+        remaining = packet.size - frame.at - padding
+        payload = earlier + last if vbr else count * last
+    else:
+        payload = remaining
+        if vbr:
+            last = payload - earlier
+        else:
+            if payload % count != 0:
+                raise ValueError("invalid equal-size Opus packet frames")
+            last = payload // count
+    if last < 0 or last > 1275 or payload > remaining:
+        raise ValueError("invalid Opus packet frame size")
+    frame.duration = duration
+    frame.at += payload + padding
+
+
+def _opus_packet_duration(data: list[int], input: _MediaInput, packet: _OggPacket, frame: _OpusFraming, streams: int) -> int:
+    frame.at = 0
+    duration: int = 0
+    for stream in range(streams):
+        _opus_framing(data, input, packet, frame, stream + 1 < streams)
+        if stream == 0:
+            duration = frame.duration
+        elif frame.duration != duration:
+            raise ValueError("Opus streams in a packet have different durations")
+    return duration
+
+
+def _update_opus_clock(clock: OggOpusClock, packet: _OggPacket, duration: int) -> None:
+    if clock.coded_samples > _MAX_INT - duration:
+        raise ValueError("Ogg Opus sample clock overflows")
+    clock.coded_samples += duration
+    clock.packet_count += 1
+    if packet.granule < 0:
+        return
+    if clock.initial_granule < 0:
+        if packet.granule < clock.coded_samples and not packet.eos:
+            raise ValueError("invalid initial Opus audio granule")
+        clock.initial_granule = max(0, packet.granule - clock.coded_samples)
+    if clock.coded_samples > _MAX_INT - clock.initial_granule:
+        raise ValueError("Ogg Opus granule clock overflows")
+    coded_end: int = clock.initial_granule + clock.coded_samples
+    if (packet.granule < clock.final_granule or packet.granule > coded_end
+            or (not packet.eos and packet.granule != coded_end)):
+        raise ValueError("inconsistent Ogg Opus granule position")
+    clock.final_granule = packet.granule
+
+
+def _scan_ogg_opus(input: _MediaInput, data: list[int], info: OggOpusInfo,
+                    index: _OggOpusIndex, collect: bool) -> None:
+    reader: _OggReader = _OggReader()
+    packet: _OggPacket = _OggPacket()
+    if not reader.next_into(data, input, packet) or reader.page.flags & _OGG_BOS == 0:
+        raise ValueError("missing Ogg Opus identification packet")
+    _opus_head(data, input, packet, info.format)
+    info.serial_number = reader.serial
+    if not reader.next_into(data, input, packet):
+        raise ValueError("missing Ogg Opus comment packet")
+    _opus_tags(data, input, packet, info)
+    frame: _OpusFraming = _OpusFraming()
+    while reader.next_into(data, input, packet):
+        duration: int = _opus_packet_duration(data, input, packet, frame, info.format.stream_count)
+        _update_opus_clock(info.clock, packet, duration)
+        if collect:
+            if len(index.durations) >= _OGG_OPUS_INDEX_LIMIT or len(packet.offsets) > _OGG_OPUS_INDEX_LIMIT - len(index.offsets):
+                raise ValueError("Ogg Opus packet index exceeds its limit")
+            index.durations.append(duration)
+            for i in range(len(packet.offsets)):
+                index.offsets.append(packet.offsets[i])
+                index.sizes.append(packet.sizes[i])
+            index.packet_ends.append(len(index.offsets))
+    if info.clock.initial_granule < 0 or info.clock.final_granule - info.clock.initial_granule < info.format.pre_skip:
+        raise ValueError("missing audio samples required by Opus pre-skip")
+    info.clock.sample_count = info.clock.final_granule - info.clock.initial_granule - info.format.pre_skip
+
+
+def _probe_ogg_opus_input(input: _MediaInput, data: list[int]) -> OggOpusInfo:
+    info: OggOpusInfo = OggOpusInfo()
+    index: _OggOpusIndex = _OggOpusIndex()
+    _scan_ogg_opus(input, data, info, index, False)
+    return info
+
+
+def probe_ogg_opus(data: list[int]) -> OggOpusInfo:
+    """Validate one complete Ogg Opus stream and report its 48 kHz playback clock."""
+    input: _MediaInput = _MediaInput(len(data))
+    return _probe_ogg_opus_input(input, data)

@@ -57,6 +57,7 @@ _G711_ENCODE: int = 37
 _G711_DECODE: int = 38
 _IMA_DECODE: int = 39
 _AIFF_DECODE: int = 40
+_REMUX_OGG_OPUS: int = 41
 
 def first_argument(args: list[str]) -> int:
     # Source runs and native Windows builds include an executable slot.
@@ -110,7 +111,8 @@ def command(args: list[str], first: int) -> int:
         print("       dmiv wav-transition FIRST SECOND OUTPUT --samples COUNT [--start SAMPLE]")
         print("       dmiv mux-mkv VIDEO.y4m AUDIO.wav OUTPUT.mkv")
         print("       dmiv remux-mkv INPUT OUTPUT [--media-clock]")
-        print("Inspect JPEG, PNG, GIF, TIFF, BMP, WAVE, FLAC, MP4, MOV, Matroska or WebM and write JSON.")
+        print("       dmiv remux-ogg-opus INPUT.opus OUTPUT.mka")
+        print("Inspect JPEG, PNG, GIF, TIFF, BMP, WAVE, FLAC, Ogg Opus, MP4, MOV, Matroska or WebM and write JSON.")
         print("Move an unfragmented MP4 movie box before its media data.")
         print("Decode JPEG, PNG, BMP, the first GIF frame or the first TIFF page to PGM, PPM or PAM.")
         print("Encode an 8-bit binary PGM or PPM image to baseline JPEG at quality 1..100.")
@@ -132,9 +134,12 @@ def command(args: list[str], first: int) -> int:
         print("Encode integer PCM WAVE as native FLAC.")
         print("Crop, trim or vertically flip local YUV4MPEG2 video.")
         print("Copy AVC, HEVC, VP9, AV1, ProRes, AAC-LC, Opus and FLAC from MP4 or MOV into Matroska.")
+        print("Copy Opus from Ogg into Matroska, preserving pre-skip and end trimming.")
         return _HELP
     if len(args) == first + 2 and args[first] == "probe":
         return _PROBE
+    if len(args) == first + 3 and args[first] == "remux-ogg-opus":
+        return _REMUX_OGG_OPUS
     if len(args) == first + 3 and args[first] == "faststart":
         return _FASTSTART
     if len(args) == first + 3 and args[first] == "image-decode":
@@ -762,7 +767,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             mux_raw_mkv: Callable[[str, str, str], None], encode_flac: Callable[[str, str], None],
             resample_wave: Callable[[str, str, int], None],
             g711_wave: Callable[[str, str, int], None],
-            decode_ima: Callable[[str, str], None], decode_aiff: Callable[[str, str], None]) -> int:
+            decode_ima: Callable[[str, str], None], decode_aiff: Callable[[str, str], None],
+            remux_ogg_opus: Callable[[str, str], None]) -> int:
     first: int = first_argument(args)
     action: int = command(args, first)
     if action == _HELP:
@@ -840,6 +846,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             encode_h264(args[first + 1], args[first + 2], h264_keyint(args, first))
         elif action == _REMUX_MKV:
             remux(args[first + 1], args[first + 2], len(args) == first + 4)
+        elif action == _REMUX_OGG_OPUS:
+            remux_ogg_opus(args[first + 1], args[first + 2])
         else:
             inspect_file(args[first + 1])
     except ValueError as error:

@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from ._media_stream import _PagedMediaInput
+from ._mkv_mux import _MkvPlan
+from ._ogg import _OGG_MAGIC
+from ._ogg_opus import OggOpusInfo, _probe_ogg_opus_input
+from ._ogg_opus_mkv import _ogg_opus_mkv_plan
+from ._probe import MediaInfo, _ogg_opus_media_info
+
+
+def _seekable_ogg_opus_probe(source: int, size: int, buffer: int, page: int,
+                             read_at: Callable[[int, int, int, int], None]) -> MediaInfo:
+    if size < 4:
+        return MediaInfo("", size)
+    read_at(source, buffer, 0, 4)
+    if mem.read_u32(buffer) != _OGG_MAGIC:
+        return MediaInfo("", size)
+    input: _PagedMediaInput = _PagedMediaInput(source, size, buffer, read_at, page)
+    empty: list[int] = []
+    opus: OggOpusInfo = _probe_ogg_opus_input(input, empty)
+    return _ogg_opus_media_info(opus, size)
+
+
+def _seekable_ogg_opus_plan(source: int, size: int, buffer: int, page: int,
+                            read_at: Callable[[int, int, int, int], None]) -> _MkvPlan:
+    input: _PagedMediaInput = _PagedMediaInput(source, size, buffer, read_at, page)
+    empty: list[int] = []
+    return _ogg_opus_mkv_plan(input, empty)

@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import sys
+from dmiv import OggOpusInfo, ogg_opus_to_matroska, probe_ogg_opus
+
+
+def fixture() -> list[int]:
+    # A short mono tone generated with libopus. One frame is trimmed at both ends.
+    data: list[int] = [
+        79, 103, 103, 83, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 29, 203,
+        94, 223, 0, 0, 0, 0, 103, 198, 187, 76, 1, 19, 79, 112, 117, 115,
+        72, 101, 97, 100, 1, 1, 56, 1, 128, 187, 0, 0, 0, 0, 0, 79,
+        103, 103, 83, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 29, 203, 94,
+        223, 1, 0, 0, 0, 251, 123, 2, 24, 1, 85, 79, 112, 117, 115, 84,
+        97, 103, 115, 13, 0, 0, 0, 76, 97, 118, 102, 54, 50, 46, 49, 50,
+        46, 49, 48, 52, 2, 0, 0, 0, 29, 0, 0, 0, 101, 110, 99, 111,
+        100, 101, 114, 61, 76, 97, 118, 99, 54, 50, 46, 50, 56, 46, 49, 48,
+        52, 32, 108, 105, 98, 111, 112, 117, 115, 19, 0, 0, 0, 116, 105, 116,
+        108, 101, 61, 71, 105, 225, 187, 141, 110, 103, 32, 116, 104, 225, 187, 173,
+        79, 103, 103, 83, 0, 4, 72, 3, 0, 0, 0, 0, 0, 0, 29, 203,
+        94, 223, 2, 0, 0, 0, 130, 21, 106, 190, 2, 255, 44, 248, 120, 82,
+        187, 174, 224, 183, 21, 237, 139, 119, 101, 30, 136, 26, 115, 120, 43, 222,
+        2, 154, 240, 166, 218, 230, 72, 142, 145, 88, 204, 20, 136, 231, 169, 10,
+        84, 107, 104, 158, 28, 202, 245, 178, 115, 35, 0, 212, 89, 181, 119, 246,
+        53, 117, 29, 140, 111, 126, 188, 115, 181, 23, 136, 108, 161, 141, 85, 20,
+        5, 63, 152, 27, 71, 171, 193, 128, 29, 149, 22, 159, 247, 251, 178, 130,
+        46, 109, 1, 135, 230, 206, 46, 168, 115, 67, 216, 212, 187, 146, 64, 11,
+        3, 6, 197, 119, 84, 17, 132, 201, 213, 68, 66, 119, 71, 31, 60, 29,
+        61, 98, 79, 237, 104, 30, 219, 241, 118, 70, 136, 112, 8, 97, 200, 139,
+        22, 30, 69, 86, 215, 197, 176, 0, 0, 0, 0, 0, 0, 0, 11, 86,
+        204, 213, 231, 101, 218, 41, 118, 74, 151, 159, 139, 176, 247, 162, 203, 17,
+        112, 104, 143, 232, 146, 248, 78, 30, 174, 83, 120, 28, 76, 143, 40, 155,
+        202, 194, 100, 13, 54, 160, 85, 47, 18, 238, 189, 86, 108, 252, 52, 94,
+        249, 161, 252, 253, 2, 166, 128, 62, 192, 162, 133, 177, 188, 7, 178, 176,
+        79, 65, 93, 4, 137, 20, 182, 124, 115, 169, 15, 195, 214, 11, 216, 22,
+        127, 130, 115, 183, 240, 192, 176, 27, 195, 123, 89, 83, 4, 117, 9, 211,
+        223, 70, 98, 62, 151, 82, 91, 152, 211, 60, 2, 241, 144, 7, 135, 198,
+        101, 250, 53, 4, 198, 64, 1, 93, 208, 113, 84, 130, 1, 102, 13, 59,
+        100, 103, 235, 185, 191, 227, 107, 101, 35, 47, 70, 43, 85, 51, 25, 34,
+        46, 144, 245, 182, 129, 222, 156, 107,
+    ]
+    return data
+
+
+def rejects_bad_page(data: list[int]) -> bool:
+    try:
+        info: OggOpusInfo = probe_ogg_opus(data)
+    except ValueError:
+        return True
+    return False
+
+
+def verify(data: list[int], sample_count: int, output_limit: int) -> None:
+    info: OggOpusInfo = probe_ogg_opus(data)
+    assert info.clock.sample_count == sample_count and info.clock.packet_count == 1
+    assert info.format.pre_skip == 312 and info.format.channels == 1
+    result: list[int] = ogg_opus_to_matroska(data, output_limit)
+    assert len(result) == output_limit
+    assert result[0] == 0x1a and result[1] == 0x45 and result[2] == 0xdf and result[3] == 0xa3
+    rejected: bool = False
+    try:
+        discarded: list[int] = ogg_opus_to_matroska(data, output_limit - 1)
+    except ValueError:
+        rejected = True
+    assert rejected
+
+
+def main(args: list[str]) -> None:
+    rounds: int = int(args[len(args) - 1])
+    data: list[int] = fixture()
+    malformed: list[int] = fixture()
+    malformed[len(malformed) - 1] ^= 1
+    initial: list[int] = ogg_opus_to_matroska(data)
+    output_limit: int = len(initial)
+    for i in range(rounds + 1):
+        verify(data, 528, output_limit)
+        assert rejects_bad_page(malformed)
+    print("PASS Ogg Opus API, exact output budget and rejection of a late checksum error")
+
+
+main(sys.argv)

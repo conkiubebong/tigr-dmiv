@@ -1,15 +1,14 @@
 {
   "name": "tigr_dmiv",
-  "description": "Probes AIFF and AIFF-C audio and converts integer PCM, A-law and mu-law to WAVE. The release includes the Tigr module and portable CLI archives.",
-  "summary": "Native Tigr toolkit for AIFF, AIFF-C and WAVE audio, image codecs, and MP4, Matroska and MPEG-TS workflows.",
+  "description": "Adds CRC-checked Ogg Opus inspection and stream copy to Matroska with gapless timing. Includes the Tigr module and six portable CLI bundles.",
+  "summary": "Native Tigr toolkit for image codecs, WAVE, AIFF and Ogg Opus audio, and MP4, Matroska and MPEG-TS workflows.",
   "domain": "video-audio",
   "use_when": "Probe, decode or transform local media with the DMIV library or CLI.",
   "keywords": [
     "media",
-    "adpcm",
+    "ogg-opus",
     "aiff",
     "wave",
-    "g711",
     "mp4",
     "matroska",
     "mpegts",

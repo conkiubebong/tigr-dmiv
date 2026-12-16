@@ -3,9 +3,9 @@ from ._ebml import _MAX_INT
 from ._media_input import _MediaInput
 from ._mkv_timeline import _TrackEdit, _clock_sum, _media_ns
 from ._mp4_packets import Mp4Packet, Mp4PacketIndex
+from ._opus_clock import _OPUS_CLOCK, _opus_toc_frame_samples
 
 
-_OPUS_CLOCK: int = 48000
 _OPUS_PREROLL: int = 3840
 
 
@@ -22,16 +22,7 @@ def _opus_packet_samples(source: _MediaInput, data: list[int], packet: Mp4Packet
     if packet.size == 0:
         raise ValueError("empty MP4 Opus packet")
     toc: int = source.octet(data, packet.offset)
-    config: int = toc >> 3
-    samples: int = 0
-    if config >= 16:
-        samples = 120 << (config & 3)
-    elif config >= 12:
-        samples = 480 << (config & 1)
-    elif config & 3 == 3:
-        samples = 2880
-    else:
-        samples = 480 << (config & 3)
+    samples: int = _opus_toc_frame_samples(toc)
     code: int = toc & 3
     count: int = 1 if code == 0 else 2
     if code == 3:

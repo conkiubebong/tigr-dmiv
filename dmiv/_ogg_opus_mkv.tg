@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._ebml import _SEGMENT
+from ._ebml_write import _append_be, _append_bytes, _element_header, _patch_element_size, _write_element
+from ._matroska_write import _MuxFormat, _mkv_cue, _mkv_document_header, _mkv_frame_header, _mkv_seek_head
+from ._matroska_write import _mkv_segment_info, _mkv_track_entry
+from ._media_input import _MediaInput
+from ._mkv_mux import _CLUSTER_SPAN, _ClusterWriter, _MkvPlan, _MuxCopy, _close_cluster, _materialize_mkv_plan, _start_cluster
+from ._mkv_mux import _output_budget_error
+from ._mkv_timeline import _clock_sum, _media_ns, _mkv_ticks
+from ._ogg_opus import OggOpusFormat, OggOpusInfo, _OggOpusIndex, _scan_ogg_opus
+from ._opus_clock import _OPUS_CLOCK
+
+
+def _write_mkv_utf8(out: list[int], kind: int, value: str) -> None:
+    data: list[u8] = value.encode_utf8z()
+    size: int = len(data) - 1
+    _element_header(out, kind, size)
+    for i in range(size):
+        out.append(int(data[i]))
+
+
+def _opus_mkv_tags(comments: list[str]) -> list[int]:
+    tag: list[int] = []
+    for comment in comments:
+        equals: int = comment.find("=")
+        if equals <= 0:
+            continue
+        name: str = comment[:equals].upper()
+        value: str = comment[equals + 1:len(comment)]
+        if "\x00" in name or "\x00" in value:
+            continue
+        simple: list[int] = []
+        _write_mkv_utf8(simple, 0x45a3, name)
+        _write_mkv_utf8(simple, 0x4487, value)
+        _write_element(tag, 0x67c8, simple)
+    output: list[int] = []
+    if len(tag) != 0:
+        entries: list[int] = []
+        _element_header(entries, 0x63c0, 0)
+        _append_bytes(entries, tag, 0, len(tag))
+        tags: list[int] = []
+        _write_element(tags, 0x7373, entries)
+        _write_element(output, 0x1254c367, tags)
+    return output
+
+
+def _opus_mkv_track(info: OggOpusFormat, default_ns: int) -> list[int]:
+    format: _MuxFormat = _MuxFormat()
+    format.codec = "A_OPUS"
+    _append_bytes(format.config, info.head, 0, len(info.head))
+    format.audio.sample_rate = _OPUS_CLOCK
+    format.audio.channels = info.channels
+    format.audio.opus_delay_ns = _media_ns(info.pre_skip, _OPUS_CLOCK)
+    entries: list[int] = []
+    _mkv_track_entry(entries, 1, format, default_ns, True)
+    tracks: list[int] = []
+    _write_element(tracks, 0x1654ae6b, entries)
+    return tracks
+
+
+def _emit_opus_frames(plan: _MkvPlan, writer: _ClusterWriter, index: _OggOpusIndex,
+                       valid_end: int, default_samples: int) -> None:
+    samples: int = 0
+    first: int = 0
+    for i in range(len(index.durations)):
+        if samples >= valid_end:
+            break
+        pts: int = _mkv_ticks(_media_ns(samples, _OPUS_CLOCK))
+        if writer.cluster_size_field < 0 or pts - writer.cluster_time >= _CLUSTER_SPAN:
+            _start_cluster(plan.framing, writer, pts, pts)
+            _mkv_cue(writer.cues, pts, 1, writer.cluster_at)
+        duration: int = index.durations[i]
+        samples += duration
+        trim: int = _media_ns(max(0, samples - valid_end), _OPUS_CLOCK)
+        limit: int = index.packet_ends[i]
+        size: int = 0
+        for part in range(first, limit):
+            size += index.sizes[part]
+        start: int = len(plan.framing)
+        ticks: int = -1 if duration == default_samples and trim == 0 else _mkv_ticks(_media_ns(duration, _OPUS_CLOCK))
+        _mkv_frame_header(plan.framing, writer.group, 1, pts - writer.cluster_time, True, size, ticks, trim)
+        writer.position = _clock_sum(writer.position, len(plan.framing) - start + size)
+        for part in range(first, limit):
+            plan.copies.append(_MuxCopy(len(plan.framing), index.offsets[part], index.sizes[part]))
+        first = limit
+    _close_cluster(plan.framing, writer)
+
+
+def _ogg_opus_mkv_plan(input: _MediaInput, data: list[int]) -> _MkvPlan:
+    header: OggOpusInfo = OggOpusInfo()
+    index: _OggOpusIndex = _OggOpusIndex()
+    _scan_ogg_opus(input, data, header, index, True)
+    if header.clock.sample_count == 0:
+        raise ValueError("Ogg Opus stream contains no audible samples")
+    default_samples: int = index.durations[0]
+    for samples in index.durations:
+        if samples != default_samples:
+            default_samples = 0
+            break
+    info: list[int] = _mkv_segment_info(max(1, _mkv_ticks(_media_ns(header.clock.sample_count, _OPUS_CLOCK))))
+    tracks: list[int] = _opus_mkv_track(header.format, _media_ns(default_samples, _OPUS_CLOCK))
+    tags: list[int] = _opus_mkv_tags(header.comments)
+    empty_seek: list[int] = _mkv_seek_head(0, 0, 0)
+    plan: _MkvPlan = _MkvPlan()
+    writer: _ClusterWriter = _ClusterWriter(len(empty_seek) + len(info) + len(tracks) + len(tags))
+    _emit_opus_frames(plan, writer, index, header.clock.final_granule - header.clock.initial_granule, default_samples)
+    _write_element(plan.footer, 0x1c53bb6b, writer.cues)
+    seek: list[int] = _mkv_seek_head(len(empty_seek), len(empty_seek) + len(info), writer.position)
+    segment_size: int = _clock_sum(writer.position, len(plan.footer))
+    document: list[int] = _mkv_document_header()
+    _append_bytes(plan.prefix, document, 0, len(document))
+    _append_be(plan.prefix, _SEGMENT, 4)
+    size_at: int = len(plan.prefix)
+    _append_be(plan.prefix, 0, 8)
+    _patch_element_size(plan.prefix, size_at, segment_size)
+    plan.total_size = _clock_sum(len(plan.prefix), segment_size)
+    _append_bytes(plan.prefix, seek, 0, len(seek))
+    _append_bytes(plan.prefix, info, 0, len(info))
+    _append_bytes(plan.prefix, tracks, 0, len(tracks))
+    _append_bytes(plan.prefix, tags, 0, len(tags))
+    return plan
+
+
+def _buffered_ogg_opus_to_matroska(data: list[int], max_output: int) -> list[int]:
+    input: _MediaInput = _MediaInput(len(data))
+    plan: _MkvPlan = _ogg_opus_mkv_plan(input, data)
+    if plan.total_size > max_output:
+        return []
+    return _materialize_mkv_plan(data, plan)
+
+
+def ogg_opus_to_matroska(data: list[int], max_output: int = 134217728) -> list[int]:
+    """Copy Opus packets and gapless timing without re-encoding the audio."""
+    output: list[int] = _buffered_ogg_opus_to_matroska(data, max_output)
+    if len(output) == 0:
+        del output
+        return _output_budget_error()
+    return output

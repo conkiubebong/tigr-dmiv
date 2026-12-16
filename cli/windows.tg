@@ -6,10 +6,11 @@ from platform.windows import bmp_encode_file, flac_decode_file, h264_decode_file
 from platform.windows import hls_vod_file, inspect_ts_file, remux_ts_file, remux_ts_mp4_file, ts_extract_file
 from platform.windows import mux_raw_mkv_files, wav_transition_files, y4m_transition_files
 from platform.windows import aiff_decode_file, flac_encode_file, g711_wave_file, ima_decode_file, wav_resample_file
+from platform.windows import remux_ogg_opus_file
 
 sys.exit(run_cli(sys.argv, faststart_file, image_decode_file, packets_file, avc_extract_file, image_encode_file,
                  gif_frame_file, gif_encode_file, tiff_page_file, png_encode_file, image_transform_file, probe_media_file,
                  remux_mkv_file, bmp_encode_file, publish_image_raster, h264_decode_file, y4m_edit_file,
                  flac_decode_file, h264_encode_file, inspect_ts_file, ts_extract_file, remux_ts_file, hls_vod_file,
                  remux_ts_mp4_file, y4m_transition_files, wav_transition_files, mux_raw_mkv_files, flac_encode_file,
-                 wav_resample_file, g711_wave_file, ima_decode_file, aiff_decode_file))
+                 wav_resample_file, g711_wave_file, ima_decode_file, aiff_decode_file, remux_ogg_opus_file))

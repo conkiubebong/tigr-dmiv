@@ -4,7 +4,7 @@
 | --- | --- |
 | `dmiv/__init__.tg` | Public import `dmiv` |
 | `dmiv/_bmff.tg` | Shared ISO BMFF bounds, media spans and local sample descriptions |
-| `dmiv/_probe.tg` | JPEG, PNG, GIF, TIFF, BMP, AIFF, WAVE, FLAC, ISO BMFF and Matroska/WebM metadata dispatch |
+| `dmiv/_probe.tg` | JPEG, PNG, GIF, TIFF, BMP, AIFF, WAVE, FLAC, Ogg Opus, ISO BMFF and Matroska/WebM metadata dispatch |
 | `dmiv/_aiff.tg`, `dmiv/_aiff_stream.tg` | AIFF and AIFF-C chunk bounds, integer PCM and G.711 conversion, and bounded native file I/O |
 | `dmiv/_flac_meta.tg` | Native FLAC metadata and STREAMINFO shared with the Matroska remux path |
 | `dmiv/_flac_bits.tg`, `dmiv/_flac_frames.tg` | FLAC frame integrity, predictors, residuals and sample reconstruction |
@@ -34,6 +34,8 @@
 | `dmiv/_matroska_blocks.tg`, `dmiv/_matroska_stream.tg` | Matroska frame spans, lacing, presentation timing and native paged input |
 | `dmiv/_ebml_write.tg`, `dmiv/_matroska_write.tg` | EBML element serialization and Matroska tracks, blocks and cues |
 | `dmiv/_mkv_mux.tg`, `dmiv/_mkv_timeline.tg`, `dmiv/_mp4_aac.tg` | MP4-to-Matroska sequencing, edit lists and AAC configuration |
+| `dmiv/_ogg.tg`, `dmiv/_ogg_opus.tg`, `dmiv/_opus_clock.tg` | CRC-checked Ogg pages, Opus packet framing, metadata and playback clock |
+| `dmiv/_ogg_opus_mkv.tg`, `dmiv/_ogg_opus_stream.tg` | Ogg Opus stream copy to Matroska using buffered or seekable I/O |
 | `dmiv/_mkv_audio.tg`, `dmiv/_mp4_audio.tg`, `dmiv/_mp4_opus.tg` | Audio sample entries, FLAC metadata, and Opus packet timing and edits |
 | `dmiv/_mkv_video.tg` | AVC, HEVC, VP9, AV1 and ProRes track definitions, codec configuration and Video metadata |
 | `dmiv/_av1.tg` | AV1 OBU framing, configuration and sequence parsing, and seek-point validation |
@@ -100,6 +102,7 @@
 | `tests/y4m_edit_smoke.py`, `tests/y4m_edit_api.tg` | Independent planar oracle, FFmpeg filter comparison, metadata, output budget, large offsets and publication |
 | `tests/mp4_packets_ffmpeg.py` | External packet clocks, payload hashes and exact decoded frames |
 | `tests/mp4_fragments_smoke.py`, `tests/mp4_fragments_ffprobe.py` | Fragment defaults, absolute and relative addressing, signed clocks, sparse offsets, malformed inputs and independent packet and decode checks |
+| `tests/ogg_opus_api.tg`, `tests/ogg_opus_smoke.py` | Ogg Opus API lifetime, FFprobe packet hashes, FFmpeg PCM, invalid media and native output publication |
 | `tests/matroska_smoke.py`, `tests/matroska_ffprobe.py` | Matroska/WebM fixtures, sparse offsets and independent FFprobe comparisons |
 | `tests/matroska_api.tg` | Borrowed input, packet limits and public fields |
 | `tests/remux_mkv_smoke.py`, `tests/remux_mkv_ffprobe.py` | Stream-copy structure, large offsets, publication, packet hashes and decoded samples |

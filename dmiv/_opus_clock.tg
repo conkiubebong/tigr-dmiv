@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+
+_OPUS_CLOCK: int = 48000
+
+
+def _opus_toc_frame_samples(toc: int) -> int:
+    """Return the duration of one encoded Opus frame on the 48 kHz clock."""
+    config: int = toc >> 3
+    if config >= 16:
+        return 120 << (config & 3)
+    if config >= 12:
+        return 480 << (config & 1)
+    if config & 3 == 3:
+        return 2880
+    return 480 << (config & 3)

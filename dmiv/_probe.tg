@@ -11,6 +11,9 @@ from ._ebml import _has_ebml_signature
 from ._flac_meta import FlacInfo, probe_flac
 from ._matroska import MatroskaInfo, probe_matroska
 from ._matroska_tracks import MatroskaTrack
+from ._ogg import _OGG_MAGIC
+from ._ogg_opus import OggOpusInfo, probe_ogg_opus
+from ._opus_clock import _OPUS_CLOCK
 from ._vendor.bmp import BmpInfo, has_bmp_signature, probe_bmp
 from ._vendor.gif import GifInfo, probe_gif
 from ._vendor.jpeg import JpegInfo, jpeg_probe
@@ -369,6 +372,20 @@ def _probe_aiff_bytes(data: list[int], kind: int) -> MediaInfo:
     return _aiff_media_info(clip, len(data))
 
 
+def _ogg_opus_media_info(header: OggOpusInfo, size: int) -> MediaInfo:
+    info: MediaInfo = MediaInfo("ogg", size)
+    track: MediaTrack = MediaTrack()
+    track.kind = "audio"
+    track.number = 1
+    track.codec = "opus"
+    track.sample_rate = _OPUS_CLOCK
+    track.timescale = _OPUS_CLOCK
+    track.channels = header.format.channels
+    track.duration_ticks = header.clock.sample_count
+    info.tracks.append(track)
+    return info
+
+
 def probe_bytes(data: list[int]) -> MediaInfo:
     """Inspect native audio, still-image, Matroska, WebM and ISO BMFF containers."""
     if len(data) >= 2 and data[0] == 255 and data[1] == 216:
@@ -409,6 +426,9 @@ def probe_bytes(data: list[int]) -> MediaInfo:
     if len(data) >= 4 and _u32(data, 0) == 0x664c6143:
         flac: FlacInfo = probe_flac(data)
         return _flac_media_info(flac, len(data))
+    if len(data) >= 4 and _le32(data, 0) == _OGG_MAGIC:
+        opus: OggOpusInfo = probe_ogg_opus(data)
+        return _ogg_opus_media_info(opus, len(data))
     if len(data) >= 12 and _u32(data, 0) == 0x52494646 and _u32(data, 8) == 0x57415645:
         return _probe_wave(data)
     if len(data) >= 12 and _u32(data, 0) == 0x52463634 and _u32(data, 8) == 0x57415645:

@@ -34,5 +34,9 @@ class _MediaInput:
         return (self.octet(data, at) | (self.octet(data, at + 1) << 8)
                 | (self.octet(data, at + 2) << 16) | (self.octet(data, at + 3) << 24))
 
+    def address_for(self, at: int, count: int) -> int:
+        """Return a contiguous octet address if this input can lend it."""
+        return 0
+
     def copy_to(self, destination: int, at: int, count: int) -> None:
         raise ValueError("raw media copy requires seekable input")

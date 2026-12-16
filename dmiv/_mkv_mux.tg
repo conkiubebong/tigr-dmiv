@@ -10,7 +10,8 @@ from ._mkv_timeline import _FrameTime, _TrackEdit, _clock_sum, _map_frame_time, 
 from ._mp4 import _MAX_MP4_PACKETS, _collect_track_index, _memory_demux_layout
 from ._mp4_packets import Mp4Packet, Mp4PacketIndex, Mp4SampleDescription
 from ._mp4_fragments import _FragmentState, _index_fragment, _read_fragment_defaults
-from ._mp4_opus import _OPUS_CLOCK, _OpusWindow, _opus_window
+from ._mp4_opus import _OpusWindow, _opus_window
+from ._opus_clock import _OPUS_CLOCK
 
 _CLUSTER_SPAN: int = 10000 # one second at the chosen segment tick
 _MAX_MUX_TRACKS: int = 32
@@ -368,6 +369,10 @@ def _portable_remux(data: list[int], media_clock: bool, max_output: int) -> list
         sample: _MuxCopy = plan.copies[wrapped]
         start: int = sample.offset - _PRORES_PREFIX
         _check_prores_prefix(_u32(data, start), _u32(data, start + 4), sample.size + _PRORES_PREFIX)
+    return _materialize_mkv_plan(data, plan)
+
+
+def _materialize_mkv_plan(data: list[int], plan: _MkvPlan) -> list[int]:
     output: list[int] = []
     output.resize(plan.total_size)
     output.copy_from(plan.prefix, 0, 0, len(plan.prefix))

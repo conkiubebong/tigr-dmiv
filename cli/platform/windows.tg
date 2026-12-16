@@ -28,6 +28,7 @@ from dmiv._matroska_blocks import MatroskaPacketIndex
 from dmiv._matroska_stream import _EBML_PAGE_BYTES, _seekable_ebml, _seekable_matroska_packets, _seekable_matroska_probe
 from dmiv._mp4_packets import Mp4PacketIndex
 from dmiv._mkv_mux import _MkvPlan
+from dmiv._ogg_opus_stream import _seekable_ogg_opus_plan, _seekable_ogg_opus_probe
 from dmiv._probe import MediaInfo, _matroska_media_info
 from dmiv._stream import _COPY_BYTES, _Plan, _read_mkv_plan, _read_packet_index, _read_plan, _write_avc_track, _write_mkv_plan, _write_plan
 from _dispatch import _IMAGE_CROP, _IMAGE_OVER, _IMAGE_RESIZE, CropRequest, _position, crop_request, decode_file, decode_gif_file, decode_tiff_file, encode_bmp_file, encode_file, encode_gif_files, encode_png_file, print_gif_frame, print_tiff_page, transform_file
@@ -220,6 +221,12 @@ def probe_media_file(path: str) -> None:
                 if _input_size(source, buffer) != size:
                     raise ValueError("AIFF source size changed during probe")
                 print_probe(aiff)
+                return
+            ogg: MediaInfo = _seekable_ogg_opus_probe(source, size, buffer, _EBML_PAGE_BYTES, _read_exact)
+            if ogg.container == "ogg":
+                if _input_size(source, buffer) != size:
+                    raise ValueError("Ogg source size changed during probe")
+                print_probe(ogg)
                 return
         finally:
             mem.free(buffer)
@@ -649,6 +656,27 @@ def remux_mkv_file(path: str, target: str, media_clock: bool) -> None:
                 _write_mkv_plan(source, output.handle, buffer, plan, _read_exact, _write_exact)
                 if _input_size(source, buffer) != size:
                     raise ValueError("MP4 source size changed during remux")
+                output.publish()
+            finally:
+                output.discard()
+        finally:
+            mem.free(buffer)
+    finally:
+        _close(source)
+
+
+def remux_ogg_opus_file(path: str, target: str) -> None:
+    source: int = _open_input(path)
+    try:
+        buffer: int = mem.alloc(_COPY_BYTES)
+        try:
+            size: int = _input_size(source, buffer)
+            plan: _MkvPlan = _seekable_ogg_opus_plan(source, size, buffer, _COPY_BYTES, _read_exact)
+            output: _Output = _Output(target)
+            try:
+                _write_mkv_plan(source, output.handle, buffer, plan, _read_exact, _write_exact)
+                if _input_size(source, buffer) != size:
+                    raise ValueError("Ogg source size changed during remux")
                 output.publish()
             finally:
                 output.discard()

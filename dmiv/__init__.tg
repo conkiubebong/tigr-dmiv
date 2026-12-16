@@ -38,3 +38,5 @@ from ._g711 import G711Codec
 from ._g711_wave import g711_to_wave, wave_to_g711
 from ._ima_wave import ima_adpcm_to_wave
 from ._aiff import aiff_to_wave
+from ._ogg_opus import OggOpusClock, OggOpusFormat, OggOpusInfo, probe_ogg_opus
+from ._ogg_opus_mkv import ogg_opus_to_matroska

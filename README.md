@@ -1,11 +1,10 @@
 # Tigr DMIV
 
-DaoMai Image & Video is an independently developed multimedia toolkit written in Tigr. The CLI and library share AIFF and AIFF-C audio import, IMA ADPCM and G.711 WAVE conversion, PNG, JPEG, GIF, TIFF and BMP decoding, JPEG, PNG, GIF and BMP encoding, media inspection, MP4 and Matroska/WebM packet indexing, MP4 AVC extraction, and MP4-to-Matroska stream copy from regular and fragmented files.
+DaoMai Image & Video is an independently developed multimedia toolkit written in Tigr. The CLI and library share AIFF and AIFF-C audio import, IMA ADPCM and G.711 WAVE conversion, PNG, JPEG, GIF, TIFF and BMP decoding, JPEG, PNG, GIF and BMP encoding, media inspection, Ogg Opus probing and Matroska stream copy, MP4 and Matroska/WebM packet indexing, MP4 AVC extraction, and MP4-to-Matroska stream copy from regular and fragmented files.
 
 ## Install the module
 
 On Windows x64 and Linux x64, install the package in a project with DaoMai.
-Use `daomai install tigr_dmiv-0.1.1` to pin this release.
 
 ```sh
 daomai install tigr_dmiv
@@ -41,7 +40,7 @@ from a terminal. Use `.\dmiv.exe --help` from PowerShell. See the
 ## Build and use
 
 The native build workflow bootstraps the pinned cross-compiler revision with
-DaoMai 0.2.13. From the checkout, run:
+DaoMai 0.2.16. Build from the checkout with the following commands.
 
 ```sh
 daomai run --path . cli/main.tg -- probe sample.mp4
@@ -71,6 +70,7 @@ daomai build --release --strict --path . cli/linux.tg -o out/dmiv
 ./out/dmiv flac-decode recording.flac recording.wav
 ./out/dmiv flac-encode recording.wav archive.flac
 ./out/dmiv aiff-decode master.aiff master.wav
+./out/dmiv remux-ogg-opus recording.opus recording.mka
 ./out/dmiv g711-encode recording.wav call.wav --law mulaw
 ./out/dmiv g711-decode call.wav decoded.wav
 ./out/dmiv wav-transition first.wav second.wav joined.wav --samples 48000
@@ -114,6 +114,7 @@ The [Native CLI workflow](.github/workflows/release.yml) packages all six target
 Build with the checkout on the import path or place the complete `dmiv/` directory in the consumer's `modules/` directory. Import public symbols from `dmiv`.
 
 - `probe_bytes(data)` inspects a borrowed list of octets. Invalid or unsupported container structure raises `ValueError`.
+- `probe_ogg_opus(data)` validates an Ogg Opus stream and reports its format, playback clock and comments in `OggOpusInfo`. `ogg_opus_to_matroska(data, max_output=134217728)` returns an owned Matroska byte list and preserves the compressed audio. See [Ogg Opus](dmiv/docs/ogg-opus.md).
 - `probe_file(path)` loads a local file and calls the same parser. The Windows and Linux x64 CLI can probe Matroska or WebM from a seekable handle.
 - `MediaInfo` contains `container`, `size_bytes` and `tracks`. For images, `tracks` is empty. JPEG contributes its width, height, component count, precision and frame marker. PNG contributes its IHDR width, height, encoded channel count and bit depth. An indexed PNG has one encoded channel and `sample_depth` represents the palette index width. A zero JPEG height means the height is deferred in the bitstream.
 - `MediaTrack` contains `kind`, `timescale` and `duration_ticks`. A duration of -1 represents an unknown duration and is reported as JSON null.

@@ -64,6 +64,12 @@ class _PagedMediaInput(_MediaInput):
         return (self.octet(data, at) | (self.octet(data, at + 1) << 8)
                 | (self.octet(data, at + 2) << 16) | (self.octet(data, at + 3) << 24))
 
+    def address_for(self, at: int, count: int) -> int:
+        self._ensure(at)
+        if count <= self.end - at:
+            return self.buffer + at - self.start
+        return 0
+
     def copy_to(self, destination: int, at: int, count: int) -> None:
         if at < 0 or count < 0 or count > self.size - at:
             raise ValueError("media span is outside the input")
