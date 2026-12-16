@@ -65,8 +65,7 @@ def _load_metadata_bytes(source: int, buffer: int, start: int, size: int, data: 
         if count2 > _COPY_BYTES:
             count2 = _COPY_BYTES
         read_at(source, buffer, start + at, count2)
-        for i in range(count2):
-            data[at + i] = mem.read_u8(buffer + i)
+        mem.read_u8s(buffer, data, at, count2)
         at += count2
 
 

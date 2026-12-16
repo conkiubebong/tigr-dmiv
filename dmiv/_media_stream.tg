@@ -50,8 +50,7 @@ class _PagedMediaInput(_MediaInput):
             self._ensure(at)
             take: int = min(count - written, self.end - at)
             address: int = self.buffer + at - self.start
-            for i in range(take):
-                dest[written + i] = mem.read_u8(address + i)
+            mem.read_u8s(address, dest, written, take)
             written += take
             at += take
 
