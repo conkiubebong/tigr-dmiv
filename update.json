@@ -15,7 +15,7 @@
     "mpegts",
     "codecs"
   ],
-  "latest": "v0.3.3",
+  "latest": "v0.3.4",
   "versions": {
     "v0.1.0": {
       "url": "https://github.com/conkiubebong/tigr-dmiv/releases/download/v0.1.0/tigr-dmiv-v0.1.0.zip",
