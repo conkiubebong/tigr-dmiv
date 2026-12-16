@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._alac_frames import _AlacConfig, _AlacFrame, _alac_config
+from ._flac_wave import _WaveSink
+from ._media_input import _MediaInput
+from ._mp4 import mp4_track_packets
+from ._mp4_packets import Mp4Packet, Mp4PacketIndex
+from ._pcm_wave import _MAX_BUFFERED_WAVE_BYTES
+
+
+def _track_alac_config(metadata: list[int], index: Mp4PacketIndex, origin: int) -> _AlacConfig:
+    if index.kind != "audio" or len(index.packets) == 0:
+        raise ValueError("MP4 track has no ALAC audio packets")
+    description: int = index.packets[0].description
+    for packet in index.packets:
+        if packet.description != description:
+            raise ValueError("ALAC sample description changes within the track")
+    return _alac_config(metadata, index.descriptions[description - 1], origin)
+
+
+def _decode_alac_track(source: _MediaInput, data: list[int], index: Mp4PacketIndex,
+                       config: _AlacConfig, frame: _AlacFrame, sink: _WaveSink) -> None:
+    sink.validate(config.layout, 0)
+    sink.begin(config.layout)
+    total: int = 0
+    for packet in index.packets:
+        count: int = frame.decode(source, data, config, packet.offset, packet.size)
+        total += count
+        sink.validate(config.layout, total)
+        sink.emit(config.layout, frame.samples, count)
+    sink.finish(config.layout, total)
+
+
+def mp4_alac_to_wave(data: list[int], track_index: int = 0,
+                     max_output: int = _MAX_BUFFERED_WAVE_BYTES) -> list[int]:
+    """Decode the selected local MP4/MOV ALAC track to PCM RIFF WAVE.
+
+    The zero-based track is decoded in packet order before movie edits. The
+    returned byte list preserves the source sample width and WAVE speaker order.
+    Invalid input, unsupported layouts and budget violations raise ValueError.
+    """
+    if max_output < 0:
+        raise ValueError("buffered WAVE exceeds its output budget")
+    index: Mp4PacketIndex = mp4_track_packets(data, track_index)
+    config: _AlacConfig = _track_alac_config(data, index, 0)
+    source: _MediaInput = _MediaInput(len(data))
+    sink: _WaveSink = _WaveSink(max_output)
+    frame: _AlacFrame = _AlacFrame(config.frame, config.layout.channels)
+    _decode_alac_track(source, data, index, config, frame, sink)
+    return sink.take()

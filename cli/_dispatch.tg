@@ -58,6 +58,7 @@ _G711_DECODE: int = 38
 _IMA_DECODE: int = 39
 _AIFF_DECODE: int = 40
 _REMUX_OGG_OPUS: int = 41
+_ALAC_DECODE: int = 42
 
 def first_argument(args: list[str]) -> int:
     # Source runs and native Windows builds include an executable slot.
@@ -100,6 +101,7 @@ def command(args: list[str], first: int) -> int:
         print("       dmiv avc-decode INPUT TRACK OUTPUT FPS_NUM FPS_DEN")
         print("       dmiv flac-decode INPUT OUTPUT")
         print("       dmiv flac-encode INPUT OUTPUT")
+        print("       dmiv alac-decode INPUT TRACK OUTPUT.wav")
         print("       dmiv wav-resample INPUT OUTPUT --rate HZ")
         print("       dmiv g711-encode INPUT.wav OUTPUT.wav --law alaw|mulaw")
         print("       dmiv g711-decode INPUT.wav OUTPUT.wav")
@@ -132,12 +134,15 @@ def command(args: list[str], first: int) -> int:
         print("Decode supported H.264 Annex B or MP4/MOV AVC to YUV4MPEG2 at an explicit constant rate.")
         print("Decode native FLAC audio to lossless PCM WAVE.")
         print("Encode integer PCM WAVE as native FLAC.")
+        print("Decode a zero-based MP4, M4A or MOV ALAC track to lossless PCM WAVE.")
         print("Crop, trim or vertically flip local YUV4MPEG2 video.")
         print("Copy AVC, HEVC, VP9, AV1, ProRes, AAC-LC, Opus and FLAC from MP4 or MOV into Matroska.")
         print("Copy Opus from Ogg into Matroska, preserving pre-skip and end trimming.")
         return _HELP
     if len(args) == first + 2 and args[first] == "probe":
         return _PROBE
+    if len(args) == first + 4 and args[first] == "alac-decode":
+        return _ALAC_DECODE
     if len(args) == first + 3 and args[first] == "remux-ogg-opus":
         return _REMUX_OGG_OPUS
     if len(args) == first + 3 and args[first] == "faststart":
@@ -768,7 +773,7 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             resample_wave: Callable[[str, str, int], None],
             g711_wave: Callable[[str, str, int], None],
             decode_ima: Callable[[str, str], None], decode_aiff: Callable[[str, str], None],
-            remux_ogg_opus: Callable[[str, str], None]) -> int:
+            remux_ogg_opus: Callable[[str, str], None], decode_alac: Callable[[str, int, str], None]) -> int:
     first: int = first_argument(args)
     action: int = command(args, first)
     if action == _HELP:
@@ -828,6 +833,8 @@ def run_cli(args: list[str], relocate: Callable[[str, str], None],
             join_wave(args[first + 1], args[first + 2], args[first + 3], wave)
         elif action == _MUX_MKV:
             mux_raw_mkv(args[first + 1], args[first + 2], args[first + 3])
+        elif action == _ALAC_DECODE:
+            decode_alac(args[first + 1], track_number(args[first + 2]), args[first + 3])
         elif action == _FLAC_DECODE:
             decode_flac(args[first + 1], args[first + 2])
         elif action == _FLAC_ENCODE:

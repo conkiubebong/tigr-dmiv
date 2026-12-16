@@ -1,0 +1,198 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._alac_bits import _AlacBits, _alac_residual, _alac_s32, _alac_signed
+from ._alac_predict import _alac_predict
+from ._bmff import _Box, _find_child, _required_child, _u32
+from ._media_input import _MediaInput
+from ._mp4_audio import _audio_sample_children
+from ._mp4_packets import Mp4SampleDescription
+from ._pcm_wave import _WaveLayout
+
+_ALAC: int = 0x616c6163
+_MAX_ALAC_PACKET: int = 4194304
+
+# Speaker order in MPEG channel layouts, expressed as WAVE channel indexes.
+_ALAC_WAVE_ORDER: list[list[int]] = [
+    [0], [0, 1], [2, 0, 1], [2, 0, 1, 3], [2, 0, 1, 3, 4],
+    [2, 0, 1, 4, 5, 3], [2, 0, 1, 4, 5, 6, 3], [2, 6, 7, 0, 1, 4, 5, 3],
+]
+_ALAC_WAVE_MASK: list[int] = [4, 3, 7, 0x107, 0x37, 0x3f, 0x13f, 0xff]
+
+
+class _AlacConfig:
+    frame: int
+    history: int
+    factor: int
+    limit: int
+    layout: _WaveLayout
+
+    def __init__(self, frame: int, history: int, factor: int, limit: int, layout: _WaveLayout) -> None:
+        self.frame = frame
+        self.history = history
+        self.factor = factor
+        self.limit = limit
+        self.layout = layout
+
+
+def _alac_cookie(data: list[int], at: int) -> _AlacConfig:
+    for i in range(at, at + 24):
+        if data[i] < 0 or data[i] > 255:
+            raise ValueError("invalid byte in ALAC configuration")
+    frame: int = _u32(data, at)
+    depth: int = data[at + 5]
+    limit: int = data[at + 8]
+    channels: int = data[at + 9]
+    rate: int = _u32(data, at + 20)
+    if data[at + 4] != 0 or frame < 1 or frame > 65536:
+        raise ValueError("unsupported ALAC config version or frame length")
+    if depth != 16 and depth != 20 and depth != 24 and depth != 32:
+        raise ValueError("unsupported ALAC bit depth")
+    if channels < 1 or channels > 8 or rate < 1 or rate > 768000 or limit > 31:
+        raise ValueError("invalid ALAC channel count, rate or Rice limit")
+    layout: _WaveLayout = _WaveLayout(rate, channels, depth, _ALAC_WAVE_MASK[channels - 1])
+    return _AlacConfig(frame, data[at + 7], data[at + 6], limit, layout)
+
+
+def _alac_config(metadata: list[int], desc: Mp4SampleDescription, origin: int) -> _AlacConfig:
+    if desc.format != _ALAC:
+        raise ValueError("MP4 track requires an ALAC sample entry")
+    children: _Box = _audio_sample_children(metadata, desc, origin)
+    cookie: _Box = _find_child(metadata, children, _ALAC)
+    if cookie.kind == 0:
+        wave: _Box = _required_child(metadata, children, 0x77617665)
+        nested: _Box = _required_child(metadata, wave, _ALAC)
+        cookie.set_from(nested)
+    if cookie.end - cookie.body < 28 or _u32(metadata, cookie.body) != 0:
+        raise ValueError("invalid MP4 ALAC configuration box")
+    return _alac_cookie(metadata, cookie.body + 4)
+
+
+class _AlacFrame:
+    reader: _AlacBits
+    samples: list[int]
+    low: list[int]
+    coefficients: list[int]
+    mode: list[int]
+
+    def __init__(self, frame: int, channels: int) -> None:
+        self.reader = _AlacBits()
+        self.samples = []
+        self.samples.resize(frame * channels)
+        self.low = []
+        self.low.resize(frame * min(channels, 2))
+        self.coefficients = []
+        self.coefficients.resize(64)
+        self.mode = []
+        self.mode.resize(8)
+
+    def _read_predictor(self, source: _MediaInput, data: list[int], channel: int) -> None:
+        bits: _AlacBits = self.reader
+        m: int = channel * 4
+        method: int = bits.read(source, data, 4)
+        shift: int = bits.read(source, data, 4)
+        factor: int = bits.read(source, data, 3)
+        order: int = bits.read(source, data, 5)
+        if (method != 0 and method != 15) or (order != 0 and order != 31 and shift == 0):
+            raise ValueError("unsupported ALAC predictor")
+        self.mode[m] = method
+        self.mode[m + 1] = shift
+        self.mode[m + 2] = factor
+        self.mode[m + 3] = order
+        for j in range(order):
+            self.coefficients[channel * 32 + order - 1 - j] = _alac_signed(bits.read(source, data, 16), 16)
+
+    def _compressed(self, source: _MediaInput, data: list[int], config: _AlacConfig,
+                    group: int, base: int, frames: int, extra: int) -> None:
+        bits: _AlacBits = self.reader
+        width: int = config.layout.depth - extra + group - 1
+        if width < 1 or width > 32 or config.limit == 0:
+            raise ValueError("unsupported ALAC compressed bit width or Rice limit")
+        shift: int = bits.read(source, data, 8)
+        weight: int = bits.read(source, data, 8)
+        if group == 2 and weight != 0 and shift > 31:
+            raise ValueError("invalid ALAC stereo decorrelation shift")
+        for ch in range(group):
+            self._read_predictor(source, data, ch)
+        if extra != 0:
+            for i in range(frames):
+                for ch2 in range(group):
+                    self.low[ch2 * frames + i] = bits.read(source, data, extra)
+        for ch3 in range(group):
+            at: int = base + ch3 * frames
+            m: int = 4 * ch3
+            rate: int = (self.mode[m + 2] * config.factor) >> 2
+            if _alac_residual(bits, source, data, self.samples, at, frames, width,
+                              config.history, config.limit, rate):
+                if self.mode[m] == 15:
+                    _alac_predict(self.samples, at, frames, width, self.coefficients, 0, 31, 0)
+                _alac_predict(self.samples, at, frames, width, self.coefficients, 32 * ch3,
+                              self.mode[m + 3], self.mode[m + 1])
+        self._unmix(config.layout.depth, group, base, frames, extra, shift, weight)
+
+    def _unmix(self, depth: int, channels: int, base: int, frames: int, extra: int,
+               shift: int, weight: int) -> None:
+        if channels == 2 and weight != 0:
+            for i in range(base, base + frames):
+                side: int = self.samples[frames + i]
+                right: int = self.samples[i] - (_alac_s32(side * weight) >> shift)
+                self.samples[i] = right + side
+                self.samples[frames + i] = right
+        if extra != 0:
+            for j in range(channels * frames):
+                self.samples[base + j] = _alac_signed((self.samples[base + j] << extra) | self.low[j], depth)
+
+    def _verbatim(self, source: _MediaInput, data: list[int], depth: int,
+                  channels: int, base: int, frames: int) -> None:
+        bits: _AlacBits = self.reader
+        if channels == 2 and depth == 16:
+            for i in range(frames):
+                packed: int = bits.read(source, data, 32)
+                self.samples[base + i] = ((packed >> 16) ^ 32768) - 32768
+                right: int = (packed & 65535) ^ 32768
+                self.samples[base + frames + i] = right - 32768
+        else:
+            for j in range(frames):
+                for ch in range(channels):
+                    self.samples[base + ch * frames + j] = _alac_signed(bits.read(source, data, depth), depth)
+
+    def decode(self, source: _MediaInput, data: list[int], config: _AlacConfig, at: int, size: int) -> int:
+        if size < 1 or size > _MAX_ALAC_PACKET or at < 0 or size > source.size - at:
+            raise ValueError("invalid ALAC packet size")
+        channels: int = config.layout.channels
+        order: list[int] = _ALAC_WAVE_ORDER[channels - 1]
+        bits: _AlacBits = self.reader
+        bits.reset(source, at, size)
+        written: int = 0
+        planes: int = 0
+        frames: int = 0
+        kind: int = bits.read(source, data, 3)
+        while kind != 7:
+            if kind != 0 and kind != 1 and kind != 3:
+                raise ValueError("unsupported ALAC syntax element")
+            group: int = 2 if kind == 1 else 1
+            if group > channels - written:
+                raise ValueError("ALAC element exceeds the configured channel count")
+            plane: int = order[written]
+            if group == 2 and order[written + 1] != plane + 1:
+                raise ValueError("invalid ALAC channel pair")
+            planes |= ((1 << group) - 1) << plane
+            bits.read(source, data, 4)
+            if bits.read(source, data, 12) != 0:
+                raise ValueError("invalid ALAC reserved header bits")
+            explicit: bool = bits.read(source, data, 1) != 0
+            extra: int = bits.read(source, data, 2) * 8
+            raw: bool = bits.read(source, data, 1) != 0
+            count: int = bits.read(source, data, 32) if explicit else config.frame
+            if count < 1 or count > config.frame or (frames != 0 and count != frames):
+                raise ValueError("invalid ALAC frame length")
+            frames = count
+            base: int = plane * frames
+            if raw:
+                self._verbatim(source, data, config.layout.depth, group, base, frames)
+            else:
+                self._compressed(source, data, config, group, base, frames, extra)
+            written += group
+            kind = bits.read(source, data, 3)
+        if planes != (1 << channels) - 1:
+            raise ValueError("ALAC packet is missing audio channels")
+        bits.finish()
+        return frames

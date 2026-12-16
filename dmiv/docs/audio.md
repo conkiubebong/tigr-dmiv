@@ -21,6 +21,31 @@ uses `aiff_to_wave` with a 64 MiB default output limit. AIFF-C floating-point
 and other compressed codecs, markers and metadata transfer, and AIFF output
 remain outside this implementation. [AIFF specification](https://mmsp.ece.mcgill.ca/Documents/AudioFormats/AIFF/Docs/AIFF-1.3.pdf) · [Apple Sound Manager](https://developer.apple.com/library/archive/documentation/mac/pdf/Sound/Sound_Manager.pdf)
 
+## ALAC in MP4 and MOV
+
+```sh
+dmiv alac-decode input.m4a 0 decoded.wav
+```
+
+The command decodes the selected zero-based ALAC track in a local MP4, M4A
+or MOV. It supports conventional and fragmented MP4, 16-, 20-, 24- and 32-bit
+integer PCM, compressed and verbatim packets, and the standard ALAC speaker
+orders for one through eight channels. WAVE uses its standard speaker order
+and preserves the number of significant bits in the extensible header.
+
+The decoder consumes media packets before movie edits. The selected track
+must use one ALAC sample description with a frame length of at most 65,536
+samples and packets of at most 4 MiB. The compressed residual width is at
+most 32 bits. Output is RIFF WAVE with a size limit of 4 GiB. ALAC encoding,
+custom speaker assignments, CAF and Matroska input, and RF64 output remain
+outside the supported path.
+
+The Windows and Linux x64 CLI reuse an input page and PCM frame buffers.
+They publish the destination only after a complete decode and require a
+new output path. macOS and Android use the buffered CLI and share the
+64 MiB output budget of `dmiv.mp4_alac_to_wave`.
+[Apple ALAC configuration](https://github.com/macosforge/alac/blob/master/ALACMagicCookieDescription.txt)
+
 ## IMA ADPCM WAVE
 
 ```sh

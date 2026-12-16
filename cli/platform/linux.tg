@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import mem
 from dmiv._aiff_stream import _AIFF_BUFFER, _seekable_aiff_probe, _write_aiff_wave
+from dmiv._alac_stream import _write_alac_wave
 from dmiv._flac_stream import _seekable_flac_probe, _write_flac_wave
 from dmiv._flac_encode_stream import _write_wave_flac
 from dmiv._resample_stream import _write_wave_resample
@@ -471,6 +472,26 @@ def mux_raw_mkv_files(video: str, audio: str, target: str) -> None:
 def _rewind_output(target: int) -> None:
     if _seek(i32(target), 0, i32(0)) != 0:
         raise ValueError("could not rewind media output")
+
+
+def alac_decode_file(path: str, track: int, target: str) -> None:
+    source: int = _open_input(path)
+    try:
+        size: int = _input_size(source)
+        buffer: int = mem.alloc(_COPY_BYTES)
+        try:
+            output: _Output = _Output(target)
+            try:
+                _write_alac_wave(source, output.fd, size, buffer, track, _read_exact, _write_exact, _rewind_output)
+                if _input_size(source) != size:
+                    raise ValueError("ALAC source size changed during decode")
+                output.publish()
+            finally:
+                output.discard()
+        finally:
+            mem.free(buffer)
+    finally:
+        _close(i32(source))
 
 
 def flac_decode_file(path: str, target: str) -> None:

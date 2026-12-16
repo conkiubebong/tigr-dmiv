@@ -37,9 +37,12 @@ def _select_track(data: list[int], movie: _Box, track_index: int) -> _Box:
                 selected.set_from(child)
             index += 1
         at = child.end
-    if selected.kind == 0:
-        raise ValueError("MP4 track index out of range")
     return selected
+
+
+def _require_selected_track(track: _Box) -> None:
+    if track.kind == 0:
+        raise ValueError("MP4 track index out of range")
 
 
 def _describe(data: list[int], samples: _Box, refs: int, delta: int, result: Mp4PacketIndex) -> None:
@@ -99,6 +102,7 @@ def _index_movie(data: list[int], movie_at: int, movie_end: int, layout: _Layout
     movie: _Box = _box(data, movie_at, movie_end)
     fragmented: bool = _read_fragment_defaults(data, movie, layout, fragments)
     track: _Box = _select_track(data, movie, track_index)
+    _require_selected_track(track)
     _collect_track_index(data, track, layout, layout.movie.start - movie_at, track_index, fragments, fragmented)
 
 

@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from ._alac_bits import _alac_s32, _alac_signed
+
+
+def _alac_sign(value: int) -> int:
+    return (1 if value > 0 else 0) - (1 if value < 0 else 0)
+
+
+def _alac_predict(samples: list[int], start: int, frames: int, width: int,
+                  coefficients: list[int], base: int, order: int, shift: int) -> None:
+    if order == 0:
+        return
+    end: int = start + frames
+    warm: int = end if order == 31 else min(end, start + order + 1)
+    for at in range(start + 1, warm):
+        samples[at] = _alac_signed(samples[at - 1] + samples[at], width)
+    if warm == end:
+        return
+
+    round: int = 1 << (shift - 1)
+    for at in range(warm, end):
+        origin: int = at - order - 1
+        reference: int = samples[origin]
+        residual: int = samples[at]
+        prediction: int = 0
+        for j in range(order):
+            prediction += (samples[origin + 1 + j] - reference) * coefficients[base + j]
+        estimate: int = (_alac_s32(prediction) + round) >> shift
+        samples[at] = _alac_signed(estimate + reference + residual, width)
+
+        direction: int = _alac_sign(residual)
+        remaining: int = residual * direction
+        j2: int = 0
+        while j2 < order and remaining > 0:
+            delta: int = _alac_s32(reference - samples[origin + 1 + j2])
+            sign: int = _alac_sign(delta)
+            slot: int = base + j2
+            coefficients[slot] = _alac_signed(coefficients[slot] - direction * sign, 16)
+            # A negative residual uses the floor of -abs(delta) in the adaptation.
+            step: int = (delta * sign * direction) >> shift
+            remaining -= direction * step * (j2 + 1)
+            j2 += 1

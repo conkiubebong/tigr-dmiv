@@ -1,6 +1,6 @@
 # Tigr DMIV
 
-DaoMai Image & Video is an independently developed multimedia toolkit written in Tigr. The CLI and library share AIFF and AIFF-C audio import, IMA ADPCM and G.711 WAVE conversion, PNG, JPEG, GIF, TIFF and BMP decoding, JPEG, PNG, GIF and BMP encoding, media inspection, Ogg Opus probing and Matroska stream copy, MP4 and Matroska/WebM packet indexing, MP4 AVC extraction, and MP4-to-Matroska stream copy from regular and fragmented files.
+DaoMai Image & Video is an independently developed multimedia toolkit written in Tigr. The CLI and library share ALAC, AIFF and AIFF-C audio import, IMA ADPCM and G.711 WAVE conversion, PNG, JPEG, GIF, TIFF and BMP decoding, JPEG, PNG, GIF and BMP encoding, media inspection, Ogg Opus probing and Matroska stream copy, MP4 and Matroska/WebM packet indexing, MP4 AVC extraction, and MP4-to-Matroska stream copy from regular and fragmented files.
 
 ## Install the module
 
@@ -39,8 +39,8 @@ from a terminal. Use `.\dmiv.exe --help` from PowerShell. See the
 
 ## Build and use
 
-The native build workflow bootstraps the pinned cross-compiler revision with
-DaoMai 0.2.18. Build from the checkout with the following commands.
+The native build workflow verifies and uses the released DaoMai 0.2.19
+compiler with its packaged runtime. Build from the checkout with the following commands.
 
 ```sh
 daomai run --path . cli/main.tg -- probe sample.mp4
@@ -70,6 +70,7 @@ daomai build --release --strict --path . cli/linux.tg -o out/dmiv
 ./out/dmiv flac-decode recording.flac recording.wav
 ./out/dmiv flac-encode recording.wav archive.flac
 ./out/dmiv aiff-decode master.aiff master.wav
+./out/dmiv alac-decode master.m4a 0 master.wav
 ./out/dmiv remux-ogg-opus recording.opus recording.mka
 ./out/dmiv g711-encode recording.wav call.wav --law mulaw
 ./out/dmiv g711-decode call.wav decoded.wav

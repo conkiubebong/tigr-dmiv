@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  TIGR_REVISION: 58dd232b9d7d08557005b85aab6a359095cdcd74
+  TIGR_REVISION: 6d53f82fd326f6cfd8f8fb0abe2b8a39520b0117
 
 jobs:
   build:
@@ -33,21 +33,19 @@ jobs:
       - name: Verify the released DaoMai compiler
         shell: pwsh
         run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'tigr-v0.2.18-windows-x64-embeddable.zip'
+          $archive = Join-Path $env:RUNNER_TEMP 'tigr-v0.2.19-windows-x64-embeddable.zip'
           $homeDir = Join-Path $env:RUNNER_TEMP 'daomai-package'
-          $compiler = Join-Path $env:RUNNER_TEMP 'daomai.exe'
-          $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.18'
-          Invoke-WebRequest "$release/tigr-v0.2.18-windows-x64-embeddable.zip" -OutFile $archive
-          if ((Get-FileHash $archive).Hash -ne '55066DCACEE2EF40383FFAEDAE0339243C53890C74CB2821101F769502725680') {
+          $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.19'
+          Invoke-WebRequest "$release/tigr-v0.2.19-windows-x64-embeddable.zip" -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne '42D1AB300D2EBFE5A2072EBAFB0150AF125DB81DC00852173F6184A812E9CC9E') {
             throw 'DaoMai archive checksum mismatch'
           }
           Expand-Archive $archive $homeDir
           $digest = (Get-FileHash "$homeDir/daomai.exe").Hash
-          if ($digest -ne 'D349DCFDA2BC43ADCCC3CF726C6E06810F5C4C62C07EFCF148F9809827304930') {
+          if ($digest -ne '5ECD3C40CA22876C48FBB4A51E9E1A75F697C3B4D4EF19E6515DFA1D0D055104') {
             throw 'DaoMai executable checksum mismatch'
           }
-          Copy-Item -LiteralPath "$homeDir/daomai.exe" -Destination $compiler
-          Write-Host "DaoMai v0.2.18 revision $env:TIGR_REVISION SHA-256 $digest"
+          Write-Host "DaoMai v0.2.19 revision $env:TIGR_REVISION SHA-256 $digest"
       - name: Build the source ZIP and test it in an independent consumer
         shell: pwsh
         run: |
@@ -62,15 +60,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Expand-Archive $archive "$consumer/modules"
           Copy-Item tests/*.tg $consumer
-          $stdlib = Join-Path $PWD 'tigr/compiler'
-          $compiler = Join-Path $env:RUNNER_TEMP 'daomai.exe'
+          $stdlib = Join-Path $env:RUNNER_TEMP 'daomai-package'
+          $compiler = Join-Path $stdlib 'daomai.exe'
           Push-Location $consumer
           try {
             foreach ($check in ('probe', 'matroska_api', 'mpegts_api', 'hls_api', 'remux_mp4_api', 'y4m_transition_api', 'wav_transition_api', 'raw_mkv_api', 'flac_encode_api')) {
               & $compiler run --strict --path $stdlib "$check.tg"
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
-            foreach ($audioCheck in ('wav_resample_api', 'g711_api', 'ima_api', 'aiff_api', 'ogg_opus_api')) {
+            foreach ($audioCheck in ('wav_resample_api', 'g711_api', 'ima_api', 'aiff_api', 'ogg_opus_api', 'alac_api')) {
               & $compiler run --strict --path $stdlib "$audioCheck.tg" -- 8
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               $driver = Join-Path $PWD "$audioCheck.exe"
@@ -99,8 +97,8 @@ jobs:
         run: |
           $consumer = Join-Path $env:RUNNER_TEMP 'dmiv-consumer'
           $modules = Join-Path $consumer 'modules'
-          $stdlib = Join-Path $PWD 'tigr/compiler'
-          $compiler = Join-Path $env:RUNNER_TEMP 'daomai.exe'
+          $stdlib = Join-Path $env:RUNNER_TEMP 'daomai-package'
+          $compiler = Join-Path $stdlib 'daomai.exe'
           $module = Join-Path $env:RUNNER_TEMP 'dmiv-module'
           $probeRoot = New-Item -ItemType Directory -Path "$module/probes"
           foreach ($target in @('windows-x64', 'linux-x64', 'macos-x64', 'macos-arm64', 'android-arm64', 'android-armv7')) {
@@ -188,6 +186,7 @@ jobs:
           python "$tests/cli_smoke.py" "$executable"
           python "$tests/aiff_smoke.py" "$executable"
           python "$tests/ogg_opus_smoke.py" "$executable" --standalone
+          python "$tests/alac_smoke.py" "$executable"
           python "$tests/image_find_smoke.py" "$executable"
           python "$tests/png_smoke.py" "$executable"
           python "$tests/mp4_avc_smoke.py" "$executable"
@@ -292,6 +291,7 @@ jobs:
           python tests/ima_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg" --exclusive --sparse
           python tests/aiff_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg" --ffprobe "$ffprobe"
           python tests/ogg_opus_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg" --ffprobe "$ffprobe"
+          python tests/alac_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg"
           python tests/raw_mkv_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg" --ffprobe "$ffprobe" --sparse
           python tests/flac_decode_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$ffmpeg" --exclusive
           python tests/flac_encode_smoke.py "$RUNNER_TEMP/DMIV ảnh linux-x64/dmiv" --ffmpeg "$native_ffmpeg"
@@ -360,6 +360,6 @@ jobs:
           cmp publish/SHA256SUMS downloaded/SHA256SUMS
           (cd downloaded && sha256sum -c SHA256SUMS)
           if [[ "$draft" == true ]]; then
-            gh release edit "$tag" --draft=false --latest
+            gh release edit "$tag" --draft=false --prerelease --latest=false
           fi
           test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = false

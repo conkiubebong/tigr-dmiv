@@ -29,6 +29,11 @@ See [MP4 and MOV](mp4.md).
 
 ## Audio
 
+- `mp4_alac_to_wave(data, track_index=0, max_output=67108864) -> list[int]`
+  returns an owned PCM RIFF WAVE byte list from a local MP4, M4A or MOV
+  ALAC track. The track index is zero-based and the budget includes the
+  header and any pad byte. See [ALAC audio](audio.md#alac-in-mp4-and-mov).
+
 - `aiff_to_wave(data, max_output=67108864) -> list[int]` returns owned PCM
   WAVE from AIFF or supported AIFF-C. The budget includes the RIFF or RF64
   header and the pad byte. It raises `ValueError` for invalid input,

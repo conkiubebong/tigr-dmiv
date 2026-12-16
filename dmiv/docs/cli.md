@@ -18,6 +18,7 @@ Run `dmiv --help` (or `-h`, or no arguments) to print this usage.
 | `faststart` | Move an unfragmented MP4 movie box before its media data | [MP4 and MOV](mp4.md#fast-start) |
 | `image-decode` | Decode baseline JPEG or the default PNG raster to PGM, PPM or PAM | [Still images](images.md) |
 | `ima-decode` | Decode IMA ADPCM WAVE to signed 16-bit PCM WAVE | [IMA ADPCM audio](audio.md#ima-adpcm-wave) |
+| `alac-decode` | Decode a selected MP4, M4A or MOV ALAC track to PCM WAVE | [ALAC audio](audio.md#alac-in-mp4-and-mov) |
 | `aiff-decode` | Convert AIFF and supported AIFF-C audio to PCM WAVE | [AIFF audio](audio.md#aiff-and-aiff-c) |
 | `packets` | List a track's compressed samples as newline-delimited JSON | [MP4 and MOV](mp4.md#packet-index) |
 | `avc-extract` | Extract an AVC track as an Annex B elementary stream | [MP4 and MOV](mp4.md#avc-annex-b-extraction) |

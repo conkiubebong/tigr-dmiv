@@ -1,0 +1,146 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from ._media_input import _MediaInput
+
+
+def _alac_signed(value: int, width: int) -> int:
+    sign: int = 1 << (width - 1)
+    return ((value & ((sign << 1) - 1)) ^ sign) - sign
+
+
+def _alac_s32(value: int) -> int:
+    return ((value & 0xffffffff) ^ 0x80000000) - 0x80000000
+
+
+def _alac_unary_table() -> list[int]:
+    prefixes: list[int] = []
+    for value in range(512):
+        count: int = 0
+        mask: int = 256
+        while mask != 0 and (value & mask) != 0:
+            count += 1
+            mask >>= 1
+        prefixes.append(count)
+    return prefixes
+
+
+_ALAC_UNARY: list[int] = _alac_unary_table()
+
+class _AlacBits:
+    at: int
+    end: int
+    cache: int
+    count: int
+    address: int
+
+    def __init__(self) -> None:
+        self.at = 0
+        self.end = 0
+        self.cache = 0
+        self.count = 0
+        self.address = 0
+
+    def reset(self, source: _MediaInput, at: int, size: int) -> None:
+        self.at = at
+        self.end = at + size
+        self.cache = 0
+        self.count = 0
+        self.address = source.address_for(at, size)
+
+    def read(self, source: _MediaInput, data: list[int], width: int) -> int:
+        while self.count < width:
+            if self.address != 0 and self.end - self.at >= 4:
+                word: int = mem.read_u32(self.address)
+                self.cache = ((self.cache << 32) | ((word & 255) << 24) | ((word & 65280) << 8)
+                              | ((word >> 8) & 65280) | (word >> 24))
+                self.address += 4
+                self.at += 4
+                self.count += 32
+            else:
+                if self.at == self.end:
+                    raise ValueError("truncated ALAC packet")
+                self.cache = (self.cache << 8) | source.octet(data, self.at)
+                self.at += 1
+                self.count += 8
+        self.count -= width
+        value: int = self.cache >> self.count
+        self.cache &= (1 << self.count) - 1
+        return value
+
+    def scalar(self, source: _MediaInput, data: list[int], k: int, escape_width: int) -> int:
+        prefix: int = 0
+        if self.count >= 9:
+            prefix = _ALAC_UNARY[(self.cache >> (self.count - 9)) & 511]
+            self.count -= min(prefix + 1, 9)
+            self.cache &= (1 << self.count) - 1
+        else:
+            while prefix < 9 and self.read(source, data, 1) != 0:
+                prefix += 1
+        if prefix == 9:
+            return self.read(source, data, escape_width)
+        if k == 1:
+            return prefix
+        base: int = prefix * ((1 << k) - 1)
+        if self.count >= k:
+            suffix: int = (self.cache >> (self.count - k)) & ((1 << k) - 1)
+            self.count -= k if suffix > 1 else k - 1
+            self.cache &= (1 << self.count) - 1
+            return base + max(0, suffix - 1)
+        remainder: int = self.read(source, data, k - 1)
+        if remainder == 0:
+            return base
+        return base + 2 * remainder - 1 + self.read(source, data, 1)
+
+    def finish(self) -> None:
+        if self.at != self.end or self.count > 7 or self.cache != 0:
+            raise ValueError("invalid ALAC packet padding")
+
+
+def _alac_log2(value: int) -> int:
+    exponent: int = 0
+    if value >= 65536:
+        value >>= 16
+        exponent = 16
+    if value >= 256:
+        value >>= 8
+        exponent += 8
+    if value >= 16:
+        value >>= 4
+        exponent += 4
+    if value >= 4:
+        value >>= 2
+        exponent += 2
+    return exponent + (value >> 1)
+
+
+def _alac_residual(bits: _AlacBits, source: _MediaInput, data: list[int], out: list[int],
+                   start: int, frames: int, width: int, history: int, limit: int,
+                   factor: int) -> bool:
+    i: int = 0
+    bias: int = 0
+    nonzero: int = 0
+    mask: int = (1 << width) - 1
+    while i < frames:
+        k: int = min(limit, _alac_log2((history >> 9) + 3))
+        value: int = bits.scalar(source, data, k, width) + bias
+        if value > mask:
+            raise ValueError("ALAC residual exceeds its coded width")
+        nonzero |= value
+        out[start + i] = (value >> 1) ^ -(value & 1)
+        i += 1
+        bias = 0
+        if value > 65535:
+            history = 65535
+        else:
+            history += factor * value - ((factor * history) >> 9)
+        if history < 128 and i < frames:
+            k = min(limit, 7 - _alac_log2(history) + ((history + 16) >> 6))
+            zeros: int = bits.scalar(source, data, k, 16)
+            if zeros > frames - i:
+                raise ValueError("ALAC zero run exceeds its frame")
+            for j in range(i, i + zeros):
+                out[start + j] = 0
+            i += zeros
+            bias = 1 if zeros <= 65535 else 0
+            history = 0
+    return nonzero != 0

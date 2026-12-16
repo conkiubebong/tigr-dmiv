@@ -2,7 +2,7 @@
 import fs
 import sys
 from dmiv import matroska_track_packets, mp4_avc_annexb, mp4_faststart, mp4_to_matroska, mp4_track_packets
-from dmiv import ogg_opus_to_matroska
+from dmiv import mp4_alac_to_wave, ogg_opus_to_matroska
 from dmiv._flac_wave import flac_to_wave
 from dmiv._flac_encode import wave_to_flac
 from dmiv import aiff_to_wave, g711_to_wave, ima_adpcm_to_wave, wav_resample, wave_to_g711
@@ -29,7 +29,7 @@ from _dispatch import _AIFF_DECODE, _G711_DECODE, _G711_ENCODE, _IMA_DECODE, _Y4
 from _dispatch import _MUX_MKV, _WAV_TRANSITION, _WAV_RESAMPLE, wav_transition_options, wav_resample_rate
 from _dispatch import _HLS_VOD, _REMUX_TS, _TS_EXTRACT, _TS_PES, _TS_TRACKS, hls_media_name, hls_require_new, hls_segment_ms, print_ts_pes, print_ts_tracks, ts_pid_number, ts_program_number
 from _dispatch import _REMUX_MP4, remux_mp4_program
-from _dispatch import _REMUX_OGG_OPUS
+from _dispatch import _ALAC_DECODE, _REMUX_OGG_OPUS
 
 def faststart_file(path: str, target: str) -> None:
     if fs.exists(target):
@@ -197,6 +197,14 @@ def remux_mkv_file(path: str, target: str, media_clock: bool) -> None:
     fs.write_bytes(target, output)
 
 
+def _decode_alac_file(path: str, track: int, target: str) -> None:
+    if fs.exists(target):
+        raise ValueError("output path already exists")
+    data: list[int] = _read_local_file(path)
+    output: list[int] = mp4_alac_to_wave(data, track)
+    _publish_bytes(target, output)
+
+
 def _remux_ogg_opus_file(path: str, target: str) -> None:
     if fs.exists(target):
         raise ValueError("output path already exists")
@@ -360,6 +368,8 @@ def main(args: list[str]) -> int:
             _transition_wav_files(args[first + 1], args[first + 2], args[first + 3], wave)
         elif action == _MUX_MKV:
             _mux_raw_mkv_files(args[first + 1], args[first + 2], args[first + 3])
+        elif action == _ALAC_DECODE:
+            _decode_alac_file(args[first + 1], track_number(args[first + 2]), args[first + 3])
         elif action == _FLAC_DECODE:
             _decode_flac_file(args[first + 1], args[first + 2])
         elif action == _FLAC_ENCODE:

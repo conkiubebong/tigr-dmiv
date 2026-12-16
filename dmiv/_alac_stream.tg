@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from ._alac_frames import _AlacConfig, _AlacFrame
+from ._alac_wave import _decode_alac_track, _track_alac_config
+from ._bmff import _Layout
+from ._flac_stream import _FileWaveSink
+from ._media_stream import _PagedMediaInput
+from ._mp4_packets import Mp4PacketIndex
+from ._stream import _COPY_BYTES, _read_demux_movie, _read_index_from_layout, _scan_layout
+
+
+def _write_alac_wave(source: int, target: int, size: int, buffer: int, track: int,
+                    read_at: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None],
+                    rewind: Callable[[int], None]) -> None:
+    layout: _Layout = _scan_layout(source, size, buffer, read_at, False)
+    movie: list[int] = _read_demux_movie(source, buffer, layout, read_at)
+    index: Mp4PacketIndex = _read_index_from_layout(source, buffer, layout, movie, track, read_at)
+    config: _AlacConfig = _track_alac_config(movie, index, layout.movie.start)
+    input: _PagedMediaInput = _PagedMediaInput(source, size, buffer, read_at, _COPY_BYTES)
+    empty: list[int] = []
+    frame: _AlacFrame = _AlacFrame(config.frame, config.layout.channels)
+    pcm: int = mem.alloc(max(config.layout.header_size, config.frame * config.layout.stride))
+    try:
+        sink: _FileWaveSink = _FileWaveSink(target, pcm, write, rewind)
+        _decode_alac_track(input, empty, index, config, frame, sink)
+    finally:
+        mem.free(pcm)
