@@ -1,11 +1,12 @@
 {
   "name": "tigr_dmiv",
-  "description": "Decodes explicit luma and chroma prediction weights in supported H.264 CAVLC P slices, including skipped and multiple-reference macroblocks. Includes the DMIV module and six native CLI bundles.",
-  "summary": "Native Tigr toolkit for MS ADPCM, ALAC, WAVE, AIFF, Ogg Opus, image codecs, and MP4, Matroska and MPEG-TS workflows.",
+  "description": "Decodes long-term H.264 reference pictures, List0 changes and adaptive picture marking in progressive 8-bit CAVLC I/P streams. Includes the DMIV module and six native CLI bundles.",
+  "summary": "Native Tigr toolkit for H.264, MS ADPCM, ALAC, WAVE, AIFF, Ogg Opus, image codecs, and MP4, Matroska and MPEG-TS workflows.",
   "domain": "video-audio",
   "use_when": "Probe, decode or transform local media with the DMIV library or CLI.",
   "keywords": [
     "media",
+    "h264",
     "ms adpcm",
     "alac",
     "ogg opus",
@@ -14,7 +15,7 @@
     "matroska",
     "mpegts"
   ],
-  "latest": "v0.3.11",
+  "latest": "v0.3.12",
   "versions": {
     "v0.1.0": {
       "url": "https://github.com/conkiubebong/tigr-dmiv/releases/download/v0.1.0/tigr-dmiv-v0.1.0.zip",
@@ -91,6 +92,12 @@
     "v0.3.11": {
       "url": "https://github.com/conkiubebong/tigr_dmiv/releases/download/v0.3.11/tigr_dmiv-v0.3.11.zip",
       "sha256": "cdd55966278fde3a53e3ccebaf59132afdf330f9bd5c92ebf4339aefea055e6b",
+      "date": "2026-12-17",
+      "dependencies": {}
+    },
+    "v0.3.12": {
+      "url": "https://github.com/conkiubebong/tigr_dmiv/releases/download/v0.3.12/tigr_dmiv-v0.3.12.zip",
+      "sha256": "633796011ee4ef14804a982cac490c8a2c03873d9760f57d06f85ebf6afce176",
       "date": "2026-12-17",
       "dependencies": {}
     }
