@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 import sys
+import fs
 from dmiv import h264_annexb_y4m, y4m_h264_annexb
 
 
@@ -24,17 +25,32 @@ def reject_budget(encoded: list[int], limit: int) -> None:
     raise ValueError("H.264 decoder accepted output beyond its budget")
 
 
+def stress(encoded: list[int], reference: list[int], rounds: int) -> None:
+    for _ in range(rounds):
+        decode_and_check(encoded, reference)
+        reject_budget(encoded, len(reference) - 1)
+
+
 def main(rounds: int) -> None:
     reference: list[int] = []
     append_ascii(reference, "YUV4MPEG2 W16 H16 F30:1 Ip A0:0 C420mpeg2\nFRAME\n")
     for i in range(384):
         reference.append((i * 31 + 7) & 255)
     encoded: list[int] = y4m_h264_annexb(reference)
-    for _ in range(rounds):
-        decode_and_check(encoded, reference)
-        reject_budget(encoded, len(reference) - 1)
+    stress(encoded, reference, rounds)
+
+
+def weighted(rounds: int, directory: str) -> None:
+    encoded: list[int] = fs.read_bytes(directory + "/weighted-multislice.h264")
+    reference: list[int] = fs.read_bytes(directory + "/weighted-multislice.y4m")
+    stress(encoded, reference, rounds)
 
 
 args: list[str] = sys.argv
-main(int(args[len(args) - 1]))
+if args[len(args) - 1] == "--weighted":
+    repetitions: int = int(args[len(args) - 3])
+    main(repetitions)
+    weighted(repetitions, args[len(args) - 2])
+else:
+    main(int(args[len(args) - 1]))
 print("PASS H.264 decoder lifetime")

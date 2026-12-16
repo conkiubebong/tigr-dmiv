@@ -7,8 +7,9 @@
 # level, picture size and the first feature this decoder cannot handle
 # (`unsup`); the error is raised only when a slice activates such a set.
 
+import mem
 from dmiv._vendor.h264.bitstream.reader import BitReader, br_u, br_bit, br_ue, br_se, br_more_data
-from dmiv._vendor.h264.decode.state import Sps, Pps, SliceHdr, H264Decoder, set_error, set_unsupported, unsup_name, H264_ERR_BITSTREAM, H264_ERR_MISSING_PS, UNSUP_NONE, UNSUP_CABAC, UNSUP_INTERLACE, UNSUP_FMO, UNSUP_B_SLICE, UNSUP_SP_SI, UNSUP_TRANSFORM_8X8, UNSUP_SCALING_MATRIX, UNSUP_CHROMA_FORMAT, UNSUP_BIT_DEPTH, UNSUP_WEIGHTED_PRED, UNSUP_LOSSLESS, UNSUP_PIC_SIZE, SPS_STRIDE, PPS_STRIDE, MAX_SPS, MAX_PPS, MAX_MB_DIM, MAX_FRAME_MBS, MAX_DPB_MBS
+from dmiv._vendor.h264.decode.state import Sps, Pps, SliceHdr, H264Decoder, set_error, set_unsupported, unsup_name, H264_ERR_BITSTREAM, H264_ERR_MISSING_PS, UNSUP_NONE, UNSUP_CABAC, UNSUP_INTERLACE, UNSUP_FMO, UNSUP_B_SLICE, UNSUP_SP_SI, UNSUP_TRANSFORM_8X8, UNSUP_SCALING_MATRIX, UNSUP_CHROMA_FORMAT, UNSUP_BIT_DEPTH, UNSUP_LOSSLESS, UNSUP_PIC_SIZE, SPS_STRIDE, PPS_STRIDE, MAX_SPS, MAX_PPS, MAX_MB_DIM, MAX_FRAME_MBS, MAX_DPB_MBS
 
 def skip_scaling_list(r: BitReader, size: int):
     """scaling_list() of 7.3.2.1.1.1, values discarded."""
@@ -340,6 +341,58 @@ def pps_load(tab: list[int], pps_id: int, p: Pps):
     p.redundant_pic_cnt_present = tab[o + 16]
     p.transform_8x8_mode = tab[o + 17]
 
+def _read_weight_map(d: H264Decoder, plane: int, denom: int) -> int:
+    """Read one explicit weight and precompute its 8-bit sample mapping."""
+    weight: int = br_se(d.br)
+    offset: int = br_se(d.br)
+    if d.br.err != 0 or weight < -128 or weight > 127 or offset < -128 or offset > 127:
+        return set_error(d, H264_ERR_BITSTREAM, "invalid prediction weight or offset")
+    if weight == (1 << denom) and offset == 0:
+        return 0
+    maps: list[int] = d.parameters.operations.weight_maps
+    if len(maps) == 0:
+        maps.resize(16 * 3 * 32)
+    target: int = mem.address_of(maps) + plane * 256
+    scaled: int = 0 if denom == 0 else 1 << (denom - 1)
+    for sample in range(256):
+        value: int = (scaled >> denom) + offset
+        mem.write_u8(target + sample, min(255, max(0, value)))
+        scaled += weight
+    return 1
+
+
+def _parse_p_weights(d: H264Decoder) -> int:
+    """Parse the list 0 weight table for the supported 4:2:0 pictures."""
+    luma_denom: int = br_ue(d.br)
+    chroma_denom: int = br_ue(d.br)
+    if d.br.err != 0 or luma_denom > 7 or chroma_denom > 7:
+        return set_error(d, H264_ERR_BITSTREAM, "invalid prediction weight denominator")
+    masks: list[int] = d.parameters.operations.weight_masks
+    if len(masks) == 0:
+        masks.resize(16)
+    for ref in range(d.parameters.sh.num_ref_idx_active):
+        plane: int = ref * 3
+        mask: int = 0
+        if br_bit(d.br) == 1:
+            luma: int = _read_weight_map(d, plane, luma_denom)
+            if luma < 0:
+                return luma
+            mask = luma
+        if br_bit(d.br) == 1:
+            cb: int = _read_weight_map(d, plane + 1, chroma_denom)
+            if cb < 0:
+                return cb
+            cr: int = _read_weight_map(d, plane + 2, chroma_denom)
+            if cr < 0:
+                return cr
+            mask |= (cb << 1) | (cr << 2)
+        masks[ref] = mask
+        d.parameters.sh.weighted_l0 |= mask
+    if d.br.err != 0:
+        return set_error(d, H264_ERR_BITSTREAM, "prediction weight table truncated")
+    return 0
+
+
 def parse_slice_header(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
     """Parse the slice header at d.br into d.parameters.sh, loading the PPS and SPS it
     refers to into d.parameters.pps / d.parameters.sps. Returns 0 or a negative error (set_error)."""
@@ -390,6 +443,7 @@ def parse_slice_header(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
     if d.parameters.pps.redundant_pic_cnt_present == 1:
         d.parameters.sh.redundant_pic_cnt = br_ue(d.br)
     d.parameters.sh.num_ref_idx_active = d.parameters.pps.num_ref_idx_l0_default
+    d.parameters.sh.weighted_l0 = 0
     d.parameters.sh.nmod = 0
     d.parameters.operations.mod_idc = []
     d.parameters.operations.mod_val = []
@@ -410,7 +464,9 @@ def parse_slice_header(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
                 d.parameters.operations.mod_val.append(v)
                 d.parameters.sh.nmod = d.parameters.sh.nmod + 1
         if d.parameters.pps.weighted_pred == 1:
-            return set_unsupported(d, UNSUP_WEIGHTED_PRED, "weighted prediction (weighted_pred_flag=1)")
+            weighted: int = _parse_p_weights(d)
+            if weighted < 0:
+                return weighted
     d.parameters.sh.no_output_of_prior_pics = 0
     d.parameters.sh.long_term_reference_flag = 0
     d.parameters.sh.adaptive_marking = 0

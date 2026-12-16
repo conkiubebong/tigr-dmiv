@@ -11,7 +11,7 @@ from dmiv._vendor.h264.decode.state import H264Decoder, set_error, H264_ERR_BITS
 from dmiv._vendor.h264.entropy.tables import ZIGZAG4, BLK_X, BLK_Y, CHROMA_QP
 from dmiv._vendor.h264.entropy.cavlc import cavlc_residual
 from dmiv._vendor.h264.decode.reconstruction import idct4x4_add, idct_dc_add, luma_dc_transform, chroma_dc_transform, pred4x4, pred16x16, pred_chroma8x8
-from dmiv._vendor.h264.decode.inter_prediction import mv_predict, mv_predict_skip, mv_store, mc_partition
+from dmiv._vendor.h264.decode.inter_prediction import mv_predict, mv_predict_skip, mv_store, mc_partition, mc_weighted_rows
 
 def chroma_qp(qp: int, offset: int) -> int:
     """QPc for a luma QP and a chroma_qp_index_offset (8.5.8)."""
@@ -484,7 +484,7 @@ def inter_part(d: H264Decoder, bx: int, by: int, w4: int, h4: int, ref: int, mod
     if ref > d.cursor.st_max_ref:
         d.cursor.st_max_ref = ref
     mv_store(d, bx, by, w4, h4, ref, slot, mx, my)
-    mc_partition(d, bx, by, w4, h4, slot, mx, my)
+    mc_partition(d, bx, by, w4, h4, ref, slot, mx, my)
     return 0
 
 def read_ref_idx(d: H264Decoder) -> int:
@@ -607,9 +607,18 @@ def decode_skip_mb(d: H264Decoder, mb: int) -> int:
     mx = d.cursor.pmx
     my = d.cursor.pmy
     mv_store(d, 0, 0, 4, 4, 0, slot, mx, my)
-    mc_partition(d, 0, 0, 4, 4, slot, mx, my)
+    mc_partition(d, 0, 0, 4, 4, 0, slot, mx, my)
     d.cursor.st_skip = d.cursor.st_skip + 1
     return 0
+
+
+def _copy_skip_plane(src: int, dst: int, stride: int, width: int, height: int, table: int) -> None:
+    if table != 0:
+        mc_weighted_rows(src, dst, stride, width, height, table)
+        return
+    for y in range(height):
+        offset: int = y * stride
+        mem.copy(dst + offset, src + offset, width)
 
 
 def _copy_zero_skip_row(d: H264Decoder, slot: int, first: int, count: int) -> None:
@@ -623,6 +632,14 @@ def _copy_zero_skip_row(d: H264Decoder, slot: int, first: int, count: int) -> No
     c_source: int = slot * d.cursor.csize + c_offset
     y_target: int = d.cursor.cur_y + y_offset
     c_target: int = d.cursor.cur_c + c_offset
+    if d.parameters.sh.weighted_l0 != 0:
+        mask: int = d.parameters.operations.weight_masks[0]
+        if mask != 0:
+            table: int = mem.address_of(d.parameters.operations.weight_maps)
+            _copy_skip_plane(d.cursor.pool_y + y_source, d.cursor.pool_y + y_target, y_stride, y_width, 16, table if (mask & 1) != 0 else 0)
+            _copy_skip_plane(d.cursor.pool_u + c_source, d.cursor.pool_u + c_target, c_stride, c_width, 8, table + 256 if (mask & 2) != 0 else 0)
+            _copy_skip_plane(d.cursor.pool_v + c_source, d.cursor.pool_v + c_target, c_stride, c_width, 8, table + 512 if (mask & 4) != 0 else 0)
+            return
     for y in range(16):
         offset: int = y * y_stride
         mem.copy(d.cursor.pool_y + y_target + offset, d.cursor.pool_y + y_source + offset, y_width)
@@ -656,7 +673,7 @@ def _decode_skip_run(d: H264Decoder, first: int, count: int) -> int:
                     mb += 1
                 _copy_zero_skip_row(d, slot, start, mb - start)
             else:
-                mc_partition(d, 0, 0, 4, 4, slot, d.cursor.pmx, d.cursor.pmy)
+                mc_partition(d, 0, 0, 4, 4, 0, slot, d.cursor.pmx, d.cursor.pmy)
                 mb += 1
     d.cursor.st_skip += count
     return 0

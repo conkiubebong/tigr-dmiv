@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  TIGR_REVISION: 625ac4dcf85d57e6d674382f459aa6e0862c470d
+  TIGR_REVISION: 87e8f682414cc75eb869ac8972ee54b5f1650e6d
 
 jobs:
   build:
@@ -91,6 +91,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Expand-Archive $archive "$consumer/modules"
           Copy-Item tests/*.tg $consumer
+          python -B tests/h264_weight_vectors.py $consumer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $stdlib = Join-Path $env:RUNNER_TEMP 'daomai-package'
           $compiler = Join-Path $stdlib 'daomai.exe'
           Push-Location $consumer
@@ -100,13 +102,15 @@ jobs:
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
             foreach ($repeatedCheck in ('wav_resample_api', 'g711_api', 'ima_api', 'aiff_api', 'ogg_opus_api', 'alac_api', 'ms_adpcm_api', 'h264_lifetime')) {
-              & $compiler run --strict --path $stdlib "$repeatedCheck.tg" -- 8
+              $fixtureArgs = @()
+              if ($repeatedCheck -eq 'h264_lifetime') { $fixtureArgs = @($consumer, '--weighted') }
+              & $compiler run --strict --path $stdlib "$repeatedCheck.tg" -- 8 @fixtureArgs
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               $driver = Join-Path $PWD "$repeatedCheck.exe"
               & $compiler build "$repeatedCheck.tg" --strict --release --path $stdlib --mem-stats -o $driver
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               $live = foreach ($repetitions in @(0, 10, 1000)) {
-                $run = & $driver $repetitions 2>&1
+                $run = & $driver $repetitions @fixtureArgs 2>&1
                 if ($LASTEXITCODE -ne 0) { throw ($run | Out-String) }
                 $summary = $run | Out-String
                 if ($summary -notmatch 'mem: alloc=\d+ free=\d+ live=(\d+)') {

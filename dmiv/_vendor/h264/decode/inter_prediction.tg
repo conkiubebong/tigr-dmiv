@@ -600,7 +600,44 @@ def mc_chroma_plane(pool: int, sbase: int, dbase: int, cw: int, ch: int, x0: int
             x = x + 1
         y = y + 1
 
-def mc_partition(d: H264Decoder, bx: int, by: int, w4: int, h4: int, slot: int, mx: int, my: int):
+def mc_weighted_rows(src: int, dst: int, stride: int, width: int, height: int, table: int) -> None:
+    """Copy prediction rows through a sample map. Source and destination may be the same."""
+    source_row: i64 = i64(src)
+    target_row: i64 = i64(dst)
+    table_at: i64 = i64(table)
+    row_step: i64 = i64(stride)
+    byte: i64 = i64(1)
+    for y in range(height):
+        source: i64 = source_row
+        target: i64 = target_row
+        for x in range(width):
+            sample: i64 = i64(mem.read_u8(int(source)))
+            adjusted: int = mem.read_u8(int(table_at.wrapping_add(sample)))
+            mem.write_u8(int(target), adjusted)
+            source = source.wrapping_add(byte)
+            target = target.wrapping_add(byte)
+        source_row = source_row.wrapping_add(row_step)
+        target_row = target_row.wrapping_add(row_step)
+
+
+def _weight_partition(d: H264Decoder, ref: int, x: int, y: int, w: int, h: int) -> None:
+    mask: int = d.parameters.operations.weight_masks[ref]
+    if mask == 0:
+        return
+    table: int = mem.address_of(d.parameters.operations.weight_maps) + ref * 768
+    if (mask & 1) != 0:
+        luma: int = d.cursor.pool_y + d.cursor.cur_y + y * d.cursor.width + x
+        mc_weighted_rows(luma, luma, d.cursor.width, w, h, table)
+    chroma: int = d.cursor.cur_c + (y >> 1) * d.cursor.cwidth + (x >> 1)
+    if (mask & 2) != 0:
+        cb: int = d.cursor.pool_u + chroma
+        mc_weighted_rows(cb, cb, d.cursor.cwidth, w >> 1, h >> 1, table + 256)
+    if (mask & 4) != 0:
+        cr: int = d.cursor.pool_v + chroma
+        mc_weighted_rows(cr, cr, d.cursor.cwidth, w >> 1, h >> 1, table + 512)
+
+
+def mc_partition(d: H264Decoder, bx: int, by: int, w4: int, h4: int, ref: int, slot: int, mx: int, my: int):
     """Luma and chroma prediction of one partition of the current
     macroblock (position and size in 4x4-block units)."""
     lx = d.cursor.mb_x * 16 + bx * 4
@@ -611,3 +648,5 @@ def mc_partition(d: H264Decoder, bx: int, by: int, w4: int, h4: int, slot: int, 
     cy = ly >> 1
     mc_chroma_plane(d.cursor.pool_u, sb, d.cursor.cur_c, d.cursor.cwidth, d.cursor.cheight, cx, cy, w4 * 2, h4 * 2, mx, my)
     mc_chroma_plane(d.cursor.pool_v, sb, d.cursor.cur_c, d.cursor.cwidth, d.cursor.cheight, cx, cy, w4 * 2, h4 * 2, mx, my)
+    if d.parameters.sh.weighted_l0 != 0:
+        _weight_partition(d, ref, lx, ly, w4 * 4, h4 * 4)

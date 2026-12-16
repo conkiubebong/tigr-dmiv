@@ -172,6 +172,8 @@ class _SliceOperations:
     mmco_op: list[int]
     mmco_a: list[int]
     mmco_b: list[int]
+    weight_masks: list[int]
+    weight_maps: list[int]
 
     def __init__(self) -> None:
         self.mod_idc = []
@@ -179,6 +181,8 @@ class _SliceOperations:
         self.mmco_op = []
         self.mmco_a = []
         self.mmco_b = []
+        self.weight_masks = []
+        self.weight_maps = []
 
 
 class SliceHdr:
@@ -202,6 +206,7 @@ class SliceHdr:
     adaptive_marking: int
     nmod: int                   # reference list modification operations
     nmmco: int                  # memory management control operations
+    weighted_l0: int            # at least one non-identity prediction map
 
     def __init__(self) -> None:
         self.first_mb = 0
@@ -224,6 +229,7 @@ class SliceHdr:
         self.adaptive_marking = 0
         self.nmod = 0
         self.nmmco = 0
+        self.weighted_l0 = 0
 
 
 class _BlockNeighbours:

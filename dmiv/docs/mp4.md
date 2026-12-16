@@ -40,6 +40,6 @@ The x64 Windows and Linux builds reuse one 1 MiB I/O buffer for extraction and c
 dmiv avc-frame movie.mp4 0 12 frame.i420
 ```
 
-Decodes the zero-based sample `SAMPLE` (decode order) of the track into cropped 8-bit I420 and writes the planes to the output. Stdout is one JSON line with `format`, `width`, `height`, `track`, `sample`, `timescale`, `dts`, `pts` and `duration`. Decoding supports a progressive 8-bit 4:2:0 CAVLC I/P sequence; malformed or unsupported streams and invalid indices fail. The decoder is a pinned snapshot of Tigr H.264 under `dmiv/_vendor/h264/`. Library: `mp4_avc_frame(data, sample_index, track_index=0)`.
+Decodes the zero-based sample `SAMPLE` (decode order) of the track into cropped 8-bit I420 and writes the planes to the output. Stdout is one JSON line with `format`, `width`, `height`, `track`, `sample`, `timescale`, `dts`, `pts` and `duration`. Decoding covers supported progressive 8-bit 4:2:0 CAVLC I/P sequences, including explicit luma and chroma weights in P slices. Malformed or unsupported streams and invalid indices fail. The decoder lives under `dmiv/_vendor/h264/`. The library entry point is `mp4_avc_frame(data, sample_index, track_index=0)`.
 
 References: [QuickTime sample tables](https://developer.apple.com/documentation/quicktime-file-format/sample_atoms), [ISO AVC carriage](https://www.iso.org/standard/89118.html). See also the [capability matrix](capabilities.md).

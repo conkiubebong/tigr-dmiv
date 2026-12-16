@@ -5,6 +5,8 @@ from pathlib import Path
 from subprocess import PIPE, Popen, run
 from tempfile import TemporaryDirectory
 
+from h264_weight_vectors import HEIGHT, WIDTH, vectors
+
 CASES = [
     ("annex.h264", 128, 96, 15, 1, None, 15),
     ("refchange.h264", 128, 96, 15, 1, None, 5),
@@ -14,6 +16,7 @@ CASES = [
     ("inband.mp4", 128, 96, 19, 1, 0, 13),
     ("quicktime.mov", 112, 72, 24, 1, 0, 10),
     ("uhd.mp4", 3840, 2160, 24, 1, 0, 4),
+    ("weighted-fade.h264", 94, 62, 24, 1, None, 24),
 ]
 PAGE = 1048576
 
@@ -36,6 +39,11 @@ def generate(ffmpeg, root):
         outputs = ["-map", "0:v:0"]
         values = []
         tags = []
+        profile = "baseline"
+        if name == "weighted-fade.h264":
+            profile = "main"
+            values += ["cabac=0", "8x8dct=0", "weightp=2", "slices=2"]
+            tags += ["-vf", "fade=t=in:s=0:n=10,fade=t=out:s=14:n=9"]
         if track == 1:
             testsrc += ["-f", "lavfi", "-i", "sine=frequency=550:sample_rate=48000"]
             outputs = ["-map", "1:a:0", "-map", "0:v:0", "-c:a", "aac", "-shortest"]
@@ -47,15 +55,25 @@ def generate(ffmpeg, root):
         if name in {"cropped.mp4", "uhd.mp4", "static-slices.h264"}:
             values += ["slices=3"]
         refs = "ref=1" if name == "refchange.h264" else "ref=2"
-        x264 = ":".join(["bframes=0", refs, "keyint=7", "scenecut=0", "threads=1", *values])
+        keyint = "keyint=30" if name == "weighted-fade.h264" else "keyint=7"
+        x264 = ":".join(["bframes=0", refs, keyint, "scenecut=0", "threads=1", *values])
         execute(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", *testsrc, *outputs,
-                "-frames:v", str(frames), "-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p",
+                "-frames:v", str(frames), "-c:v", "libx264", "-profile:v", profile, "-pix_fmt", "yuv420p",
                 "-x264-params", x264, *tags, *container, path)
         yuv = execute(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-i", path,
                       "-map", "0:v:0", "-fps_mode", "passthrough", "-threads:v", "1",
                       "-pix_fmt", "yuv420p", "-f", "rawvideo", "-").stdout
         assert len(yuv) == frames * (w * h + 2 * ((w + 1) // 2) * ((h + 1) // 2)), name
         path.with_suffix(".yuv").write_bytes(yuv)
+    for name, encoded, expected in vectors():
+        path = root / f"{name}.h264"
+        path.write_bytes(encoded)
+        if expected is not None:
+            raw = execute(ffmpeg, "-nostdin", "-v", "error", "-threads", "1", "-i", path,
+                          "-threads:v", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-").stdout
+            assert raw == expected, name
+    execute(ffmpeg, "-nostdin", "-v", "error", "-y", "-r", "24", "-i", root / "weighted-fade.h264",
+            "-c:v", "copy", "-movflags", "frag_keyframe+empty_moov+default_base_moof", root / "weighted-fade.mp4")
     execute(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
             "testsrc2=size=128x96:rate=12", "-frames:v", "7", "-c:v", "libx264", "-profile:v", "main",
             "-pix_fmt", "yuv420p", "-x264-params", "cabac=1:bframes=2:b-adapt=0:threads=1", "-f", "h264",
@@ -99,6 +117,17 @@ def check(dmiv, root, exclusive):
             command = ["h264-decode", source] if track is None else ["avc-decode", source, str(track)]
             execute(dmiv, *command, output, str(num), str(den))
             check_y4m(output, source.with_suffix(".yuv").read_bytes(), w, h, num, den)
+        for name, _, expected in vectors():
+            output = work / f"{name}.y4m"
+            command = ["h264-decode", root / f"{name}.h264", output, "24", "1"]
+            if expected is None:
+                expect_failure(dmiv, command, output, b"prediction weight")
+            else:
+                execute(dmiv, *command)
+                check_y4m(output, expected, WIDTH, HEIGHT, 24, 1)
+        weighted = work / "weighted-container.y4m"
+        execute(dmiv, "avc-decode", root / "weighted-fade.mp4", "0", weighted, "24", "1")
+        check_y4m(weighted, (root / "weighted-fade.yuv").read_bytes(), 94, 62, 24, 1)
         source = root / "annex.h264"
         expected = source.with_suffix(".yuv").read_bytes()
         crossing = work / "crossing.h264"
