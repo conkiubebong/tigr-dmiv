@@ -1,6 +1,6 @@
 {
   "name": "tigr_dmiv",
-  "description": "Adds CRC-checked Ogg Opus inspection and stream copy to Matroska with gapless timing. Includes the Tigr module and six portable CLI bundles.",
+  "description": "Speeds up Ogg Opus checksum validation with DaoMai v0.2.18 while retaining page and packet checks. Includes the Tigr source module and six portable CLI bundles.",
   "summary": "Native Tigr toolkit for image codecs, WAVE, AIFF and Ogg Opus audio, and MP4, Matroska and MPEG-TS workflows.",
   "domain": "video-audio",
   "use_when": "Probe, decode or transform local media with the DMIV library or CLI.",
@@ -14,7 +14,7 @@
     "mpegts",
     "codecs"
   ],
-  "latest": "v0.3.2",
+  "latest": "v0.3.3",
   "versions": {
     "v0.1.0": {
       "url": "https://github.com/conkiubebong/tigr-dmiv/releases/download/v0.1.0/tigr-dmiv-v0.1.0.zip",
@@ -55,6 +55,12 @@
     "v0.3.2": {
       "url": "https://github.com/conkiubebong/tigr_dmiv/releases/download/v0.3.2/tigr_dmiv-v0.3.2.zip",
       "sha256": "948fb14f0f0fef1e443bd8da35f69583cabfad619f76c63a841205b373b79826",
+      "date": "2026-12-16",
+      "dependencies": {}
+    },
+    "v0.3.3": {
+      "url": "https://github.com/conkiubebong/tigr_dmiv/releases/download/v0.3.3/tigr_dmiv-v0.3.3.zip",
+      "sha256": "689067f552a1e9783124e812382069e5e40219f038adc515b739876c5010e6f0",
       "date": "2026-12-16",
       "dependencies": {}
     }
