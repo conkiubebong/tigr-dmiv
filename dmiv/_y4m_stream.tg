@@ -54,6 +54,17 @@ class _FileY4mSink(_Y4mSink):
                 self.flush()
         self.used += size
 
+    def append_memory(self, source: int, count: int) -> None:
+        end: int = source + count
+        while source < end:
+            take: int = min(end - source, _COPY_BYTES - self.pending)
+            mem.copy(self.buffer + self.pending, source, take)
+            self.pending += take
+            source += take
+            if self.pending == _COPY_BYTES:
+                self.flush()
+        self.used += count
+
 
 def _write_y4m_edit(source: int, target: int, size: int, buffer: int, edit: Y4mEdit,
                     read_at: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:

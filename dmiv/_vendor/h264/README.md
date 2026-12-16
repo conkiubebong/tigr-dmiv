@@ -3,3 +3,8 @@
 The decoder is from [tigr_h264 ade04b4](https://github.com/conkiubebong/tigr_h264/tree/ade04b4aa5c1012aaee16cdbe82868edfda9ff8b/h264). This snapshot includes the decoder and its dependencies. Its imports resolve directly to the vendored module owners. The decoder includes the zero-motion skip optimization from [tigr_h264 a367db8](https://github.com/conkiubebong/tigr_h264/commit/a367db8e136368730ac9f9ec9810e1fb98f978bd).
 
 Performance update: `decode/inter_prediction.tg` (fused sliding-window luma interpolation) and `decode/deblock.tg` (P_Skip inner edges) carry the tigr_h264 performance commits ed397a4 and 6878c66. [tigr_h264 fdaedf6](https://github.com/conkiubebong/tigr_h264/commit/fdaedf651ef852d66f5164cbc081bf15dfaa3c10) raises the progressive decoder resource limits to support 4K and initializes frame storage in bulk.
+
+DMIV stores each 8-bit reference sample in one byte. The decoder owns a single
+allocation for the three plane pools and byte-sized interpolation scratch and
+rebuilds its plane addresses when the sequence changes. Residuals, signed
+intermediate filter values and motion vectors retain their integer precision.

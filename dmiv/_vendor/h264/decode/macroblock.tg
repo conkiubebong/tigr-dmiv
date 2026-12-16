@@ -5,6 +5,7 @@
 # motion vector differences, coded_block_pattern, mb_qp_delta, residual
 # parsing with dequantisation, and reconstruction into the current picture.
 
+import mem
 from dmiv._vendor.h264.bitstream.reader import br_ue, br_se, br_te, br_me, br_bit, br_u, br_more_data, br_align, br_bits_left
 from dmiv._vendor.h264.decode.state import H264Decoder, set_error, H264_ERR_BITSTREAM, H264_ERR_MISSING_REF, MB_I4x4, MB_I16x16, MB_IPCM, MB_P, MB_PSKIP
 from dmiv._vendor.h264.entropy.tables import ZIGZAG4, BLK_X, BLK_Y, CHROMA_QP
@@ -283,7 +284,7 @@ def decode_ipcm(d: H264Decoder, mb: int) -> int:
         po = d.cur_y + (d.mb_y * 16 + y) * d.width + d.mb_x * 16
         x = 0
         while x < 16:
-            d.pool_y[po + x] = d.br.data[i]
+            mem.write_u8(d.pool_y + (po + x), d.br.data[i])
             i = i + 1
             x = x + 1
         y = y + 1
@@ -292,7 +293,7 @@ def decode_ipcm(d: H264Decoder, mb: int) -> int:
         po = d.cur_c + (d.mb_y * 8 + y) * d.cwidth + d.mb_x * 8
         x = 0
         while x < 8:
-            d.pool_u[po + x] = d.br.data[i]
+            mem.write_u8(d.pool_u + (po + x), d.br.data[i])
             i = i + 1
             x = x + 1
         y = y + 1
@@ -301,7 +302,7 @@ def decode_ipcm(d: H264Decoder, mb: int) -> int:
         po = d.cur_c + (d.mb_y * 8 + y) * d.cwidth + d.mb_x * 8
         x = 0
         while x < 8:
-            d.pool_v[po + x] = d.br.data[i]
+            mem.write_u8(d.pool_v + (po + x), d.br.data[i])
             i = i + 1
             x = x + 1
         y = y + 1
@@ -624,11 +625,11 @@ def _copy_zero_skip_row(d: H264Decoder, slot: int, first: int, count: int) -> No
     c_target: int = d.cur_c + c_offset
     for y in range(16):
         offset: int = y * y_stride
-        d.pool_y.copy_from(d.pool_y, y_source + offset, y_target + offset, y_width)
+        mem.copy(d.pool_y + y_target + offset, d.pool_y + y_source + offset, y_width)
     for y in range(8):
         offset: int = y * c_stride
-        d.pool_u.copy_from(d.pool_u, c_source + offset, c_target + offset, c_width)
-        d.pool_v.copy_from(d.pool_v, c_source + offset, c_target + offset, c_width)
+        mem.copy(d.pool_u + c_target + offset, d.pool_u + c_source + offset, c_width)
+        mem.copy(d.pool_v + c_target + offset, d.pool_v + c_source + offset, c_width)
 
 
 def _decode_skip_run(d: H264Decoder, first: int, count: int) -> int:

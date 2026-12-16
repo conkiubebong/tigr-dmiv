@@ -9,6 +9,7 @@
 # edges are filtered left to right, then the horizontal edges top to bottom
 # (8.7), luma and chroma independently.
 
+import mem
 from dmiv._vendor.h264.decode.state import H264Decoder, MB_I4x4, MB_I16x16, MB_IPCM, MB_P, MB_PSKIP
 from dmiv._vendor.h264.entropy.tables import DB_ALPHA, DB_BETA, DB_TC0_1, DB_TC0_2, DB_TC0_3, CHROMA_QP
 
@@ -19,21 +20,21 @@ def db_tc0(index_a: int, bs: int) -> int:
         return DB_TC0_2[index_a]
     return DB_TC0_3[index_a]
 
-def db_luma(plane: list[int], q0i: int, step: int, lstep: int, bs: int, alpha: int, beta: int, tc0: int):
+def db_luma(plane: int, q0i: int, step: int, lstep: int, bs: int, alpha: int, beta: int, tc0: int):
     """Filter four luma lines across one edge segment. q0i is the index of
     q0 on the first line, `step` the distance between samples across the
     edge, `lstep` the distance between lines."""
     n = 0
     while n < 4:
         i = q0i + n * lstep
-        p0 = plane[i - step]
-        q0 = plane[i]
+        p0 = mem.read_u8(plane + (i - step))
+        q0 = mem.read_u8(plane + i)
         dpq = p0 - q0
         if dpq < 0:
             dpq = 0 - dpq
         if dpq < alpha:
-            p1 = plane[i - 2 * step]
-            q1 = plane[i + step]
+            p1 = mem.read_u8(plane + (i - 2 * step))
+            q1 = mem.read_u8(plane + (i + step))
             d1 = p1 - p0
             if d1 < 0:
                 d1 = 0 - d1
@@ -41,8 +42,8 @@ def db_luma(plane: list[int], q0i: int, step: int, lstep: int, bs: int, alpha: i
             if d2 < 0:
                 d2 = 0 - d2
             if d1 < beta and d2 < beta:
-                p2 = plane[i - 3 * step]
-                q2 = plane[i + 2 * step]
+                p2 = mem.read_u8(plane + (i - 3 * step))
+                q2 = mem.read_u8(plane + (i + 2 * step))
                 ap = p2 - p0
                 if ap < 0:
                     ap = 0 - ap
@@ -65,58 +66,58 @@ def db_luma(plane: list[int], q0i: int, step: int, lstep: int, bs: int, alpha: i
                         v = 0
                     elif v > 255:
                         v = 255
-                    plane[i - step] = v
+                    mem.write_u8(plane + (i - step), v)
                     v = q0 - delta
                     if v < 0:
                         v = 0
                     elif v > 255:
                         v = 255
-                    plane[i] = v
+                    mem.write_u8(plane + i, v)
                     if ap < beta:
                         dl = (p2 + ((p0 + q0 + 1) >> 1) - (p1 << 1)) >> 1
                         if dl < 0 - tc0:
                             dl = 0 - tc0
                         elif dl > tc0:
                             dl = tc0
-                        plane[i - 2 * step] = p1 + dl
+                        mem.write_u8(plane + (i - 2 * step), p1 + dl)
                     if aq < beta:
                         dl = (q2 + ((p0 + q0 + 1) >> 1) - (q1 << 1)) >> 1
                         if dl < 0 - tc0:
                             dl = 0 - tc0
                         elif dl > tc0:
                             dl = tc0
-                        plane[i + step] = q1 + dl
+                        mem.write_u8(plane + (i + step), q1 + dl)
                 else:
                     small = dpq < ((alpha >> 2) + 2)
                     if ap < beta and small:
-                        p3 = plane[i - 4 * step]
-                        plane[i - step] = (p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3
-                        plane[i - 2 * step] = (p2 + p1 + p0 + q0 + 2) >> 2
-                        plane[i - 3 * step] = (2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3
+                        p3 = mem.read_u8(plane + (i - 4 * step))
+                        mem.write_u8(plane + (i - step), (p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3)
+                        mem.write_u8(plane + (i - 2 * step), (p2 + p1 + p0 + q0 + 2) >> 2)
+                        mem.write_u8(plane + (i - 3 * step), (2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3)
                     else:
-                        plane[i - step] = (2 * p1 + p0 + q1 + 2) >> 2
+                        mem.write_u8(plane + (i - step), (2 * p1 + p0 + q1 + 2) >> 2)
                     if aq < beta and small:
-                        q3 = plane[i + 3 * step]
-                        plane[i] = (p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3
-                        plane[i + step] = (p0 + q0 + q1 + q2 + 2) >> 2
-                        plane[i + 2 * step] = (2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3
+                        q3 = mem.read_u8(plane + (i + 3 * step))
+                        mem.write_u8(plane + i, (p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3)
+                        mem.write_u8(plane + (i + step), (p0 + q0 + q1 + q2 + 2) >> 2)
+                        mem.write_u8(plane + (i + 2 * step), (2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3)
                     else:
-                        plane[i] = (2 * q1 + q0 + p1 + 2) >> 2
+                        mem.write_u8(plane + i, (2 * q1 + q0 + p1 + 2) >> 2)
         n = n + 1
 
-def db_chroma(plane: list[int], q0i: int, step: int, lstep: int, bs: int, alpha: int, beta: int, tc0: int):
+def db_chroma(plane: int, q0i: int, step: int, lstep: int, bs: int, alpha: int, beta: int, tc0: int):
     """Filter two chroma lines across one edge segment."""
     n = 0
     while n < 2:
         i = q0i + n * lstep
-        p0 = plane[i - step]
-        q0 = plane[i]
+        p0 = mem.read_u8(plane + (i - step))
+        q0 = mem.read_u8(plane + i)
         dpq = p0 - q0
         if dpq < 0:
             dpq = 0 - dpq
         if dpq < alpha:
-            p1 = plane[i - 2 * step]
-            q1 = plane[i + step]
+            p1 = mem.read_u8(plane + (i - 2 * step))
+            q1 = mem.read_u8(plane + (i + step))
             d1 = p1 - p0
             if d1 < 0:
                 d1 = 0 - d1
@@ -136,16 +137,16 @@ def db_chroma(plane: list[int], q0i: int, step: int, lstep: int, bs: int, alpha:
                         v = 0
                     elif v > 255:
                         v = 255
-                    plane[i - step] = v
+                    mem.write_u8(plane + (i - step), v)
                     v = q0 - delta
                     if v < 0:
                         v = 0
                     elif v > 255:
                         v = 255
-                    plane[i] = v
+                    mem.write_u8(plane + i, v)
                 else:
-                    plane[i - step] = (2 * p1 + p0 + q1 + 2) >> 2
-                    plane[i] = (2 * q1 + q0 + p1 + 2) >> 2
+                    mem.write_u8(plane + (i - step), (2 * p1 + p0 + q1 + 2) >> 2)
+                    mem.write_u8(plane + i, (2 * q1 + q0 + p1 + 2) >> 2)
         n = n + 1
 
 def clip51(v: int) -> int:

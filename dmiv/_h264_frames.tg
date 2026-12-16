@@ -16,12 +16,17 @@ def _validate_y4m_rate(numerator: int, denominator: int) -> None:
         raise ValueError("Y4M requires positive 32-bit frame-rate terms")
 
 
-def _frame_plane(pool: list[int], start: int, stride: int, width: int, height: int, sink: _Y4mSink) -> None:
+def _frame_plane(plane: int, start: int, stride: int, rows: int, width: int, height: int,
+                 sink: _Y4mSink) -> None:
+    if (stride <= 0 or start < 0 or width <= 0 or height <= 0 or
+            start % stride + width > stride or start // stride + height > rows):
+        raise ValueError("H.264 cropped region is outside its picture plane")
+    first: int = plane + start
     if width == stride:
-        sink.append(pool, start, width * height)
+        sink.append_memory(first, width * height)
         return
     for y in range(height):
-        sink.append(pool, start + y * stride, width)
+        sink.append_memory(first + y * stride, width)
 
 
 class _H264Frames:
@@ -59,13 +64,15 @@ class _H264Frames:
             sink.reserve(sink.used + self.expected * frame_bytes)
             self.expected = 0
         sink.line("FRAME\n")
-        luma: int = d.out_slot * d.ysize + d.crop_t * d.width + d.crop_l
-        chroma: int = d.out_slot * d.csize + (d.crop_t >> 1) * d.cwidth + (d.crop_l >> 1)
+        luma: int = d.crop_t * d.width + d.crop_l
+        chroma: int = (d.crop_t >> 1) * d.cwidth + (d.crop_l >> 1)
+        y_slot: int = d.out_slot * d.ysize
+        c_slot: int = d.out_slot * d.csize
         cw: int = (self.width + 1) >> 1
         ch: int = (self.height + 1) >> 1
-        _frame_plane(d.pool_y, luma, d.width, self.width, self.height, sink)
-        _frame_plane(d.pool_u, chroma, d.cwidth, cw, ch, sink)
-        _frame_plane(d.pool_v, chroma, d.cwidth, cw, ch, sink)
+        _frame_plane(d.pool_y + y_slot, luma, d.width, d.height, self.width, self.height, sink)
+        _frame_plane(d.pool_u + c_slot, chroma, d.cwidth, d.cheight, cw, ch, sink)
+        _frame_plane(d.pool_v + c_slot, chroma, d.cwidth, d.cheight, cw, ch, sink)
 
     def unit(self, source: _MediaInput, data: list[int], start: int, count: int, sink: _Y4mSink) -> None:
         if count <= 0 or count > _MAX_NAL_BYTES:

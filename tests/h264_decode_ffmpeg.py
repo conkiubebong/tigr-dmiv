@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 
 CASES = [
     ("annex.h264", 128, 96, 15, 1, None, 15),
+    ("refchange.h264", 128, 96, 15, 1, None, 5),
     ("cropped.mp4", 94, 62, 30000, 1001, 1, 14),
     ("fragments.mp4", 144, 96, 12, 1, 0, 15),
     ("inband.mp4", 128, 96, 19, 1, 0, 13),
@@ -42,7 +43,8 @@ def generate(ffmpeg, root):
             values += ["repeat-headers=1"]
         if name in {"cropped.mp4", "uhd.mp4"}:
             values += ["slices=3"]
-        x264 = ":".join(["bframes=0", "ref=2", "keyint=7", "scenecut=0", "threads=1", *values])
+        refs = "ref=1" if name == "refchange.h264" else "ref=2"
+        x264 = ":".join(["bframes=0", refs, "keyint=7", "scenecut=0", "threads=1", *values])
         execute(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", *testsrc, *outputs,
                 "-frames:v", str(frames), "-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p",
                 "-x264-params", x264, *tags, *container, path)
@@ -107,6 +109,14 @@ def check(dmiv, root, exclusive):
         execute(dmiv, "h264-decode", repeated, flushed, "15", "1")
         check_y4m(flushed, expected * 4, 128, 96, 15, 1)
         assert flushed.stat().st_size > PAGE
+        # Changing the reference-frame count at an IDR replaces the plane allocation.
+        alternate = root / "refchange.h264"
+        reconfigured = work / "reconfigured.h264"
+        reconfigured.write_bytes(source.read_bytes() + alternate.read_bytes() + source.read_bytes())
+        reconfigured_output = work / "reconfigured.y4m"
+        execute(dmiv, "h264-decode", reconfigured, reconfigured_output, "15", "1")
+        alternate_yuv = alternate.with_suffix(".yuv").read_bytes()
+        check_y4m(reconfigured_output, expected + alternate_yuv + expected, 128, 96, 15, 1)
         if exclusive:
             # Eight 4K frames exceed the 64 MiB budget of the buffered entry point.
             long_uhd = work / "uhd-large.h264"

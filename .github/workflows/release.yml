@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  TIGR_REVISION: 2578d173d6235d390bf06f7117e1c1eb26ef6cc1
+  TIGR_REVISION: c5e17c30ce1b4cf629f0252b64c682ca1072b8b8
 
 jobs:
   build:
@@ -95,7 +95,7 @@ jobs:
           $compiler = Join-Path $stdlib 'daomai.exe'
           Push-Location $consumer
           try {
-            foreach ($check in ('probe', 'matroska_api', 'mpegts_api', 'hls_api', 'remux_mp4_api', 'y4m_transition_api', 'wav_transition_api', 'raw_mkv_api', 'flac_encode_api')) {
+            foreach ($check in ('probe', 'matroska_api', 'mpegts_api', 'hls_api', 'remux_mp4_api', 'y4m_transition_api', 'wav_transition_api', 'raw_mkv_api', 'flac_encode_api', 'h264_frame_store')) {
               & $compiler run --strict --path $stdlib "$check.tg"
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
@@ -149,6 +149,8 @@ jobs:
             & $compiler build "$consumer/probe.tg" --release --strict --path $modules --path $stdlib --target $target -o (Join-Path $probeRoot.FullName $probe)
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & $compiler build "$consumer/ms_adpcm_api.tg" --release --strict --path $modules --path $stdlib --target $target -o (Join-Path $probeRoot.FullName "ms-$probe")
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $compiler build "$consumer/h264_frame_store.tg" --release --strict --path $modules --path $stdlib --target $target -o (Join-Path $probeRoot.FullName "frames-$probe")
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           python packaging/bundle.py build dist bundles --source $env:GITHUB_SHA --compiler $env:TIGR_REVISION
@@ -208,14 +210,17 @@ jobs:
           executable="$portable/dmiv"
           probe="$PWD/module/probes/$TARGET"
           ms_probe="$PWD/module/probes/ms-$TARGET"
+          frame_probe="$PWD/module/probes/frames-$TARGET"
           if [[ "$TARGET" == windows-x64 ]]; then
             executable="$executable.exe"
             probe="$probe.exe"
             ms_probe="$ms_probe.exe"
+            frame_probe="$frame_probe.exe"
           fi
-          chmod +x "$probe" "$ms_probe"
+          chmod +x "$probe" "$ms_probe" "$frame_probe"
           "$probe"
           "$ms_probe" 1000
+          "$frame_probe" 256
           if [[ "$TARGET" == macos-* ]]; then
             test "$(lipo -archs "$executable")" = "$(uname -m)"
             codesign --verify --strict "$executable"

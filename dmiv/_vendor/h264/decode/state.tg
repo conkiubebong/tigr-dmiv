@@ -268,9 +268,12 @@ class H264Decoder:
     crop_t: int
     crop_b: int
     # --- frame store ------------------------------------------------------
-    pool_y: list[int]
-    pool_u: list[int]
-    pool_v: list[int]
+    # Owns the packed planes and scratch. The addresses below are valid only
+    # between alloc_sequence and replacement or release of frame_store.
+    frame_store: list[int]
+    pool_y: int
+    pool_u: int
+    pool_v: int
     slot_state: list[int]
     slot_frame_num: list[int]
     slot_pic_num: list[int]
@@ -335,8 +338,8 @@ class H264Decoder:
     blk_nz: list[int]           # per block: 0 = no residual, 1 = DC only, 2 = general
     i4mode: list[int]
     edge: list[int]
-    patch: list[int]
-    ta: list[int]
+    patch: int
+    ta: int
     tb: list[int]
     tm: list[int]               # intermediate rows of the centre half-sample filter
     dc: list[int]               # DC levels: 0..15 luma, 16..19 Cb, 20..23 Cr
@@ -411,9 +414,10 @@ class H264Decoder:
         self.crop_r = 0
         self.crop_t = 0
         self.crop_b = 0
-        self.pool_y = []
-        self.pool_u = []
-        self.pool_v = []
+        self.frame_store = []
+        self.pool_y = 0
+        self.pool_u = 0
+        self.pool_v = 0
         self.slot_state = []
         self.slot_frame_num = []
         self.slot_pic_num = []
@@ -473,8 +477,8 @@ class H264Decoder:
         self.blk_nz = []
         self.i4mode = []
         self.edge = []
-        self.patch = []
-        self.ta = []
+        self.patch = 0
+        self.ta = 0
         self.tb = []
         self.tm = []
         self.dc = []

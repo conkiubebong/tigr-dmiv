@@ -26,6 +26,7 @@
 # up to the next IDR picture is refused with H264_ERR_MISSING_REF, so a
 # damaged or unsupported stream never yields a wrong picture.
 
+import mem
 from dmiv._vendor.h264.bitstream.reader import br_load_bytes, nal_unit_type, nal_ref_idc, nal_forbidden_bit
 from dmiv._vendor.h264.decode.state import H264Decoder, set_error, set_unsupported, fill_zeros, fill_value, H264_OK, H264_PICTURE, H264_ERR_BITSTREAM, H264_ERR_UNSUPPORTED, H264_ERR_MISSING_REF, H264_ERR_INCOMPLETE, UNSUP_ASO, UNSUP_DATA_PARTITIONING, UNSUP_LONG_TERM, UNSUP_FRAME_GAP, SLOT_FREE, SLOT_SHORT, SPS_STRIDE, PPS_STRIDE, MAX_SPS, MAX_PPS
 from dmiv._vendor.h264.entropy.tables import NORM_ADJUST, POS_CLASS
@@ -62,10 +63,6 @@ def h264_init(d: H264Decoder):
     fill_zeros(d.i4mode, 16)
     d.edge = []
     fill_zeros(d.edge, 13)
-    d.patch = []
-    fill_zeros(d.patch, 441)
-    d.ta = []
-    fill_zeros(d.ta, 256)
     d.tb = []
     fill_zeros(d.tb, 256)
     d.tm = []
@@ -101,12 +98,20 @@ def alloc_sequence(d: H264Decoder, nslots: int):
     d.b4w = d.mbw * 4
     d.b2w = d.mbw * 2
     d.nslots = nslots
-    d.pool_y = []
-    d.pool_y.resize(nslots * d.ysize)
-    d.pool_u = []
-    d.pool_u.resize(nslots * d.csize)
-    d.pool_v = []
-    d.pool_v.resize(nslots * d.csize)
+    luma_bytes: int = nslots * d.ysize
+    chroma_bytes: int = nslots * d.csize
+    picture_bytes: int = luma_bytes + 2 * chroma_bytes
+    patch_bytes: int = 21 * 21
+    half_sample_bytes: int = 16 * 16
+    # The owning word list is resized before taking addresses. Each stored
+    # sample occupies one byte, and the trailing scratch spans share its lifetime.
+    d.frame_store = []
+    d.frame_store.resize((picture_bytes + patch_bytes + half_sample_bytes + 7) // 8)
+    d.pool_y = mem.address_of(d.frame_store)
+    d.pool_u = d.pool_y + luma_bytes
+    d.pool_v = d.pool_u + chroma_bytes
+    d.patch = d.pool_y + picture_bytes
+    d.ta = d.patch + patch_bytes
     d.slot_state = []
     fill_zeros(d.slot_state, nslots)
     d.slot_frame_num = []
@@ -572,9 +577,12 @@ def h264_release_frames(d: H264Decoder) -> None:
     d.out_width = 0
     d.out_height = 0
     d.nslots = 0
-    d.pool_y = []
-    d.pool_u = []
-    d.pool_v = []
+    d.frame_store = []
+    d.pool_y = 0
+    d.pool_u = 0
+    d.pool_v = 0
+    d.patch = 0
+    d.ta = 0
     d.slot_state = []
     d.slot_frame_num = []
     d.slot_pic_num = []

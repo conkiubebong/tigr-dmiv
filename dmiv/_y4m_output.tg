@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
 from ._media_input import _MediaInput
 
 _MAX_BUFFERED_Y4M_BYTES: int = 67108864
@@ -23,22 +24,35 @@ class _Y4mSink:
         self.defer_budget = defer_budget
         self.over_budget = False
 
-    def append(self, octets: list[int], start: int, count: int) -> None:
+    def _begin_append(self, count: int) -> int:
         at: int = self.used
         if count > self.limit - at:
             if self.defer_budget:
                 self.over_budget = True
-                return
+                return -1
             raise ValueError(self.limit_error)
         if self.over_budget:
-            return
+            return -1
         output: list[int] = self.storage[0]
         needed: int = at + count
         if needed > len(output):
             growth: int = len(output) + len(output) // 2
             output.resize(max(needed, min(self.limit, max(4096, growth))))
-        output.copy_from(octets, start, at, count)
-        self.used = needed
+        return at
+
+    def append(self, octets: list[int], start: int, count: int) -> None:
+        at: int = self._begin_append(count)
+        if at >= 0:
+            self.storage[0].copy_from(octets, start, at, count)
+            self.used = at + count
+
+    def append_memory(self, source: int, count: int) -> None:
+        at: int = self._begin_append(count)
+        if at >= 0:
+            output: list[int] = self.storage[0]
+            for i in range(count):
+                output[at + i] = mem.read_u8(source + i)
+            self.used = at + count
 
     def reserve(self, total: int) -> None:
         """Size the buffer once for an expected output of `total` octets (never
