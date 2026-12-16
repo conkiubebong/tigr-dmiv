@@ -266,6 +266,22 @@ jobs:
               python "$tests/bmp_smoke.py" "$executable"
               ;;
           esac
+      - name: Compare portable H.264 output with FFmpeg
+        if: matrix.target != 'linux-x64'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          python -m pip install --no-deps imageio-ffmpeg==0.6.0
+          ffmpeg="$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')"
+          executable="$RUNNER_TEMP/DMIV ảnh $TARGET/dmiv"
+          if [[ "$TARGET" == windows-x64 ]]; then
+            python tests/h264_decode_ffmpeg.py run "$executable.exe" "$ffmpeg" --exclusive
+          else
+            python tests/h264_decode_ffmpeg.py run "$executable" "$ffmpeg"
+          fi
+
       - name: Compare media containers and images with independent tools
         if: matrix.target == 'linux-x64'
         shell: bash
