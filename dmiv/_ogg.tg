@@ -12,16 +12,16 @@ _OGG_WORD: int = 0xffffffff
 
 
 def _ogg_crc_table() -> list[int]:
-    """Non-reflected Ogg polynomial, expanded for slicing by four."""
+    """Non-reflected Ogg polynomial, expanded for slicing by eight."""
     table: list[int] = []
-    table.resize(1024)
+    table.resize(2048)
     for i in range(256):
         crc: int = i << 24
         for bit in range(8):
             polynomial: int = 0x04c11db7 if crc & 0x80000000 else 0
             crc = ((crc << 1) & _OGG_WORD) ^ polynomial
         table[i] = crc
-    for row in range(1, 4):
+    for row in range(1, 8):
         for i in range(256):
             crc2: int = table[(row - 1) * 256 + i]
             table[row * 256 + i] = ((crc2 << 8) & _OGG_WORD) ^ table[crc2 >> 24]
@@ -30,13 +30,18 @@ def _ogg_crc_table() -> list[int]:
 
 def _ogg_crc_native(table: list[int], crc: int, address: int, count: int) -> int:
     end: int = address + count
-    while end - address >= 4:
-        word: int = mem.read_u32(address)
-        crc = (table[768 + ((word & 255) ^ (crc >> 24))]
-               ^ table[512 + (((word >> 8) ^ (crc >> 16)) & 255)]
-               ^ table[256 + (((word >> 16) ^ (crc >> 8)) & 255)]
-               ^ table[((word >> 24) ^ crc) & 255])
-        address += 4
+    while end - address >= 8:
+        first: int = mem.read_u32(address)
+        second: int = mem.read_u32(address + 4)
+        crc = (table[1792 + ((first & 255) ^ (crc >> 24))]
+               ^ table[1536 + (((first >> 8) ^ (crc >> 16)) & 255)]
+               ^ table[1280 + (((first >> 16) ^ (crc >> 8)) & 255)]
+               ^ table[1024 + (((first >> 24) ^ crc) & 255)]
+               ^ table[768 + (second & 255)]
+               ^ table[512 + ((second >> 8) & 255)]
+               ^ table[256 + ((second >> 16) & 255)]
+               ^ table[second >> 24])
+        address += 8
     while address < end:
         value: int = mem.read_u8(address)
         crc = ((crc << 8) & _OGG_WORD) ^ table[value ^ (crc >> 24)]
