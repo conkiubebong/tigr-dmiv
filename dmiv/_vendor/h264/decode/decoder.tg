@@ -45,7 +45,7 @@ def h264_init(d: H264Decoder):
     d.residual.coef = []
     fill_zeros(d.residual.coef, 384)
     d.residual.blk = []
-    fill_zeros(d.residual.blk, 16)
+    fill_zeros(d.residual.blk, 64)
     d.residual.lvl = []
     fill_zeros(d.residual.lvl, 16)
     d.residual.blk_nz = []
@@ -53,7 +53,7 @@ def h264_init(d: H264Decoder):
     d.residual.i4mode = []
     fill_zeros(d.residual.i4mode, 16)
     d.residual.edge = []
-    fill_zeros(d.residual.edge, 13)
+    fill_zeros(d.residual.edge, 47)
     d.scratch.tb = []
     fill_zeros(d.scratch.tb, 256)
     d.scratch.tm = []
@@ -122,6 +122,7 @@ def alloc_sequence(d: H264Decoder, nslots: int):
     fill_value(d.blocks.mb_slice, total, -1)
     d.blocks.mb_qp = []
     d.blocks.mb_qp.resize(total)
+    d.blocks.mb_tx8.resize(total)
     n4 = total * 16
     d.blocks.neighbours.nz_y = []
     d.blocks.neighbours.nz_y.resize(n4)
@@ -226,6 +227,7 @@ def start_picture(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
     while i < total:
         d.blocks.mb_slice[i] = -1
         d.blocks.mb_kind[i] = 0
+        d.blocks.mb_tx8[i] = 0
         i = i + 1
     d.cursor.pic_active = 1
     return 0
@@ -425,6 +427,7 @@ def h264_release_frames(d: H264Decoder) -> None:
     d.blocks.mb_kind = []
     d.blocks.mb_slice = []
     d.blocks.mb_qp = []
+    d.blocks.mb_tx8 = []
     d.blocks.neighbours.nz_y = []
     d.blocks.neighbours.ipm = []
     d.blocks.neighbours.motion = []

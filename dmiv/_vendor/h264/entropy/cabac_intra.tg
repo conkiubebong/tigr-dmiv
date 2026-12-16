@@ -168,3 +168,45 @@ def cabac_coefficients(c: Cabac, r: BitReader, out: list[int], category: int, co
     if r.err != 0:
         return -1
     return eq1 + gt1
+
+
+# Frame scan context increments for significant and last-significant 8x8 luma.
+_SIG_OFFSET8: list[int] = [
+    0, 1, 2, 3, 4, 5, 5, 4, 4, 3, 3, 4, 4, 4, 5, 5,
+    4, 4, 4, 4, 3, 3, 6, 7, 7, 7, 8, 9, 10, 9, 8, 7,
+    7, 6, 11, 12, 13, 11, 6, 7, 8, 9, 14, 10, 9, 8, 6, 11,
+    12, 13, 11, 6, 9, 14, 10, 9, 11, 12, 13, 11, 14, 10, 12,
+]
+_LAST_OFFSET8: list[int] = [
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4,
+    5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 8, 8, 8,
+]
+
+def cabac_coefficients8(c: Cabac, r: BitReader, out: list[int]) -> int:
+    """Decode a coded 8x8 luma block. Its coded-block flag is implied for 4:2:0."""
+    pos = 0
+    while pos < 63:
+        significant = cabac_bin(c, r, 402 + _SIG_OFFSET8[pos])
+        out[pos] = significant
+        if significant != 0 and cabac_bin(c, r, 417 + _LAST_OFFSET8[pos]) != 0:
+            break
+        pos += 1
+    out[pos] = 1
+    for i in range(pos + 1, 64):
+        out[i] = 0
+    eq1 = 0
+    gt1 = 0
+    while pos >= 0:
+        if out[pos] != 0:
+            level = _coefficient_abs(c, r, 426, eq1, gt1, 4)
+            if level == 1:
+                eq1 += 1
+            else:
+                gt1 += 1
+            if cabac_bypass(c, r) != 0:
+                level = 0 - level
+            out[pos] = level
+        pos -= 1
+    return -1 if r.err != 0 else eq1 + gt1

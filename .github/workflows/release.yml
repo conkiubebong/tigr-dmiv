@@ -101,6 +101,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B tests/h264_b_vectors.py $consumer
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B tests/h264_transform8_vectors.py $consumer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $stdlib = Join-Path $env:RUNNER_TEMP 'daomai-package'
           $compiler = Join-Path $stdlib 'daomai.exe'
           Push-Location $consumer

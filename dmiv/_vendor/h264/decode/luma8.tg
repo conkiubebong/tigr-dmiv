@@ -1,0 +1,253 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Frame luma 8x8 reconstruction (H.264 sections 8.3 and 8.5)."""
+
+import mem
+
+# Frame scan in 8x8 raster indices. CAVLC uses four interleaved subsequences.
+ZIGZAG8: list[int] = [
+    0, 1, 8, 16, 9, 2, 3, 10,
+    17, 24, 32, 25, 18, 11, 4, 5,
+    12, 19, 26, 33, 40, 48, 41, 34,
+    27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36,
+    29, 22, 15, 23, 30, 37, 44, 51,
+    58, 59, 52, 45, 38, 31, 39, 46,
+    53, 60, 61, 54, 47, 55, 62, 63,
+]
+
+# The six normalization classes repeat every four rows and columns.
+NORM_CLASS8: list[int] = [
+    0, 3, 4, 3,
+    3, 1, 5, 1,
+    4, 5, 2, 5,
+    3, 1, 5, 1,
+]
+NORM_ADJUST8: list[int] = [
+    20, 18, 32, 19, 25, 24,
+    22, 19, 35, 21, 28, 26,
+    26, 23, 42, 24, 33, 31,
+    28, 25, 45, 26, 35, 33,
+    32, 28, 51, 30, 40, 38,
+    36, 32, 58, 34, 46, 43,
+]
+
+
+def _transform8(coefficients: list[int], offset: int, step: int) -> None:
+    x0 = coefficients[offset]
+    x1 = coefficients[offset + step]
+    x2 = coefficients[offset + 2 * step]
+    x3 = coefficients[offset + 3 * step]
+    x4 = coefficients[offset + 4 * step]
+    x5 = coefficients[offset + 5 * step]
+    x6 = coefficients[offset + 6 * step]
+    x7 = coefficients[offset + 7 * step]
+
+    even_sum = x0 + x4
+    even_diff = x0 - x4
+    even_low = (x2 >> 1) - x6
+    even_high = x2 + (x6 >> 1)
+    even0 = even_sum + even_high
+    even1 = even_diff + even_low
+    even2 = even_diff - even_low
+    even3 = even_sum - even_high
+
+    odd_low = x5 - x3 - x7 - (x7 >> 1)
+    odd_mid = x1 + x7 - x3 - (x3 >> 1)
+    odd_high = x5 + x7 - x1 + (x5 >> 1)
+    odd_sum = x1 + x3 + x5 + (x1 >> 1)
+    odd0 = odd_sum - (odd_low >> 2)
+    odd1 = (odd_mid >> 2) - odd_high
+    odd2 = odd_mid + (odd_high >> 2)
+    odd3 = odd_low + (odd_sum >> 2)
+
+    coefficients[offset] = even0 + odd0
+    coefficients[offset + step] = even1 + odd1
+    coefficients[offset + 2 * step] = even2 + odd2
+    coefficients[offset + 3 * step] = even3 + odd3
+    coefficients[offset + 4 * step] = even3 - odd3
+    coefficients[offset + 5 * step] = even2 - odd2
+    coefficients[offset + 6 * step] = even1 - odd1
+    coefficients[offset + 7 * step] = even0 - odd0
+
+
+def idct8x8_add(coefficients: list[int], offset: int, plane: int, target: int, stride: int) -> None:
+    """Add the inverse transform to the prediction and clear the consumed coefficients."""
+    for y in range(8):
+        _transform8(coefficients, offset + 8 * y, 1)
+    for x in range(8):
+        _transform8(coefficients, offset + x, 8)
+    for y in range(8):
+        for half in range(2):
+            address = plane + target + y * stride + 4 * half
+            predicted = mem.read_u32(address)
+            result = 0
+            for x in range(4):
+                coefficient = offset + y * 8 + 4 * half + x
+                sample = ((predicted >> (8 * x)) & 255) + ((coefficients[coefficient] + 32) >> 6)
+                result |= min(255, max(0, sample)) << (8 * x)
+                coefficients[coefficient] = 0
+            mem.write_u32(address, result)
+
+
+def idct8_dc_add(dc: int, plane: int, target: int, stride: int) -> None:
+    delta = (dc + 32) >> 6
+    if delta == 0:
+        return
+    for y in range(8):
+        for half in range(2):
+            address = plane + target + y * stride + 4 * half
+            predicted = mem.read_u32(address)
+            result = 0
+            for x in range(4):
+                sample = ((predicted >> (8 * x)) & 255) + delta
+                result |= min(255, max(0, sample)) << (8 * x)
+            mem.write_u32(address, result)
+
+
+def _repeat_sample(sample: int) -> int:
+    pair = sample | (sample << 8)
+    return pair | (pair << 16)
+
+
+def _repeat_row(address: int, stride: int, left: int, right: int) -> None:
+    for y in range(8):
+        mem.write_u32(address + y * stride, left)
+        mem.write_u32(address + y * stride + 4, right)
+
+
+def _filter_reference(edge: list[int], start: int, end: int, before: int, after: int) -> None:
+    # Preserve the previous unfiltered sample while updating the line in place.
+    last = before
+    for index in range(start, end):
+        here = edge[index]
+        next_sample = edge[index + 1] if index + 1 < end else after
+        edge[index] = (last + 2 * here + next_sample + 2) >> 2
+        last = here
+
+
+def _vertical_right(edge: list[int], corner: int, direction: int, z: int) -> int:
+    if z >= 0:
+        k = corner + direction * (z >> 1)
+        if (z & 1) == 0:
+            return (edge[k] + edge[k + direction] + 1) >> 1
+        return (edge[k] + 2 * edge[k + direction] + edge[k + 2 * direction] + 2) >> 2
+    k = corner + (z + 1) * direction
+    return (edge[k - direction] + 2 * edge[k] + edge[k + direction] + 2) >> 2
+
+
+def _vertical_left(edge: list[int], start: int, direction: int, limit: int, z: int) -> int:
+    lo = z >> 1
+    a = edge[start + direction * min(limit, lo)]
+    b = edge[start + direction * min(limit, lo + 1)]
+    if (z & 1) == 0:
+        return (a + b + 1) >> 1
+    c = edge[start + direction * min(limit, lo + 2)]
+    return (a + 2 * b + c + 2) >> 2
+
+
+def pred_luma8x8(plane: int, target: int, stride: int, mode: int, has_left: int, has_top: int,
+                has_tl: int, has_tr: int, edge: list[int]) -> int:
+    """Filter neighbours and predict an Intra8x8 luma block."""
+    if (mode == 0 or mode == 3 or mode == 7) and has_top == 0:
+        return -1
+    if (mode == 1 or mode == 8) and has_left == 0:
+        return -1
+    if 4 <= mode and mode <= 6 and (has_top == 0 or has_left == 0 or has_tl == 0):
+        return -1
+
+    # The left line runs toward the corner. The upper line runs away from it.
+    # Slots 0..7 are left[7..0], 8 is the corner, and 9..24 are top[0..15].
+    corner = 128
+    if has_tl != 0:
+        corner = mem.read_u8(plane + target - stride - 1)
+    if has_top != 0:
+        upper = plane + target - stride
+        for x in range(8):
+            edge[9 + x] = mem.read_u8(upper + x)
+        for x in range(8, 16):
+            edge[9 + x] = mem.read_u8(upper + x) if has_tr != 0 else edge[16]
+        first = corner if has_tl != 0 else edge[9]
+        _filter_reference(edge, 9, 25, first, edge[24])
+    if has_left != 0:
+        for y in range(8):
+            edge[7 - y] = mem.read_u8(plane + target + stride * y - 1)
+        last = corner if has_tl != 0 else edge[7]
+        _filter_reference(edge, 0, 8, edge[0], last)
+    if has_tl != 0 and has_left != 0 and has_top != 0:
+        left0 = mem.read_u8(plane + target - 1)
+        top0 = mem.read_u8(plane + target - stride)
+        edge[8] = (left0 + 2 * corner + top0 + 2) >> 2
+
+    address = plane + target
+    if mode == 0:
+        left = 0
+        right = 0
+        for x in range(4):
+            left |= edge[9 + x] << (8 * x)
+            right |= edge[13 + x] << (8 * x)
+        _repeat_row(address, stride, left, right)
+        return 0
+    if mode == 1:
+        for y in range(8):
+            samples = _repeat_sample(edge[7 - y])
+            mem.write_u32(address + y * stride, samples)
+            mem.write_u32(address + y * stride + 4, samples)
+        return 0
+    if mode == 2:
+        dc = 128
+        total = 0
+        for i in range(8):
+            if has_top != 0:
+                total += edge[9 + i]
+            if has_left != 0:
+                total += edge[7 - i]
+        if has_top != 0 and has_left != 0:
+            dc = (total + 8) >> 4
+        elif has_top != 0 or has_left != 0:
+            dc = (total + 4) >> 3
+        samples = _repeat_sample(dc)
+        _repeat_row(address, stride, samples, samples)
+        return 0
+
+    # Samples repeat along each prediction direction. Filter the distinct
+    # positions once, then step through that line when writing each row.
+    first = 25
+    across = 1
+    down = 1
+    if mode == 3:
+        for i in range(15):
+            k = 9 + i
+            edge[25 + i] = (edge[k] + 2 * edge[k + 1] + edge[min(24, k + 2)] + 2) >> 2
+    elif mode == 4:
+        for i in range(15):
+            k = 1 + i
+            edge[25 + i] = (edge[k - 1] + 2 * edge[k] + edge[k + 1] + 2) >> 2
+        first += 7
+        down = -1
+    elif mode == 5 or mode == 6:
+        direction = 1 if mode == 5 else -1
+        for i in range(22):
+            edge[25 + i] = _vertical_right(edge, 8, direction, i - 7)
+        first += 7
+        across = 2 if mode == 5 else -1
+        down = -1 if mode == 5 else 2
+    elif mode == 7:
+        for i in range(22):
+            edge[25 + i] = _vertical_left(edge, 9, 1, 15, i)
+        across = 2
+    else:
+        for i in range(22):
+            edge[25 + i] = _vertical_left(edge, 7, -1, 7, i)
+        down = 2
+
+    for y in range(8):
+        left = 0
+        right = 0
+        index = first + y * down
+        for x in range(4):
+            left |= edge[index] << (8 * x)
+            right |= edge[index + 4 * across] << (8 * x)
+            index += across
+        mem.write_u32(address + y * stride, left)
+        mem.write_u32(address + y * stride + 4, right)
+    return 0

@@ -43,7 +43,7 @@ new output epoch. IDR pictures honor the flag to discard prior pending output.
 
 B slices build two lists from picture order count and apply each list's
 modifications independently. Direct prediction retains one preferred motion
-record per 4×4 block for reference pictures. A picture identity resolves
+record per 4Ã—4 block for reference pictures. A picture identity resolves
 co-located references after the frame store has reused a slot. The same
 interpolation serves P prediction and both B lists. Each slice precomputes
 implicit weights and the temporal direct mapping for its active references.
@@ -52,3 +52,12 @@ of sample scratch, with rounded averaging four samples at a time when the
 weights are equal and have no offset. Deblocking matches reference pictures and
 their vectors in either list order.
 [ITU-T H.264 clauses 8.2.4, 8.4 and 8.7](https://www.itu.int/rec/T-REC-H.264-202408-I/en)
+
+Progressive High Profile uses flat 8x8 luma scaling. Intra8x8 filters its
+reference lines before predicting. Directional rows reuse the samples shared
+along the same prediction direction. CAVLC combines four interleaved 4x4
+coefficient lists per 8x8 transform, while CABAC reads the single 64-position
+block. The inverse transform reuses the luma coefficient workspace. In-loop
+deblocking skips luma edges inside an 8x8 transform and retains each CAVLC
+count for the neighbouring nC syntax.
+[ITU-T H.264](https://www.itu.int/rec/T-REC-H.264-202408-I/en)

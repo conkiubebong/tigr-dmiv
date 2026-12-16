@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 """Compare the DMIV H.264 decoder's output planes with software FFmpeg."""
 import argparse
+import re
 from pathlib import Path
 from subprocess import PIPE, Popen, run
 from tempfile import TemporaryDirectory
@@ -10,6 +11,7 @@ from h264_cabac_vectors import pcm_pair, skip_pair, vectors as cabac_vectors
 from h264_motion_vectors import overlong_golomb, vectors as motion_vectors
 from h264_reference_vectors import valid_vectors, invalid_vectors
 from h264_reorder_vectors import invalid_buffering, vectors as reorder_vectors
+from h264_transform8_vectors import transform8_vectors
 from h264_weight_vectors import HEIGHT, WIDTH, vectors
 
 CASES = [
@@ -153,6 +155,26 @@ def generate(ffmpeg, root):
                 "-bsf:v", "h264_mp4toannexb", "-f", "h264", target.with_suffix(".h264"))
         execute(ffmpeg, "-nostdin", "-v", "error", "-xerror", "-y", "-threads", "1", "-i", target,
                 "-threads:v", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", target.with_suffix(".yuv"))
+    for cabac in (0, 1):
+        target = root / f"high-tx8-{cabac}.mp4"
+        encoded = execute(ffmpeg, "-nostdin", "-v", "info", "-y", "-f", "lavfi", "-i",
+                          "testsrc2=size=190x110:rate=24", "-frames:v", "19", "-c:v", "libx264",
+                          "-profile:v", "high", "-pix_fmt", "yuv420p", "-threads", "1", "-x264-params",
+                          f"cabac={cabac}:cabac-idc=2:8x8dct=1:bframes=2:b-adapt=0:b-pyramid=normal"
+                          ":keyint=9:scenecut=0:ref=3", target)
+        percentages = re.search(rb"8x8 transform intra:(\d+(?:\.\d+)?)% inter:(\d+(?:\.\d+)?)%",
+                                encoded.stderr)
+        assert percentages and all(float(value) > 0 for value in percentages.groups()), target
+        execute(ffmpeg, "-nostdin", "-v", "error", "-y", "-i", target, "-c:v", "copy",
+                "-bsf:v", "h264_mp4toannexb", "-f", "h264", target.with_suffix(".h264"))
+        execute(ffmpeg, "-nostdin", "-v", "error", "-xerror", "-y", "-threads", "1", "-i", target,
+                "-threads:v", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", target.with_suffix(".yuv"))
+    for name, encoded, expected in transform8_vectors():
+        source = root / f"{name}.h264"
+        source.write_bytes(encoded)
+        raw = execute(ffmpeg, "-nostdin", "-v", "error", "-xerror", "-i", source, "-threads:v", "1",
+                      "-pix_fmt", "yuv420p", "-f", "rawvideo", "-").stdout
+        assert raw == expected, source
     assert b"moof" in (root / "fragments.mp4").read_bytes()
     assert b"avc3" in (root / "inband.mp4").read_bytes()
     execute(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", root / "uhd.mp4",
@@ -280,6 +302,21 @@ def check(dmiv, root, exclusive):
             b_output = work / f"{name}-avc.y4m"
             execute(dmiv, "avc-decode", root / f"{name}.mp4", "0", b_output, "12", "1")
             check_y4m(b_output, b_expected, 128, 96, 12, 1)
+        for cabac in (0, 1):
+            name = f"high-tx8-{cabac}"
+            expected8 = (root / f"{name}.yuv").read_bytes()
+            assert len(expected8) == 19 * 190 * 110 * 3 // 2
+            for command, inputs, suffix in (
+                ("h264-decode", (root / f"{name}.h264",), "annex"),
+                ("avc-decode", (root / f"{name}.mp4", "0"), "avc"),
+            ):
+                output8 = work / f"{name}-{suffix}.y4m"
+                execute(dmiv, command, *inputs, output8, "24", "1")
+                check_y4m(output8, expected8, 190, 110, 24, 1)
+        for name, _, expected8 in transform8_vectors():
+            output8 = work / f"{name}.y4m"
+            execute(dmiv, "h264-decode", root / f"{name}.h264", output8, "30", "1")
+            check_y4m(output8, expected8, 16, 16, 30, 1)
         bad_init = work / "b-cabac-invalid-idc.h264"
         bad_init.write_bytes(cabac_b_skip(3)[0])
         expect_failure(dmiv, ["h264-decode", bad_init, failed, "24", "1"], failed,

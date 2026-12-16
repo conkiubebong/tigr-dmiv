@@ -35,7 +35,6 @@ UNSUP_INTERLACE: int = 2        # frame_mbs_only_flag = 0 (field pictures / MBAF
 UNSUP_FMO: int = 3              # num_slice_groups_minus1 > 0
 UNSUP_ASO: int = 4              # slices not in raster order / repeated macroblocks
 UNSUP_SP_SI: int = 6            # slice_type SP or SI
-UNSUP_TRANSFORM_8X8: int = 7    # transform_8x8_mode_flag = 1
 UNSUP_SCALING_MATRIX: int = 8   # seq/pic scaling matrix present
 UNSUP_CHROMA_FORMAT: int = 9    # chroma_format_idc != 1
 UNSUP_BIT_DEPTH: int = 10       # bit depth != 8
@@ -375,6 +374,7 @@ class _MacroblockTables:
     mb_kind: list[int]
     mb_slice: list[int]
     mb_qp: list[int]
+    mb_tx8: list[int]
     sl_disable: list[int]
     sl_alpha: list[int]
     sl_beta: list[int]
@@ -384,6 +384,7 @@ class _MacroblockTables:
         self.mb_kind = []
         self.mb_slice = []
         self.mb_qp = []
+        self.mb_tx8 = []
         self.sl_disable = []
         self.sl_alpha = []
         self.sl_beta = []
@@ -689,8 +690,6 @@ def unsup_name(reason: int) -> str:
         return "arbitrary slice order or repeated macroblocks"
     if reason == UNSUP_SP_SI:
         return "SP/SI slices"
-    if reason == UNSUP_TRANSFORM_8X8:
-        return "8x8 transform (transform_8x8_mode_flag=1)"
     if reason == UNSUP_SCALING_MATRIX:
         return "scaling matrices"
     if reason == UNSUP_CHROMA_FORMAT:

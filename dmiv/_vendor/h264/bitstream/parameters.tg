@@ -9,7 +9,7 @@
 
 import mem
 from dmiv._vendor.h264.bitstream.reader import BitReader, br_u, br_bit, br_ue, br_se, br_more_data
-from dmiv._vendor.h264.decode.state import Sps, Pps, SliceHdr, H264Decoder, set_error, set_unsupported, unsup_name, H264_ERR_BITSTREAM, H264_ERR_MISSING_PS, UNSUP_NONE, UNSUP_INTERLACE, UNSUP_FMO, UNSUP_SP_SI, UNSUP_TRANSFORM_8X8, UNSUP_SCALING_MATRIX, UNSUP_CHROMA_FORMAT, UNSUP_BIT_DEPTH, UNSUP_LOSSLESS, UNSUP_PIC_SIZE, SPS_STRIDE, SPS_POC_CYCLE, SPS_POC_CYCLE_STRIDE, PPS_STRIDE, MAX_SPS, MAX_PPS, MAX_MB_DIM, MAX_FRAME_MBS, MAX_DPB_MBS, MAX_MARKING_OPERATIONS
+from dmiv._vendor.h264.decode.state import Sps, Pps, SliceHdr, H264Decoder, set_error, set_unsupported, unsup_name, H264_ERR_BITSTREAM, H264_ERR_MISSING_PS, UNSUP_NONE, UNSUP_INTERLACE, UNSUP_FMO, UNSUP_SP_SI, UNSUP_SCALING_MATRIX, UNSUP_CHROMA_FORMAT, UNSUP_BIT_DEPTH, UNSUP_LOSSLESS, UNSUP_PIC_SIZE, SPS_STRIDE, SPS_POC_CYCLE, SPS_POC_CYCLE_STRIDE, PPS_STRIDE, MAX_SPS, MAX_PPS, MAX_MB_DIM, MAX_FRAME_MBS, MAX_DPB_MBS, MAX_MARKING_OPERATIONS
 
 def skip_scaling_list(r: BitReader, size: int):
     """scaling_list() of 7.3.2.1.1.1, values discarded."""
@@ -390,8 +390,6 @@ def parse_pps(r: BitReader, p: Pps) -> int:
     if br_more_data(r):
         p.transform_8x8_mode = br_bit(r)
         matrix = br_bit(r)
-        if p.transform_8x8_mode == 1 and p.unsup == UNSUP_NONE:
-            p.unsup = UNSUP_TRANSFORM_8X8
         if matrix == 1:
             # The lists are not parsed (their count depends on the SPS), so
             # second_chroma_qp_index_offset is not reached; the PPS is

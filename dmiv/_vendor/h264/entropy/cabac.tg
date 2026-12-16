@@ -2,7 +2,7 @@
 # H.264 §9.3.3 binary arithmetic decoding.
 
 from dmiv._vendor.h264.bitstream.reader import BitReader, br_bit, br_u
-from dmiv._vendor.h264.entropy.cabac_tables import CABAC_RANGE_LPS, CABAC_NEXT_LPS, CABAC_INIT_I, CABAC_INIT_PB
+from dmiv._vendor.h264.entropy.cabac_tables import CABAC_RANGE_LPS, CABAC_NEXT_LPS, CABAC_INIT_I, CABAC_INIT_PB, CABAC_INIT_I8, CABAC_INIT_PB8
 
 class CabacEdges:
     """The previous row and a 4x4 macroblock with a one-cell top and left border."""
@@ -40,7 +40,8 @@ class Cabac:
         self.flags = 0
         self.previous_qp_delta = 0
 
-def cabac_slice_init(c: Cabac, r: BitReader, qp: int, width_in_mbs: int, init_idc: int) -> None:
+def cabac_slice_init(c: Cabac, r: BitReader, qp: int, width_in_mbs: int,
+                     init_idc: int, transform8: bool = False) -> None:
     """Verify slice alignment and initialize probability states. I-slices use -1."""
     while (r.pos & 7) != 0:
         if br_bit(r) != 1:
@@ -51,7 +52,7 @@ def cabac_slice_init(c: Cabac, r: BitReader, qp: int, width_in_mbs: int, init_id
     r.limit = r.limit + 1
     c.previous_qp_delta = 0
     c.edges.flags.resize(width_in_mbs)
-    c.contexts.resize(276)
+    c.contexts.resize(436 if transform8 else 276)
     if init_idc < 0:
         idx = 3
         while idx < 11:
@@ -70,6 +71,13 @@ def cabac_slice_init(c: Cabac, r: BitReader, qp: int, width_in_mbs: int, init_id
             c.contexts[idx] = cabac_context(CABAC_INIT_PB[param], CABAC_INIT_PB[param + 1], qp)
             idx = idx + 1
             param = param + 6
+    if transform8:
+        for i in range(37):
+            if init_idc < 0:
+                c.contexts[399 + i] = cabac_context(CABAC_INIT_I8[i * 2], CABAC_INIT_I8[i * 2 + 1], qp)
+            else:
+                param = i * 6 + init_idc * 2
+                c.contexts[399 + i] = cabac_context(CABAC_INIT_PB8[param], CABAC_INIT_PB8[param + 1], qp)
     cabac_start(c, r)
 
 def cabac_start(c: Cabac, r: BitReader) -> None:

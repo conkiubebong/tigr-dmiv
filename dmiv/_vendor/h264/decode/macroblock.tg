@@ -7,15 +7,16 @@
 
 import mem
 from dmiv._vendor.h264.bitstream.reader import br_ue, br_se, br_te, br_me, br_bit, br_u, br_more_data, br_align, br_bits_left
-from dmiv._vendor.h264.decode.state import H264Decoder, set_error, H264_ERR_BITSTREAM, H264_ERR_MISSING_REF, MB_I4x4, MB_I16x16, MB_IPCM, MB_P, MB_PSKIP
+from dmiv._vendor.h264.decode.state import H264Decoder, set_error, H264_ERR_BITSTREAM, H264_ERR_MISSING_REF, MB_I4x4, MB_I16x16, MB_IPCM, MB_P, MB_PSKIP, MB_B
 from dmiv._vendor.h264.entropy.tables import ZIGZAG4, BLK_X, BLK_Y, CHROMA_QP
 from dmiv._vendor.h264.entropy.cavlc import cavlc_residual
-from dmiv._vendor.h264.entropy.cabac import cabac_slice_init, cabac_start, cabac_end
-from dmiv._vendor.h264.entropy.cabac_intra import cabac_intra_mb_type, cabac_i4_remainder, cabac_chroma_mode, cabac_cbp, cabac_qp_delta, cabac_coefficients, CABAC_CBP_MASK, CABAC_DC_Y, CABAC_DC_CB, CABAC_PCM_FLAGS, CABAC_SKIP, CABAC_UNAVAILABLE, CABAC_DIRECT
+from dmiv._vendor.h264.entropy.cabac import cabac_slice_init, cabac_start, cabac_end, cabac_bin
+from dmiv._vendor.h264.entropy.cabac_intra import cabac_intra_mb_type, cabac_i4_remainder, cabac_chroma_mode, cabac_cbp, cabac_qp_delta, cabac_coefficients, cabac_coefficients8, CABAC_CBP_MASK, CABAC_DC_Y, CABAC_DC_CB, CABAC_PCM_FLAGS, CABAC_SKIP, CABAC_UNAVAILABLE, CABAC_DIRECT
 from dmiv._vendor.h264.entropy.cabac_inter import cabac_mb_skip, cabac_p_mb_type, cabac_p_sub_type, cabac_b_mb_type, cabac_motion_begin, cabac_motion_finish, cabac_ref_idx, cabac_mvd, cabac_store_mvd
 from dmiv._vendor.h264.decode.reconstruction import idct4x4_add, idct_dc_add, luma_dc_transform, chroma_dc_transform, pred4x4, pred16x16, pred_chroma8x8
 from dmiv._vendor.h264.decode.inter_prediction import mv_predict, mv_predict_skip, mv_store, mv_store_grid, mc_partition, mc_weighted_rows
-from dmiv._vendor.h264.decode.b_macroblock import decode_b_inter
+from dmiv._vendor.h264.decode.b_macroblock import decode_b_inter, b_allows_transform8
+from dmiv._vendor.h264.decode.luma8 import ZIGZAG8, NORM_CLASS8, NORM_ADJUST8, idct8x8_add, idct8_dc_add, pred_luma8x8
 
 def chroma_qp(qp: int, offset: int) -> int:
     """QPc for a luma QP and a chroma_qp_index_offset (8.5.8)."""
@@ -72,11 +73,13 @@ def luma_nc(d: H264Decoder, bx: int, by: int, g: int) -> int:
     has_l = bx > 0 or d.cursor.avail_a != 0
     has_t = by > 0 or d.cursor.avail_b != 0
     if has_l and has_t:
-        return (d.blocks.neighbours.nz_y[g - 1] + d.blocks.neighbours.nz_y[g - d.cursor.b4w] + 1) >> 1
+        left = d.blocks.neighbours.nz_y[g - 1] & 31
+        above = d.blocks.neighbours.nz_y[g - d.cursor.b4w] & 31
+        return (left + above + 1) >> 1
     if has_l:
-        return d.blocks.neighbours.nz_y[g - 1]
+        return d.blocks.neighbours.nz_y[g - 1] & 31
     if has_t:
-        return d.blocks.neighbours.nz_y[g - d.cursor.b4w]
+        return d.blocks.neighbours.nz_y[g - d.cursor.b4w] & 31
     return 0
 
 def chroma_nc(nz: list[int], cx: int, cy: int, c: int, stride: int, avail_a: int, avail_b: int) -> int:
@@ -112,6 +115,60 @@ def _cabac_dc(d: H264Decoder, category: int, count: int, flag: int, intra: bool)
     if tc > 0:
         d.residual.cabac.flags = d.residual.cabac.flags | flag
     return tc
+
+def _put_levels8(d: H264Decoder, target: int, qm: int, q6: int,
+                 first: int, step: int, count: int) -> None:
+    for i in range(count):
+        level = d.residual.blk[i]
+        if level != 0:
+            pos = ZIGZAG8[first + i * step]
+            cls = NORM_CLASS8[((pos >> 1) & 12) | (pos & 3)]
+            scale = NORM_ADJUST8[qm + cls]
+            # A flat scaling list is 16 at every position.
+            d.residual.coef[target + pos] = (((level * scale) << q6) + 2) >> 2
+
+
+def _parse_luma8(d: H264Decoder, cbp: int, arithmetic: bool, gbase: int) -> int:
+    qp = d.cursor.qp
+    qm = (qp % 6) * 6
+    q6 = qp // 6
+    b4w = d.cursor.b4w
+    for block in range(4):
+        if ((cbp >> block) & 1) == 0:
+            continue
+        co = block * 64
+        k = block * 4
+        bx = BLK_X[k]
+        by = BLK_Y[k]
+        g = gbase + by * b4w + bx
+        total = 0
+        if arithmetic:
+            total = cabac_coefficients8(d.residual.cabac, d.br, d.residual.blk)
+            if total < 0:
+                return -1
+            _put_levels8(d, co, qm, q6, 0, 1, 64)
+        else:
+            for offset in range(4):
+                x = BLK_X[k + offset]
+                y = BLK_Y[k + offset]
+                at = gbase + y * b4w + x
+                tc = cavlc_residual(d, luma_nc(d, x, y, at), 16)
+                if tc < 0:
+                    return -1
+                d.blocks.neighbours.nz_y[at] = tc
+                total += tc
+                if tc != 0:
+                    _put_levels8(d, co, qm, q6, offset, 4, 16)
+        if total != 0:
+            d.residual.blk_nz[block] = 1 if total == 1 and d.residual.coef[co] != 0 else 2
+            # Deblocking sees one coded 8x8 block. The low bits keep the
+            # individual CAVLC coefficient counts used in neighbouring nC.
+            d.blocks.neighbours.nz_y[g] |= 32
+            d.blocks.neighbours.nz_y[g + 1] |= 32
+            d.blocks.neighbours.nz_y[g + b4w] |= 32
+            d.blocks.neighbours.nz_y[g + b4w + 1] |= 32
+    return 0
+
 
 def parse_residual(d: H264Decoder, cbp: int, i16: int, arithmetic: bool) -> int:
     """residual() of 7.3.5.3 with scaling (8.5.9, 8.5.12.1): fills d.residual.coef
@@ -149,37 +206,41 @@ def parse_residual(d: H264Decoder, cbp: int, i16: int, arithmetic: bool) -> int:
                     d.residual.coef[k * 16] = v
                     d.residual.blk_nz[k] = 1
                 k = k + 1
-    k = 0
-    while k < 16:
-        if ((cbp >> (k >> 2)) & 1) != 0:
-            bx = BLK_X[k]
-            by = BLK_Y[k]
-            g = gbase + by * d.cursor.b4w + bx
-            sb = by * 4 + bx
-            co = sb * 16
-            count = 16 - i16
-            tc = 0
-            if arithmetic:
-                ctx = _cabac_block_ctx(d.blocks.neighbours.nz_y, g, d.cursor.b4w, bx > 0 or d.cursor.avail_a != 0, by > 0 or d.cursor.avail_b != 0, intra)
-                tc = cabac_coefficients(d.residual.cabac, d.br, d.residual.blk, 2 - i16, count, ctx)
-            else:
-                tc = cavlc_residual(d, luma_nc(d, bx, by, g), count)
-            if tc < 0:
-                return -1
-            if tc > 0:
-                i = 0
-                while i < count:
-                    lv = d.residual.blk[i]
-                    if lv != 0:
-                        pos = ZIGZAG4[i + i16]
-                        d.residual.coef[co + pos] = (lv * d.scratch.dq[qm + pos]) << q6
-                    i = i + 1
-                if i16 == 0 and tc == 1 and d.residual.blk[0] != 0:
-                    d.residual.blk_nz[sb] = 1
+    if d.blocks.mb_tx8[d.cursor.mb_addr] != 0:
+        if _parse_luma8(d, cbp, arithmetic, gbase) < 0:
+            return -1
+    else:
+        k = 0
+        while k < 16:
+            if ((cbp >> (k >> 2)) & 1) != 0:
+                bx = BLK_X[k]
+                by = BLK_Y[k]
+                g = gbase + by * d.cursor.b4w + bx
+                sb = by * 4 + bx
+                co = sb * 16
+                count = 16 - i16
+                tc = 0
+                if arithmetic:
+                    ctx = _cabac_block_ctx(d.blocks.neighbours.nz_y, g, d.cursor.b4w, bx > 0 or d.cursor.avail_a != 0, by > 0 or d.cursor.avail_b != 0, intra)
+                    tc = cabac_coefficients(d.residual.cabac, d.br, d.residual.blk, 2 - i16, count, ctx)
                 else:
-                    d.residual.blk_nz[sb] = 2
-            d.blocks.neighbours.nz_y[g] = tc
-        k = k + 1
+                    tc = cavlc_residual(d, luma_nc(d, bx, by, g), count)
+                if tc < 0:
+                    return -1
+                if tc > 0:
+                    i = 0
+                    while i < count:
+                        lv = d.residual.blk[i]
+                        if lv != 0:
+                            pos = ZIGZAG4[i + i16]
+                            d.residual.coef[co + pos] = (lv * d.scratch.dq[qm + pos]) << q6
+                        i = i + 1
+                    if i16 == 0 and tc == 1 and d.residual.blk[0] != 0:
+                        d.residual.blk_nz[sb] = 1
+                    else:
+                        d.residual.blk_nz[sb] = 2
+                d.blocks.neighbours.nz_y[g] = tc
+            k = k + 1
     cc = cbp >> 4
     if cc != 0:
         comp = 0
@@ -275,7 +336,27 @@ def add_luma_block(d: H264Decoder, sb: int):
     else:
         idct4x4_add(d.residual.coef, co, d.cursor.pool_y, po, d.cursor.width)
 
+def _add_luma8_block(d: H264Decoder, block: int) -> None:
+    residual = d.residual.blk_nz[block]
+    if residual == 0:
+        return
+    x = d.cursor.mb_x * 16 + (block & 1) * 8
+    y = d.cursor.mb_y * 16 + (block >> 1) * 8
+    po = d.cursor.cur_y + y * d.cursor.width + x
+    co = block * 64
+    if residual == 1:
+        dc = d.residual.coef[co]
+        d.residual.coef[co] = 0
+        idct8_dc_add(dc, d.cursor.pool_y, po, d.cursor.width)
+    else:
+        idct8x8_add(d.residual.coef, co, d.cursor.pool_y, po, d.cursor.width)
+
+
 def add_luma_residual(d: H264Decoder):
+    if d.blocks.mb_tx8[d.cursor.mb_addr] != 0:
+        for block in range(4):
+            _add_luma8_block(d, block)
+        return
     sb = 0
     while sb < 16:
         add_luma_block(d, sb)
@@ -393,6 +474,17 @@ def neighbour_i4_mode(d: H264Decoder, nb_mb: int, g_nb: int, inside: bool, avail
         return d.blocks.neighbours.ipm[g_nb]
     return 2
 
+def read_transform8(d: H264Decoder, mb: int, arithmetic: bool) -> int:
+    if not arithmetic:
+        return br_bit(d.br)
+    ctx = 399
+    if d.cursor.avail_a != 0:
+        ctx += d.blocks.mb_tx8[mb - 1]
+    if d.cursor.avail_b != 0:
+        ctx += d.blocks.mb_tx8[mb - d.cursor.mbw]
+    return cabac_bin(d.residual.cabac, d.br, ctx)
+
+
 def decode_intra_mb(d: H264Decoder, mb: int, mbt: int) -> int:
     """Intra macroblock other than I_PCM. mbt is the I-slice mb_type."""
     arithmetic = d.parameters.pps.entropy_coding_mode != 0
@@ -414,9 +506,15 @@ def decode_intra_mb(d: H264Decoder, mb: int, mbt: int) -> int:
     i16 = 0
     i16mode = 0
     cbp = 0
+    tx8 = 0
+    step = 1
     if mbt == 0:
         d.blocks.mb_kind[mb] = MB_I4x4
         d.cursor.st_i4 = d.cursor.st_i4 + 1
+        if d.parameters.pps.transform_8x8_mode != 0:
+            tx8 = read_transform8(d, mb, arithmetic)
+            d.blocks.mb_tx8[mb] = tx8
+            step = 4 if tx8 != 0 else 1
         k = 0
         while k < 16:
             bx = BLK_X[k]
@@ -441,8 +539,12 @@ def decode_intra_mb(d: H264Decoder, mb: int, mbt: int) -> int:
                 else:
                     mode = rem + 1
             d.blocks.neighbours.ipm[g] = mode
+            if tx8 != 0:
+                d.blocks.neighbours.ipm[g + 1] = mode
+                d.blocks.neighbours.ipm[g + d.cursor.b4w] = mode
+                d.blocks.neighbours.ipm[g + d.cursor.b4w + 1] = mode
             d.residual.i4mode[k] = mode
-            k = k + 1
+            k += step
     else:
         d.blocks.mb_kind[mb] = MB_I16x16
         d.cursor.st_i16 = d.cursor.st_i16 + 1
@@ -502,20 +604,25 @@ def decode_intra_mb(d: H264Decoder, mb: int, mbt: int) -> int:
             elif by > 0:
                 has_tl = ia
             has_tr = 1
+            right_edge = bx + 1 + tx8 == 4
             if by == 0:
-                if bx < 3:
+                if not right_edge:
                     has_tr = ib
                 else:
                     has_tr = ic
-            elif bx == 3:
-                has_tr = 0
-            elif bx == 1 and (by == 1 or by == 3):
+            elif right_edge or (bx == 1 and (by == 1 or by == 3)):
                 has_tr = 0
             po = ybase + by * 4 * w + bx * 4
-            if pred4x4(d.cursor.pool_y, po, w, d.residual.i4mode[k], has_left, has_top, has_tl, has_tr, d.residual.edge) < 0:
-                return set_error(d, H264_ERR_BITSTREAM, "Intra4x4 mode needs unavailable neighbours at macroblock " + str(mb))
-            add_luma_block(d, by * 4 + bx)
-            k = k + 1
+            mode = d.residual.i4mode[k]
+            if tx8 != 0:
+                if pred_luma8x8(d.cursor.pool_y, po, w, mode, has_left, has_top, has_tl, has_tr, d.residual.edge) < 0:
+                    return set_error(d, H264_ERR_BITSTREAM, "Intra8x8 mode needs unavailable neighbours at macroblock " + str(mb))
+                _add_luma8_block(d, k >> 2)
+            else:
+                if pred4x4(d.cursor.pool_y, po, w, mode, has_left, has_top, has_tl, has_tr, d.residual.edge) < 0:
+                    return set_error(d, H264_ERR_BITSTREAM, "Intra4x4 mode needs unavailable neighbours at macroblock " + str(mb))
+                add_luma_block(d, by * 4 + bx)
+            k += step
     cbase = d.cursor.cur_c + (d.cursor.mb_y * 8) * d.cursor.cwidth + d.cursor.mb_x * 8
     if pred_chroma8x8(d.cursor.pool_u, cbase, d.cursor.cwidth, chroma_mode, ia, ib, idd) < 0:
         return set_error(d, H264_ERR_BITSTREAM, "chroma intra mode needs unavailable neighbours at macroblock " + str(mb))
@@ -567,6 +674,7 @@ def decode_inter_mb(d: H264Decoder, mb: int, mbt: int) -> int:
     d.blocks.mb_kind[mb] = MB_P
     arithmetic = d.parameters.pps.entropy_coding_mode != 0
     rc = 0
+    allows_transform8 = True
     if mbt == 0:
         d.cursor.st_p16 = d.cursor.st_p16 + 1
         r0 = read_ref_idx(d, 0, 0, 4, 4, arithmetic)
@@ -605,6 +713,8 @@ def decode_inter_mb(d: H264Decoder, mb: int, mbt: int) -> int:
             if d.br.err != 0 or st > 3:
                 return set_error(d, H264_ERR_BITSTREAM, "bad sub_mb_type at macroblock " + str(mb))
             d.scratch.sub_type[i] = st
+            if st != 0:
+                allows_transform8 = False
             d.scratch.st_sub[st] = d.scratch.st_sub[st] + 1
             i = i + 1
         i = 0
@@ -652,9 +762,9 @@ def decode_inter_mb(d: H264Decoder, mb: int, mbt: int) -> int:
                 if rc < 0:
                     return rc
             i = i + 1
-    return _finish_inter_mb(d, mb, arithmetic)
+    return _finish_inter_mb(d, mb, arithmetic, allows_transform8)
 
-def _finish_inter_mb(d: H264Decoder, mb: int, arithmetic: bool) -> int:
+def _finish_inter_mb(d: H264Decoder, mb: int, arithmetic: bool, allows_transform8: bool) -> int:
     cbp = 0
     if arithmetic:
         cbp = cabac_cbp(d.residual.cabac, d.br)
@@ -663,6 +773,9 @@ def _finish_inter_mb(d: H264Decoder, mb: int, arithmetic: bool) -> int:
         cbp = br_me(d.br, False)
     if cbp < 0:
         return set_error(d, H264_ERR_BITSTREAM, "bad coded_block_pattern at macroblock " + str(mb))
+    if (cbp & 15) != 0 and allows_transform8 and d.parameters.pps.transform_8x8_mode != 0:
+        if d.blocks.mb_kind[mb] != MB_B or b_allows_transform8(d):
+            d.blocks.mb_tx8[mb] = read_transform8(d, mb, arithmetic)
     if cbp != 0:
         if read_qp_delta(d, arithmetic) < 0:
             return set_error(d, H264_ERR_BITSTREAM, "mb_qp_delta out of range at macroblock " + str(mb))
@@ -783,7 +896,7 @@ def decode_mb(d: H264Decoder, mb: int) -> int:
     elif is_b and mbt < 23:
         rc = decode_b_inter(d, mbt)
         if rc == 0:
-            rc = _finish_inter_mb(d, mb, False)
+            rc = _finish_inter_mb(d, mb, False, True)
     else:
         if is_p:
             mbt -= 5
@@ -846,7 +959,7 @@ def _decode_cabac_mb(d: H264Decoder, mb: int, slice_type: int) -> int:
             rc = decode_b_inter(d, mbt, True)
             if rc < 0:
                 return rc
-            rc = _finish_inter_mb(d, mb, True)
+            rc = _finish_inter_mb(d, mb, True, True)
             if rc == 0:
                 cabac_motion_finish(d.residual.cabac, d.cursor.mb_x, mbt != 0, True)
                 if mbt == 0:
@@ -874,7 +987,8 @@ def _decode_cabac_slice(d: H264Decoder) -> int:
     total = d.cursor.mbw * d.cursor.mbh
     mb = d.parameters.sh.first_mb
     slice_type = d.parameters.sh.slice_type
-    cabac_slice_init(d.residual.cabac, d.br, d.cursor.qp, d.cursor.mbw, d.parameters.sh.cabac_init_idc)
+    cabac_slice_init(d.residual.cabac, d.br, d.cursor.qp, d.cursor.mbw, d.parameters.sh.cabac_init_idc,
+                     d.parameters.pps.transform_8x8_mode != 0)
     if d.br.err != 0:
         return set_error(d, H264_ERR_BITSTREAM, "invalid CABAC slice start")
     if slice_type == 1:

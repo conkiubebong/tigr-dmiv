@@ -1,7 +1,7 @@
 # tigr_h264 / h264_deblock.tg
 #
-# In-loop deblocking filter (H.264 8.7) for frame pictures without 8x8
-# transform: boundary strength derivation, luma and chroma edge filtering,
+# In-loop deblocking filter (H.264 8.7) for frame pictures:
+# boundary strength derivation, luma and chroma edge filtering,
 # slice-level disable_deblocking_filter_idc and the alpha/beta offsets.
 #
 # The filter runs over the whole picture after all its slices are decoded,
@@ -242,6 +242,7 @@ def deblock_mb(d: H264Decoder, mb: int):
     # A P_Skip macroblock has no coefficients and a single motion vector and
     # reference, so only its outer edges can have nonzero strength.
     edges: int = 1 if kind == MB_PSKIP else 4
+    luma_step = 2 if d.blocks.mb_tx8[mb] != 0 else 1
     e = 0
     while e < edges:
         s = 0
@@ -277,7 +278,7 @@ def deblock_mb(d: H264Decoder, mb: int):
                 bs = _bs_inter(d, g, g - d.cursor.b4w, current_b, current_b)
             d.scratch.bs_h[e * 4 + s] = bs
             s = s + 1
-        e = e + 1
+        e += luma_step
     # --- luma ---
     w = d.cursor.width
     ybase = d.cursor.cur_y + (mby * 16) * w + mbx * 16
@@ -299,7 +300,7 @@ def deblock_mb(d: H264Decoder, mb: int):
                         tc0 = db_tc0(ia, bs)
                     db_luma(d.cursor.pool_y, ybase + (4 * s) * w + 4 * e, 1, w, bs, alpha, beta, tc0)
                 s = s + 1
-        e = e + 1
+        e += luma_step
     e = 0
     while e < edges:
         qpav = qp
@@ -318,7 +319,7 @@ def deblock_mb(d: H264Decoder, mb: int):
                         tc0 = db_tc0(ia, bs)
                     db_luma(d.cursor.pool_y, ybase + (4 * e) * w + 4 * s, w, 1, bs, alpha, beta, tc0)
                 s = s + 1
-        e = e + 1
+        e += luma_step
     # --- chroma: edges 0 and 2 of the luma grid ---
     cw = d.cursor.cwidth
     cbase = d.cursor.cur_c + (mby * 8) * cw + mbx * 8

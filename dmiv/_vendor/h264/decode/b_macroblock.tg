@@ -162,3 +162,11 @@ def decode_b_inter(d: H264Decoder, mbt: int, arithmetic: bool = False) -> int:
         mc_b_partition(d, bx, by, (part >> 4) & 7, (part >> 7) & 7,
                        d.blocks.neighbours.motion[at], b.motion[at])
     return 0
+
+
+def b_allows_transform8(d: H264Decoder) -> bool:
+    parts = d.frames.control.bidirectional.parts
+    for part in parts:
+        if ((part >> 4) & 7) < 2 or ((part >> 7) & 7) < 2:
+            return False
+    return True
