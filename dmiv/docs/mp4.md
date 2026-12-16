@@ -34,12 +34,16 @@ Writes Annex B from `avc1` and `avc3` tracks. It converts 1-, 2- and 4-byte NAL 
 
 The x64 Windows and Linux builds reuse one 1 MiB I/O buffer for extraction and cap `moov` at 64 MiB; the portable build loads the whole input and output in memory.
 
-## AVC frame decode
+## AVC video decode
 
 ```sh
-dmiv avc-frame movie.mp4 0 12 frame.i420
+dmiv avc-decode movie.mp4 0 video.y4m 30000 1001
 ```
 
-Decodes the zero-based sample `SAMPLE` (decode order) of the track into cropped 8-bit I420 and writes the planes to the output. Stdout is one JSON line with `format`, `width`, `height`, `track`, `sample`, `timescale`, `dts`, `pts` and `duration`. Decoding covers supported progressive 8-bit 4:2:0 CAVLC I/P sequences, including explicit luma and chroma weights in P slices. Malformed or unsupported streams and invalid indices fail. The decoder lives under `dmiv/_vendor/h264/`. The library entry point is `mp4_avc_frame(data, sample_index, track_index=0)`.
+Decodes an `avc1` or `avc3` track from conventional or fragmented MP4/MOV to
+progressive YUV4MPEG2. The frames contain cropped 8-bit I420 in display order
+at the constant frame rate supplied by the caller. The decoder supports the
+progressive 8-bit CAVLC I/P/B and CABAC I/P subsets. The buffered library
+entry point is `mp4_avc_y4m(data, track, fps_num, fps_den=1, max_output=67108864)`.
 
 References: [QuickTime sample tables](https://developer.apple.com/documentation/quicktime-file-format/sample_atoms), [ISO AVC carriage](https://www.iso.org/standard/89118.html). See also the [capability matrix](capabilities.md).

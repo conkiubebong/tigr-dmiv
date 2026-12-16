@@ -6,7 +6,8 @@ dmiv faststart INPUT OUTPUT
 dmiv image-decode INPUT OUTPUT
 dmiv packets FILE TRACK
 dmiv avc-extract FILE TRACK OUTPUT
-dmiv avc-frame FILE TRACK SAMPLE OUTPUT
+dmiv avc-decode INPUT TRACK OUTPUT FPS_NUM FPS_DEN
+dmiv h264-decode INPUT OUTPUT FPS_NUM FPS_DEN
 dmiv ima-decode INPUT.wav OUTPUT.wav
 dmiv ms-adpcm-decode INPUT.wav OUTPUT.wav
 dmiv ms-adpcm-encode INPUT.wav OUTPUT.wav [--block-size BYTES]
@@ -26,15 +27,16 @@ Run `dmiv --help` (or `-h`, or no arguments) to print this usage.
 | `aiff-decode` | Convert AIFF and supported AIFF-C audio to PCM WAVE | [AIFF audio](audio.md#aiff-and-aiff-c) |
 | `packets` | List a track's compressed samples as newline-delimited JSON | [MP4 and MOV](mp4.md#packet-index) |
 | `avc-extract` | Extract an AVC track as an Annex B elementary stream | [MP4 and MOV](mp4.md#avc-annex-b-extraction) |
-| `avc-frame` | Decode one AVC sample to cropped I420 and print frame metadata | [MP4 and MOV](mp4.md#avc-frame-decode) |
+| `avc-decode` | Decode an AVC track to progressive YUV4MPEG2 | [MP4 and MOV](mp4.md#avc-video-decode) |
+| `h264-decode` | Decode Annex B H.264 to progressive YUV4MPEG2 | [H.264 decode](../../README.md#h264-decoding) |
 
-`TRACK` and `SAMPLE` are nonnegative decimal integers. `TRACK` is the zero-based position of the track in the movie.
+`TRACK` is the zero-based position of the track in the movie. Video decoding takes a positive frame-rate numerator and denominator.
 
 ## Output and exit codes
 
-The probe result, packet records and frame metadata are written to stdout. Diagnostics go to stderr. The CLI returns 0 for success, 1 for rejected media or a missing path, and 2 for an invalid command or arguments. A lower-level I/O failure may exit with the DaoMai runtime status.
+The probe result and packet records are written to stdout. Diagnostics go to stderr. The CLI returns 0 for success, 1 for rejected media or a missing path, and 2 for an invalid command or arguments. A lower-level I/O failure may exit with the DaoMai runtime status.
 
-Commands that write a file (`faststart`, `image-decode`, `avc-extract`, `avc-frame`) require a new output path and fail with "already exists" if it exists.
+Commands that write a file (`faststart`, `image-decode`, `avc-extract`, `avc-decode`, `h264-decode`) require a new output path and fail with "already exists" if it exists.
 
 ## Entry points
 

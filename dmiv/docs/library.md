@@ -23,7 +23,8 @@ See [Still images](images.md).
 - `mp4_faststart(data)` returns a new list with `moov` before the first `mdat`.
 - `mp4_track_packets(data, track_index=0, max_packets=1000000)` returns an `Mp4PacketIndex` of `Mp4SampleDescription` and `Mp4Packet` records.
 - `mp4_avc_annexb(data, track_index=0)` returns an Annex B elementary stream.
-- `mp4_avc_frame(data, sample_index, track_index=0)` returns an `AvcFrame` with `width`, `height`, `sample_index`, `timescale`, `dts`, `pts`, `duration` and `i420`.
+- `mp4_avc_y4m(data, track, fps_num, fps_den=1, max_output=67108864)` returns owned YUV4MPEG2 for a supported AVC track.
+- `h264_annexb_y4m(data, fps_num, fps_den=1, max_output=67108864)` returns the same format from Annex B H.264. Both APIs write pictures in display order at the requested constant frame rate.
 
 See [MP4 and MOV](mp4.md).
 
