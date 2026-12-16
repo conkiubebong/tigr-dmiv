@@ -440,7 +440,9 @@ def h264_release_frames(d: H264Decoder) -> None:
     d.blocks.sl_disable = []
     d.blocks.sl_alpha = []
     d.blocks.sl_beta = []
-    d.residual.cabac.row = []
+    d.residual.cabac.edges.flags = []
+    d.residual.cabac.edges.above = []
+    d.residual.cabac.edges.motion = []
     d.br.data = []
     d.br.pos = 0
     d.br.limit = 0

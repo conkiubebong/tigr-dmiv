@@ -200,6 +200,7 @@ class SliceHdr:
     delta_poc1: int
     redundant_pic_cnt: int
     num_ref_idx_active: int
+    cabac_init_idc: int
     qp_delta: int
     disable_deblock: int        # disable_deblocking_filter_idc
     alpha_off: int              # slice_alpha_c0_offset_div2
@@ -223,6 +224,7 @@ class SliceHdr:
         self.delta_poc1 = 0
         self.redundant_pic_cnt = 0
         self.num_ref_idx_active = 1
+        self.cabac_init_idc = -1
         self.qp_delta = 0
         self.disable_deblock = 0
         self.alpha_off = 0

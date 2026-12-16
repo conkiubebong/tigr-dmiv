@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Build CABAC I_PCM vectors with known Y, Cb and Cr samples."""
+"""Build CABAC I_PCM and P_Skip vectors with known Y, Cb and Cr samples."""
 
 from pathlib import Path
 import sys
@@ -40,9 +40,38 @@ def pcm_pair(*, bad_alignment=False, terminate=True):
     return encoded, b"".join(planes)
 
 
+def skip_pair(init_idc):
+    encoded, expected = pcm_pair()
+    bits = slice_start(0, 0, 1)
+    bits.u(0, 2)  # default active reference count and List0 order
+    bits.ue(0)
+    bits.ue(0)
+    bits.u(0, 2)  # default luma and chroma weights
+    bits.u(0)    # no adaptive reference marking
+    bits.ue(init_idc)
+    bits.se(0)
+    bits.ue(1)
+    align = (-bits.used) % 8
+    bits.u((1 << align) - 1, align)
+    # At QP 26, each segment codes skip, continue, skip, terminate.
+    # Context 11 adapts between the two skip flags. The three different
+    # starting states produce arithmetic segments of 10, 11 and 11 bits.
+    segment = (0x6940, 0xFE60, 0xC260)[min(init_idc, 2)]
+    bits.u(segment, 16)
+    return encoded + bits.nal(0x41, trailing=False), expected * 2
+
+
+def vectors():
+    yield "cabac-pcm", *pcm_pair()
+    for init_idc in range(3):
+        yield f"cabac-p-skip-{init_idc}", *skip_pair(init_idc)
+
+
 if __name__ == "__main__":
     destination = Path(sys.argv[1])
-    encoded, expected = pcm_pair()
-    (destination / "cabac-pcm.h264").write_bytes(encoded)
     header = f"YUV4MPEG2 W{WIDTH} H{HEIGHT} F30:1 Ip A0:0 C420mpeg2\nFRAME\n".encode()
-    (destination / "cabac-pcm.y4m").write_bytes(header + expected)
+    frame = WIDTH * HEIGHT * 3 // 2
+    for name, encoded, expected in vectors():
+        (destination / f"{name}.h264").write_bytes(encoded)
+        frames = (expected[i:i + frame] for i in range(0, len(expected), frame))
+        (destination / f"{name}.y4m").write_bytes(header + b"FRAME\n".join(frames))

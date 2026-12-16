@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# I-slice CABAC syntax for progressive 8-bit 4:2:0 with 4x4 transforms.
+# Intra modes and common CABAC syntax for progressive 8-bit 4:2:0.
 
 from dmiv._vendor.h264.bitstream.reader import BitReader
 from dmiv._vendor.h264.entropy.cabac import Cabac, cabac_bin, cabac_bypass, cabac_end
@@ -10,21 +10,29 @@ CABAC_DC_Y: int = 128
 CABAC_DC_CB: int = 256
 CABAC_DC_CR: int = 512
 CABAC_NOT_NXN: int = 1024
+CABAC_SKIP: int = 2048
+CABAC_UNAVAILABLE: int = 4096
 CABAC_PCM_FLAGS: int = CABAC_NOT_NXN | CABAC_DC_Y | CABAC_DC_CB | CABAC_DC_CR | 47
 
-def cabac_intra_mb_type(c: Cabac, r: BitReader) -> int:
-    ctx = 3 + ((c.left & CABAC_NOT_NXN) >> 10) + ((c.top & CABAC_NOT_NXN) >> 10)
+def cabac_intra_mb_type(c: Cabac, r: BitReader, intra_slice: bool) -> int:
+    ctx = 17
+    base = 17
+    extra = 0
+    if intra_slice:
+        ctx = 3 + ((c.left & CABAC_NOT_NXN) >> 10) + ((c.top & CABAC_NOT_NXN) >> 10)
+        base = 5
+        extra = 1
     if cabac_bin(c, r, ctx) == 0:
         return 0
     if cabac_end(c, r) != 0:
         return 25
     c.flags = CABAC_NOT_NXN
-    luma = cabac_bin(c, r, 6)
-    chroma = cabac_bin(c, r, 7)
+    luma = cabac_bin(c, r, base + 1)
+    chroma = cabac_bin(c, r, base + 2)
     if chroma != 0:
-        chroma = chroma + cabac_bin(c, r, 8)
-    mode = cabac_bin(c, r, 9) << 1
-    mode = mode | cabac_bin(c, r, 10)
+        chroma = chroma + cabac_bin(c, r, base + 2 + extra)
+    mode = cabac_bin(c, r, base + 3 + extra) << 1
+    mode = mode | cabac_bin(c, r, base + 3 + 2 * extra)
     return 1 + 12 * luma + 4 * chroma + mode
 
 def cabac_i4_remainder(c: Cabac, r: BitReader) -> int:

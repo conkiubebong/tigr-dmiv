@@ -53,6 +53,9 @@ if args[len(args) - 1] == "--vectors":
     stress_fixture(repetitions, args[len(args) - 2], "weighted-multislice")
     stress_fixture(repetitions, args[len(args) - 2], "reference-mmco")
     stress_fixture(repetitions, args[len(args) - 2], "cabac-pcm")
+    stress_fixture(repetitions, args[len(args) - 2], "cabac-p-skip-0")
+    stress_fixture(repetitions, args[len(args) - 2], "cabac-p-skip-1")
+    stress_fixture(repetitions, args[len(args) - 2], "cabac-p-skip-2")
 else:
     main(int(args[len(args) - 1]))
 print("PASS H.264 decoder lifetime")

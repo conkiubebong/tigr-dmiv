@@ -2,16 +2,25 @@
 # H.264 §9.3.3 binary arithmetic decoding.
 
 from dmiv._vendor.h264.bitstream.reader import BitReader, br_bit, br_u
-from dmiv._vendor.h264.entropy.cabac_tables import CABAC_RANGE_LPS, CABAC_NEXT_LPS, CABAC_INIT_I
+from dmiv._vendor.h264.entropy.cabac_tables import CABAC_RANGE_LPS, CABAC_NEXT_LPS, CABAC_INIT_I, CABAC_INIT_PB
+
+class CabacEdges:
+    """The previous row and a 4x4 macroblock with a one-cell top and left border."""
+    flags: list[int]
+    above: list[int]
+    motion: list[int]
+
+    def __init__(self):
+        self.flags = []
+        self.above = []
+        self.motion = []
 
 class Cabac:
     """Arithmetic interval and adaptive states for one slice."""
     range: int
     offset: int
     contexts: list[int]
-    # Macroblock context derivation keeps one row of flags and the current
-    # left/top values. No per-picture CABAC metadata needs to be allocated.
-    row: list[int]
+    edges: CabacEdges
     left: int
     top: int
     flags: int
@@ -21,14 +30,14 @@ class Cabac:
         self.range = 0
         self.offset = 0
         self.contexts = []
-        self.row = []
+        self.edges = CabacEdges()
         self.left = 0
         self.top = 0
         self.flags = 0
         self.previous_qp_delta = 0
 
-def cabac_intra_slice(c: Cabac, r: BitReader, qp: int, width_in_mbs: int) -> None:
-    """Verify slice alignment and initialize the I-slice probability states."""
+def cabac_slice_init(c: Cabac, r: BitReader, qp: int, width_in_mbs: int, init_idc: int) -> None:
+    """Verify slice alignment and initialize probability states. I-slices use -1."""
     while (r.pos & 7) != 0:
         if br_bit(r) != 1:
             r.err = 1
@@ -37,16 +46,26 @@ def cabac_intra_slice(c: Cabac, r: BitReader, qp: int, width_in_mbs: int) -> Non
     # (H.264 §9.3.3.2.4). CAVLC excludes it from the reader limit.
     r.limit = r.limit + 1
     c.previous_qp_delta = 0
-    c.row.resize(width_in_mbs)
+    c.edges.flags.resize(width_in_mbs)
     c.contexts.resize(276)
-    idx = 0
-    while idx < 11:
-        c.contexts[idx] = cabac_context(CABAC_INIT_I[idx * 2], CABAC_INIT_I[idx * 2 + 1], qp)
-        idx = idx + 1
-    idx = 60
-    while idx < 276:
-        c.contexts[idx] = cabac_context(CABAC_INIT_I[idx * 2], CABAC_INIT_I[idx * 2 + 1], qp)
-        idx = idx + 1
+    if init_idc < 0:
+        idx = 3
+        while idx < 11:
+            c.contexts[idx] = cabac_context(CABAC_INIT_I[idx * 2], CABAC_INIT_I[idx * 2 + 1], qp)
+            idx = idx + 1
+        idx = 60
+        while idx < 276:
+            c.contexts[idx] = cabac_context(CABAC_INIT_I[idx * 2], CABAC_INIT_I[idx * 2 + 1], qp)
+            idx = idx + 1
+    else:
+        c.edges.above.resize(width_in_mbs * 4)
+        c.edges.motion.resize(25)
+        idx = 11
+        param = init_idc * 2
+        while idx < 276:
+            c.contexts[idx] = cabac_context(CABAC_INIT_PB[param], CABAC_INIT_PB[param + 1], qp)
+            idx = idx + 1
+            param = param + 6
     cabac_start(c, r)
 
 def cabac_start(c: Cabac, r: BitReader) -> None:

@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# P-slice CABAC syntax and motion contexts (H.264 §9.3.3.1).
+
+from dmiv._vendor.h264.bitstream.reader import BitReader
+from dmiv._vendor.h264.entropy.cabac import Cabac, cabac_bin, cabac_bypass
+from dmiv._vendor.h264.entropy.cabac_intra import cabac_intra_mb_type, CABAC_SKIP, CABAC_UNAVAILABLE
+
+_REF_POSITIVE: int = 4096
+
+def cabac_p_skip(c: Cabac, r: BitReader) -> bool:
+    ctx = 11
+    if (c.left & (CABAC_SKIP | CABAC_UNAVAILABLE)) == 0:
+        ctx = ctx + 1
+    if (c.top & (CABAC_SKIP | CABAC_UNAVAILABLE)) == 0:
+        ctx = ctx + 1
+    return cabac_bin(c, r, ctx) != 0
+
+def cabac_p_mb_type(c: Cabac, r: BitReader) -> int:
+    if cabac_bin(c, r, 14) == 0:
+        if cabac_bin(c, r, 15) == 0:
+            return 3 * cabac_bin(c, r, 16)
+        return 2 - cabac_bin(c, r, 17)
+    return 5 + cabac_intra_mb_type(c, r, False)
+
+def cabac_p_sub_type(c: Cabac, r: BitReader) -> int:
+    if cabac_bin(c, r, 21) != 0:
+        return 0
+    if cabac_bin(c, r, 22) == 0:
+        return 1
+    return 3 - cabac_bin(c, r, 23)
+
+def cabac_motion_begin(c: Cabac, mb_x: int) -> None:
+    """Load the four left and top motion contexts into the bordered grid."""
+    has_left = (c.left & CABAC_UNAVAILABLE) == 0
+    has_top = (c.top & CABAC_UNAVAILABLE) == 0
+    k = 0
+    while k < 4:
+        left = 0
+        top = 0
+        if has_left:
+            left = c.edges.motion[(k + 1) * 5 + 4]
+        if has_top:
+            top = c.edges.above[mb_x * 4 + k]
+        c.edges.motion[(k + 1) * 5] = left
+        c.edges.motion[k + 1] = top
+        k = k + 1
+
+def cabac_motion_finish(c: Cabac, mb_x: int, coded_inter: bool) -> None:
+    """Keep the bottom and right edges. Skip and intra contribute zeros."""
+    k = 0
+    while k < 4:
+        bottom = 0
+        if coded_inter:
+            bottom = c.edges.motion[21 + k]
+        else:
+            c.edges.motion[(k + 1) * 5 + 4] = 0
+        c.edges.above[mb_x * 4 + k] = bottom
+        k = k + 1
+
+def _store_motion(motion: list[int], start: int, w4: int, h4: int, value: int) -> None:
+    y = 0
+    while y < h4:
+        x = 0
+        while x < w4:
+            motion[start + y * 5 + x] = value
+            x = x + 1
+        y = y + 1
+
+def cabac_ref_idx(c: Cabac, r: BitReader, bx: int, by: int, w4: int, h4: int, count: int) -> int:
+    pos = (by + 1) * 5 + bx + 1
+    ref = 0
+    if count > 1:
+        left = c.edges.motion[pos - 1]
+        top = c.edges.motion[pos - 5]
+        ctx = 54 + ((left & _REF_POSITIVE) >> 12) + ((top & _REF_POSITIVE) >> 11)
+        while cabac_bin(c, r, ctx) != 0:
+            ref = ref + 1
+            if ref >= count or r.err != 0:
+                r.err = 1
+                return -1
+            ctx = 59
+            if ref == 1:
+                ctx = 58
+    flag = 0
+    if ref > 0:
+        flag = _REF_POSITIVE
+    _store_motion(c.edges.motion, pos, w4, h4, flag)
+    return ref
+
+def cabac_mvd(c: Cabac, r: BitReader, bx: int, by: int, vertical: bool) -> int:
+    pos = (by + 1) * 5 + bx + 1
+    shift = 0
+    base = 40
+    if vertical:
+        shift = 6
+        base = 47
+    sum = ((c.edges.motion[pos - 1] >> shift) & 63) + ((c.edges.motion[pos - 5] >> shift) & 63)
+    ctx = base
+    if sum > 32:
+        ctx = base + 2
+    elif sum > 2:
+        ctx = base + 1
+    if cabac_bin(c, r, ctx) == 0:
+        return 0
+    magnitude = 1
+    ctx = base + 3
+    while magnitude < 9 and cabac_bin(c, r, ctx) != 0:
+        if magnitude < 4:
+            ctx = ctx + 1
+        magnitude = magnitude + 1
+    if magnitude == 9:
+        order = 3
+        while cabac_bypass(c, r) != 0:
+            magnitude = magnitude + (1 << order)
+            order = order + 1
+            if order > 15 or r.err != 0:
+                r.err = 1
+                return 0
+        while order > 0:
+            order = order - 1
+            magnitude = magnitude + (cabac_bypass(c, r) << order)
+    if cabac_bypass(c, r) != 0:
+        return 0 - magnitude
+    return magnitude
+
+def _limited_abs(value: int) -> int:
+    if value < 0:
+        value = 0 - value
+    if value > 33:
+        return 33
+    return value
+
+def cabac_store_mvd(c: Cabac, bx: int, by: int, w4: int, h4: int, dx: int, dy: int) -> None:
+    # A six-bit absolute value per component suffices: context selection
+    # distinguishes sums below 3, from 3 to 32, and above 32.
+    pos = (by + 1) * 5 + bx + 1
+    value = (c.edges.motion[pos] & _REF_POSITIVE) | _limited_abs(dx) | (_limited_abs(dy) << 6)
+    _store_motion(c.edges.motion, pos, w4, h4, value)
