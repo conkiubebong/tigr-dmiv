@@ -1,0 +1,249 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Frame-only AVC reference lists and marking (H.264 clauses 8.2.4 and 8.2.5)."""
+
+from dmiv._vendor.h264.decode.state import H264Decoder, set_error, H264_ERR_BITSTREAM, H264_ERR_MISSING_REF, SLOT_FREE, SLOT_SHORT, SLOT_LONG
+
+
+def clear_references(d: H264Decoder) -> None:
+    for slot in range(d.cursor.nslots):
+        d.frames.slot_state[slot] = SLOT_FREE
+    d.frames.max_long_index = -1
+
+
+def _compute_pic_nums(d: H264Decoder, frame_num: int) -> None:
+    max_frame_num: int = 1 << d.parameters.sps.log2_max_frame_num
+    for slot in range(d.cursor.nslots):
+        if d.frames.slot_state[slot] == SLOT_SHORT:
+            number: int = d.frames.slot_frame_num[slot]
+            d.frames.slot_ref_num[slot] = number - max_frame_num if number > frame_num else number
+
+
+def _find_short(d: H264Decoder, number: int) -> int:
+    for slot in range(d.cursor.nslots):
+        if d.frames.slot_state[slot] == SLOT_SHORT and d.frames.slot_ref_num[slot] == number:
+            return slot
+    return -1
+
+
+def _find_long(d: H264Decoder, number: int) -> int:
+    for slot in range(d.cursor.nslots):
+        if d.frames.slot_state[slot] == SLOT_LONG and d.frames.slot_ref_num[slot] == number:
+            return slot
+    return -1
+
+
+def build_ref_list(d: H264Decoder) -> int:
+    """Build the current P slice's RefPicList0 from retained frame slots."""
+    current: int = d.parameters.sh.frame_num
+    max_frame_num: int = 1 << d.parameters.sps.log2_max_frame_num
+    active: int = d.parameters.sh.num_ref_idx_active
+    _compute_pic_nums(d, current)
+    refs: list[int] = d.frames.ref_list
+    for index in range(active + 1):
+        refs[index] = -1
+
+    count: int = 0
+    last: int = max_frame_num
+    while count < active:
+        best: int = -1
+        best_number: int = -max_frame_num
+        for slot in range(d.cursor.nslots):
+            if d.frames.slot_state[slot] == SLOT_SHORT:
+                number: int = d.frames.slot_ref_num[slot]
+                if best_number < number < last:
+                    best = slot
+                    best_number = number
+        if best < 0:
+            break
+        refs[count] = best
+        last = best_number
+        count += 1
+    for number in range(d.frames.max_long_index + 1):
+        if count == active:
+            break
+        long_slot: int = _find_long(d, number)
+        if long_slot >= 0:
+            refs[count] = long_slot
+            count += 1
+
+    predictor: int = current
+    for index in range(d.parameters.sh.nmod):
+        if index >= active:
+            return set_error(d, H264_ERR_BITSTREAM, "too many reference picture list modifications")
+        operation: int = d.parameters.operations.mod_idc[index]
+        argument: int = d.parameters.operations.mod_val[index]
+        number: int = argument
+        slot: int = -1
+        if operation == 2:
+            slot = _find_long(d, number)
+            if slot < 0:
+                return set_error(d, H264_ERR_MISSING_REF, "reference list names a missing long-term picture " + str(number))
+        else:
+            if argument >= max_frame_num:
+                return set_error(d, H264_ERR_BITSTREAM, "reference picture list modification exceeds MaxPicNum")
+            difference: int = argument + 1
+            predictor = (predictor + (difference if operation == 1 else -difference) + max_frame_num) % max_frame_num
+            number = predictor - max_frame_num if predictor > current else predictor
+            slot = _find_short(d, number)
+            if slot < 0:
+                return set_error(d, H264_ERR_MISSING_REF, "reference list names a missing short-term picture " + str(number))
+        # Insert at the requested position, keeping the prefix and removing
+        # the same picture from the remainder of the list.
+        scanned: int = active
+        while scanned > index:
+            refs[scanned] = refs[scanned - 1]
+            scanned -= 1
+        refs[index] = slot
+        write_at: int = index + 1
+        for read_at in range(index + 1, active + 1):
+            if refs[read_at] != slot:
+                refs[write_at] = refs[read_at]
+                write_at += 1
+        while write_at <= active:
+            refs[write_at] = -1
+            write_at += 1
+        refs[active] = -1
+        d.cursor.st_reorder += 1
+    return 0
+
+
+def save_picture_marking(d: H264Decoder) -> None:
+    """Save the first slice's marking operations for checking later slices."""
+    marking: list[int] = d.frames.picture_marking
+    header = d.parameters.sh
+    operations = d.parameters.operations
+    needed: int = 4 + 3 * header.nmmco
+    if len(marking) < needed:
+        marking.resize(needed)
+    marking[0] = header.long_term_reference_flag
+    marking[1] = header.no_output_of_prior_pics
+    marking[2] = header.adaptive_marking
+    marking[3] = header.nmmco
+    for index in range(header.nmmco):
+        at: int = 4 + 3 * index
+        marking[at] = operations.mmco_op[index]
+        marking[at + 1] = operations.mmco_a[index]
+        marking[at + 2] = operations.mmco_b[index]
+
+
+def picture_marking_matches(d: H264Decoder) -> bool:
+    marking: list[int] = d.frames.picture_marking
+    header = d.parameters.sh
+    operations = d.parameters.operations
+    if (marking[0] != header.long_term_reference_flag or marking[1] != header.no_output_of_prior_pics or
+            marking[2] != header.adaptive_marking or marking[3] != header.nmmco):
+        return False
+    for index in range(header.nmmco):
+        at: int = 4 + 3 * index
+        if (marking[at] != operations.mmco_op[index] or marking[at + 1] != operations.mmco_a[index] or
+                marking[at + 2] != operations.mmco_b[index]):
+            return False
+    return True
+
+
+def _mark_adaptive(d: H264Decoder, frame_num: int) -> int:
+    """Apply MMCO in order. Return zero for a short-term current picture or its long index plus one."""
+    _compute_pic_nums(d, frame_num)
+    operations = d.parameters.operations
+    current_long: int = -1
+    changed_limit: bool = False
+    touched_reference: bool = False
+    for index in range(d.parameters.sh.nmmco):
+        operation: int = operations.mmco_op[index]
+        argument: int = operations.mmco_a[index]
+        long_index: int = operations.mmco_b[index]
+        if operation <= 3:
+            if d.cursor.cur_mmco5 != 0:
+                return set_error(d, H264_ERR_BITSTREAM, "MMCO reset combined with a reference removal or promotion")
+            touched_reference = True
+            if operation == 2:
+                target: int = _find_long(d, argument)
+                if target < 0:
+                    return set_error(d, H264_ERR_MISSING_REF, "MMCO names a missing long-term picture " + str(argument))
+                d.frames.slot_state[target] = SLOT_FREE
+            else:
+                if argument >= (1 << d.parameters.sps.log2_max_frame_num):
+                    return set_error(d, H264_ERR_BITSTREAM, "MMCO short-term picture difference exceeds MaxPicNum")
+                number: int = frame_num - argument - 1
+                target: int = _find_short(d, number)
+                if target < 0:
+                    return set_error(d, H264_ERR_MISSING_REF, "MMCO names a missing short-term picture " + str(number))
+                if operation == 1:
+                    d.frames.slot_state[target] = SLOT_FREE
+                else:
+                    if long_index > d.frames.max_long_index or long_index == current_long:
+                        return set_error(d, H264_ERR_BITSTREAM, "invalid MMCO long-term index for short-term promotion")
+                    existing: int = _find_long(d, long_index)
+                    if existing >= 0:
+                        d.frames.slot_state[existing] = SLOT_FREE
+                    d.frames.slot_ref_num[target] = long_index
+                    d.frames.slot_state[target] = SLOT_LONG
+        elif operation == 4:
+            if changed_limit or argument > d.parameters.sps.max_num_ref_frames or current_long >= argument:
+                return set_error(d, H264_ERR_BITSTREAM, "invalid MMCO maximum long-term index")
+            changed_limit = True
+            d.frames.max_long_index = argument - 1
+            for slot in range(d.cursor.nslots):
+                if d.frames.slot_state[slot] == SLOT_LONG and d.frames.slot_ref_num[slot] >= argument:
+                    d.frames.slot_state[slot] = SLOT_FREE
+        elif operation == 5:
+            if touched_reference or d.cursor.cur_mmco5 != 0 or current_long >= 0:
+                return set_error(d, H264_ERR_BITSTREAM, "invalid MMCO reset sequence")
+            clear_references(d)
+            d.cursor.cur_mmco5 = 1
+        else:
+            if current_long >= 0 or long_index > d.frames.max_long_index:
+                return set_error(d, H264_ERR_BITSTREAM, "invalid MMCO long-term index for current picture")
+            existing: int = _find_long(d, long_index)
+            if existing >= 0:
+                d.frames.slot_state[existing] = SLOT_FREE
+            current_long = long_index
+        d.cursor.st_mmco += 1
+    return current_long + 1
+
+
+def mark_decoded_reference(d: H264Decoder) -> int:
+    """Retain the current reference frame and enforce the sequence's DPB limit."""
+    slot: int = d.cursor.cur_slot
+    frame_num: int = d.cursor.cur_frame_num
+    long_index: int = -1
+    if d.cursor.cur_idr != 0:
+        if d.parameters.sh.long_term_reference_flag != 0:
+            if d.parameters.sps.max_num_ref_frames == 0:
+                return set_error(d, H264_ERR_BITSTREAM, "long-term IDR requires a reference buffer")
+            long_index = 0
+            d.frames.max_long_index = 0
+    else:
+        adaptive: bool = d.parameters.sh.adaptive_marking != 0
+        if adaptive:
+            marked: int = _mark_adaptive(d, frame_num)
+            if marked < 0:
+                return marked
+            long_index = marked - 1
+        else:
+            _compute_pic_nums(d, frame_num)
+        oldest: int = -1
+        count: int = 0
+        for ref in range(d.cursor.nslots):
+            status: int = d.frames.slot_state[ref]
+            if status != SLOT_FREE:
+                count += 1
+            if status == SLOT_SHORT and (oldest < 0 or d.frames.slot_ref_num[ref] < d.frames.slot_ref_num[oldest]):
+                oldest = ref
+        if count >= d.cursor.nslots - 1:
+            if adaptive or oldest < 0:
+                return set_error(d, H264_ERR_BITSTREAM, "reference picture marking exceeds the decoded picture buffer")
+            d.frames.slot_state[oldest] = SLOT_FREE
+    if d.cursor.cur_mmco5 != 0:
+        frame_num = 0
+        d.cursor.cur_poc = 0
+        d.cursor.prev_poc_msb = 0
+        d.cursor.prev_poc_lsb = max(0, -d.cursor.cur_delta_poc_bottom)
+        d.cursor.prev_frame_num_offset = 0
+        d.cursor.prev_frame_num = 0
+    d.frames.slot_state[slot] = SLOT_LONG if long_index >= 0 else SLOT_SHORT
+    d.frames.slot_frame_num[slot] = frame_num
+    d.frames.slot_ref_num[slot] = long_index if long_index >= 0 else frame_num
+    d.frames.slot_poc[slot] = d.cursor.cur_poc
+    d.cursor.prev_ref_frame_num = frame_num
+    return 0

@@ -40,7 +40,7 @@ UNSUP_CHROMA_FORMAT: int = 9    # chroma_format_idc != 1
 UNSUP_BIT_DEPTH: int = 10       # bit depth != 8
 UNSUP_WEIGHTED_PRED: int = 11   # weighted_pred_flag = 1 in a P slice
 UNSUP_DATA_PARTITIONING: int = 12  # nal_unit_type 2, 3, 4
-UNSUP_LONG_TERM: int = 13       # long-term reference pictures (MMCO 2/3/4/6, long_term_reference_flag)
+UNSUP_LONG_TERM: int = 13       # retained for the internal decoder error numbering
 UNSUP_FRAME_GAP: int = 14       # gap in frame_num (gaps_in_frame_num_value_allowed_flag)
 UNSUP_LOSSLESS: int = 15        # qpprime_y_zero_transform_bypass_flag = 1
 UNSUP_PIC_SIZE: int = 16        # picture larger than the decoder's limit
@@ -56,6 +56,8 @@ MB_PSKIP: int = 5
 # --- reference slot states --------------------------------------------------
 SLOT_FREE: int = 0
 SLOT_SHORT: int = 1
+SLOT_LONG: int = 2
+MAX_MARKING_OPERATIONS: int = 67
 
 SPS_STRIDE: int = 32
 PPS_STRIDE: int = 20
@@ -279,18 +281,22 @@ class _ReferencePictures:
     frame_store: list[int]
     slot_state: list[int]
     slot_frame_num: list[int]
-    slot_pic_num: list[int]
+    slot_ref_num: list[int]      # PicNum for short-term slots, LongTermPicNum for long-term slots
     slot_poc: list[int]
+    max_long_index: int
     # --- current picture --------------------------------------------------
     ref_list: list[int]
+    picture_marking: list[int]
 
     def __init__(self) -> None:
         self.frame_store = []
         self.slot_state = []
         self.slot_frame_num = []
-        self.slot_pic_num = []
+        self.slot_ref_num = []
         self.slot_poc = []
+        self.max_long_index = -1
         self.ref_list = []
+        self.picture_marking = []
 
 
 class _MacroblockTables:
@@ -401,8 +407,6 @@ class _DecodeCursor:
     prev_poc_lsb: int
     prev_frame_num: int
     prev_frame_num_offset: int
-    # --- per macroblock / per block state of the current picture ----------
-    ref_count: int
     # --- macroblock decoding state ----------------------------------------
     qp: int
     mb_x: int
@@ -491,7 +495,6 @@ class _DecodeCursor:
         self.prev_poc_lsb = 0
         self.prev_frame_num = 0
         self.prev_frame_num_offset = 0
-        self.ref_count = 0
         self.qp = 0
         self.mb_x = 0
         self.mb_y = 0

@@ -9,7 +9,7 @@
 
 import mem
 from dmiv._vendor.h264.bitstream.reader import BitReader, br_u, br_bit, br_ue, br_se, br_more_data
-from dmiv._vendor.h264.decode.state import Sps, Pps, SliceHdr, H264Decoder, set_error, set_unsupported, unsup_name, H264_ERR_BITSTREAM, H264_ERR_MISSING_PS, UNSUP_NONE, UNSUP_CABAC, UNSUP_INTERLACE, UNSUP_FMO, UNSUP_B_SLICE, UNSUP_SP_SI, UNSUP_TRANSFORM_8X8, UNSUP_SCALING_MATRIX, UNSUP_CHROMA_FORMAT, UNSUP_BIT_DEPTH, UNSUP_LOSSLESS, UNSUP_PIC_SIZE, SPS_STRIDE, PPS_STRIDE, MAX_SPS, MAX_PPS, MAX_MB_DIM, MAX_FRAME_MBS, MAX_DPB_MBS
+from dmiv._vendor.h264.decode.state import Sps, Pps, SliceHdr, H264Decoder, set_error, set_unsupported, unsup_name, H264_ERR_BITSTREAM, H264_ERR_MISSING_PS, UNSUP_NONE, UNSUP_CABAC, UNSUP_INTERLACE, UNSUP_FMO, UNSUP_B_SLICE, UNSUP_SP_SI, UNSUP_TRANSFORM_8X8, UNSUP_SCALING_MATRIX, UNSUP_CHROMA_FORMAT, UNSUP_BIT_DEPTH, UNSUP_LOSSLESS, UNSUP_PIC_SIZE, SPS_STRIDE, PPS_STRIDE, MAX_SPS, MAX_PPS, MAX_MB_DIM, MAX_FRAME_MBS, MAX_DPB_MBS, MAX_MARKING_OPERATIONS
 
 def skip_scaling_list(r: BitReader, size: int):
     """scaling_list() of 7.3.2.1.1.1, values discarded."""
@@ -485,7 +485,7 @@ def parse_slice_header(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
                     op = br_ue(d.br)
                     if op == 0:
                         break
-                    if op > 6 or d.br.err != 0 or d.parameters.sh.nmmco > 66:
+                    if op > 6 or d.br.err != 0 or d.parameters.sh.nmmco >= MAX_MARKING_OPERATIONS:
                         return set_error(d, H264_ERR_BITSTREAM, "slice header: bad memory_management_control_operation")
                     a = 0
                     b = 0

@@ -10,3 +10,11 @@ rebuilds its plane addresses when the sequence changes. Residuals, signed
 intermediate filter values and motion vectors retain their integer precision.
 Deblocking checks only the outer edges of P_Skip macroblocks. It can skip an
 entire all-skip picture when its slices use one common reference picture.
+
+The progressive I/P decoder retains short- and long-term references in the same
+pool of frame slots. It initializes and modifies List0 per slice and applies
+adaptive marking after reconstruction. Marking supports IDR long-term
+assignment, MMCO 1–6, frame-number wrap and sliding-window eviction of
+short-term references. Invalid indices, missing pictures, conflicting
+multi-slice marking and DPB overflow are reported through the existing decode
+error path. [ITU-T H.264 clauses 7.4.3, 8.2.4 and 8.2.5](https://www.itu.int/rec/T-REC-H.264-202408-I/en)

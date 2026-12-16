@@ -5,6 +5,7 @@ from pathlib import Path
 from subprocess import PIPE, Popen, run
 from tempfile import TemporaryDirectory
 
+from h264_reference_vectors import valid_vectors, invalid_vectors
 from h264_weight_vectors import HEIGHT, WIDTH, vectors
 
 CASES = [
@@ -65,13 +66,18 @@ def generate(ffmpeg, root):
                       "-pix_fmt", "yuv420p", "-f", "rawvideo", "-").stdout
         assert len(yuv) == frames * (w * h + 2 * ((w + 1) // 2) * ((h + 1) // 2)), name
         path.with_suffix(".yuv").write_bytes(yuv)
-    for name, encoded, expected in vectors():
+    for name, encoded, expected in (*vectors(), *valid_vectors()):
         path = root / f"{name}.h264"
         path.write_bytes(encoded)
         if expected is not None:
             raw = execute(ffmpeg, "-nostdin", "-v", "error", "-threads", "1", "-i", path,
                           "-threads:v", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-").stdout
             assert raw == expected, name
+    for name, encoded, _ in invalid_vectors():
+        (root / f"{name}.h264").write_bytes(encoded)
+    reference = root / "reference-multislice"
+    execute(ffmpeg, "-nostdin", "-v", "error", "-y", "-r", "24", "-i", reference.with_suffix(".h264"),
+            "-c:v", "copy", "-movflags", "frag_keyframe+empty_moov+default_base_moof", reference.with_suffix(".mp4"))
     execute(ffmpeg, "-nostdin", "-v", "error", "-y", "-r", "24", "-i", root / "weighted-fade.h264",
             "-c:v", "copy", "-movflags", "frag_keyframe+empty_moov+default_base_moof", root / "weighted-fade.mp4")
     execute(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
@@ -117,7 +123,7 @@ def check(dmiv, root, exclusive):
             command = ["h264-decode", source] if track is None else ["avc-decode", source, str(track)]
             execute(dmiv, *command, output, str(num), str(den))
             check_y4m(output, source.with_suffix(".yuv").read_bytes(), w, h, num, den)
-        for name, _, expected in vectors():
+        for name, _, expected in (*vectors(), *valid_vectors()):
             output = work / f"{name}.y4m"
             command = ["h264-decode", root / f"{name}.h264", output, "24", "1"]
             if expected is None:
@@ -125,6 +131,13 @@ def check(dmiv, root, exclusive):
             else:
                 execute(dmiv, *command)
                 check_y4m(output, expected, WIDTH, HEIGHT, 24, 1)
+                if name == "reference-multislice":
+                    container = work / "reference-container.y4m"
+                    execute(dmiv, "avc-decode", root / f"{name}.mp4", "0", container, "24", "1")
+                    check_y4m(container, expected, WIDTH, HEIGHT, 24, 1)
+        for name, _, error in invalid_vectors():
+            output = work / f"{name}.y4m"
+            expect_failure(dmiv, ["h264-decode", root / f"{name}.h264", output, "24", "1"], output, error)
         weighted = work / "weighted-container.y4m"
         execute(dmiv, "avc-decode", root / "weighted-fade.mp4", "0", weighted, "24", "1")
         check_y4m(weighted, (root / "weighted-fade.yuv").read_bytes(), 94, 62, 24, 1)
@@ -178,7 +191,7 @@ def check(dmiv, root, exclusive):
                 assert sorted([first.returncode, second.returncode]) == [0, 1], errors
             assert concurrent.read_bytes() == published
         assert not list(work.glob("*.dmiv-tmp-*"))
-    print("PASS H.264 Y4M, byte-exact Annex B and AVC planes, crop, fragments, range and publication checks")
+    print("PASS H.264 Y4M, byte-exact Annex B and AVC planes, reference marking, crop, fragments, range and publication checks")
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  TIGR_REVISION: 87e8f682414cc75eb869ac8972ee54b5f1650e6d
+  TIGR_REVISION: b0fd119b215b8b5152479c3dfa208c4399e4ca17
 
 jobs:
   build:
@@ -33,19 +33,19 @@ jobs:
       - name: Verify the DaoMai bootstrap compiler
         shell: pwsh
         run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'tigr-v0.2.23-windows-x64-embeddable.zip'
+          $archive = Join-Path $env:RUNNER_TEMP 'tigr-v0.2.25-windows-x64-embeddable.zip'
           $homeDir = Join-Path $env:RUNNER_TEMP 'daomai-seed'
-          $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.23'
-          Invoke-WebRequest "$release/tigr-v0.2.23-windows-x64-embeddable.zip" -OutFile $archive
-          if ((Get-FileHash $archive).Hash -ne '2DCAE1DEEF09811784741091B15CCA0CC98E7CC56AC1A9C4DE9F131FB67E782E') {
+          $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.25'
+          Invoke-WebRequest "$release/tigr-v0.2.25-windows-x64-embeddable.zip" -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne 'BB62E8431646BB0AA0724B952EB5625AC4F5C48D2D77FF2A66D4ADE220528BFD') {
             throw 'DaoMai archive checksum mismatch'
           }
           Expand-Archive $archive $homeDir
           $digest = (Get-FileHash "$homeDir/daomai.exe").Hash
-          if ($digest -ne '2CC28C37B0584B6AF3D7E8465403C36D2DE43B7C6DE7616A6A1F9DBEB34CD17B') {
+          if ($digest -ne 'A6F0F0498A4EF569BA7A1C8F6DCA228831997F01E0D6AEE2D8EF07A7DE52975C') {
             throw 'DaoMai executable checksum mismatch'
           }
-          Write-Host "DaoMai v0.2.23 seed SHA-256 $digest"
+          Write-Host "DaoMai v0.2.25 seed SHA-256 $digest"
       - name: Build DaoMai at the pinned revision
         shell: pwsh
         working-directory: tigr
@@ -93,6 +93,8 @@ jobs:
           Copy-Item tests/*.tg $consumer
           python -B tests/h264_weight_vectors.py $consumer
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B tests/h264_reference_vectors.py $consumer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $stdlib = Join-Path $env:RUNNER_TEMP 'daomai-package'
           $compiler = Join-Path $stdlib 'daomai.exe'
           Push-Location $consumer
@@ -103,7 +105,7 @@ jobs:
             }
             foreach ($repeatedCheck in ('wav_resample_api', 'g711_api', 'ima_api', 'aiff_api', 'ogg_opus_api', 'alac_api', 'ms_adpcm_api', 'h264_lifetime')) {
               $fixtureArgs = @()
-              if ($repeatedCheck -eq 'h264_lifetime') { $fixtureArgs = @($consumer, '--weighted') }
+              if ($repeatedCheck -eq 'h264_lifetime') { $fixtureArgs = @($consumer, '--vectors') }
               & $compiler run --strict --path $stdlib "$repeatedCheck.tg" -- 8 @fixtureArgs
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               $driver = Join-Path $PWD "$repeatedCheck.exe"

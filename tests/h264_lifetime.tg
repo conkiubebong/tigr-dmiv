@@ -40,17 +40,18 @@ def main(rounds: int) -> None:
     stress(encoded, reference, rounds)
 
 
-def weighted(rounds: int, directory: str) -> None:
-    encoded: list[int] = fs.read_bytes(directory + "/weighted-multislice.h264")
-    reference: list[int] = fs.read_bytes(directory + "/weighted-multislice.y4m")
+def stress_fixture(rounds: int, directory: str, name: str) -> None:
+    encoded: list[int] = fs.read_bytes(directory + "/" + name + ".h264")
+    reference: list[int] = fs.read_bytes(directory + "/" + name + ".y4m")
     stress(encoded, reference, rounds)
 
 
 args: list[str] = sys.argv
-if args[len(args) - 1] == "--weighted":
+if args[len(args) - 1] == "--vectors":
     repetitions: int = int(args[len(args) - 3])
     main(repetitions)
-    weighted(repetitions, args[len(args) - 2])
+    stress_fixture(repetitions, args[len(args) - 2], "weighted-multislice")
+    stress_fixture(repetitions, args[len(args) - 2], "reference-mmco")
 else:
     main(int(args[len(args) - 1]))
 print("PASS H.264 decoder lifetime")
