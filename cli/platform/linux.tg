@@ -705,17 +705,21 @@ def remux_ts_file(path: str, target: str) -> None:
         _close(i32(source))
 
 
-def _remux_mkv_open(source: int, buffer: int, target: str, media_clock: bool) -> None:
-    size: int = _input_size(source)
-    plan: _MkvPlan = _read_mkv_plan(source, size, buffer, _read_exact, media_clock)
+def _publish_mkv_plan(source: int, size: int, buffer: int, plan: _MkvPlan, target: str, size_error: str) -> None:
     output: _Output = _Output(target)
     try:
         _write_mkv_plan(source, output.fd, buffer, plan, _read_exact, _write_exact)
         if _input_size(source) != size:
-            raise ValueError("MP4 source size changed during remux")
+            raise ValueError(size_error)
         output.publish()
     finally:
         output.discard()
+
+
+def _remux_mkv_open(source: int, buffer: int, target: str, media_clock: bool) -> None:
+    size: int = _input_size(source)
+    plan: _MkvPlan = _read_mkv_plan(source, size, buffer, _read_exact, media_clock)
+    _publish_mkv_plan(source, size, buffer, plan, target, "MP4 source size changed during remux")
 
 
 def remux_mkv_file(path: str, target: str, media_clock: bool) -> None:
@@ -730,21 +734,18 @@ def remux_mkv_file(path: str, target: str, media_clock: bool) -> None:
         _close(i32(source))
 
 
+def _remux_ogg_opus_open(source: int, size: int, buffer: int, target: str) -> None:
+    plan: _MkvPlan = _seekable_ogg_opus_plan(source, size, buffer, _COPY_BYTES, _read_exact)
+    _publish_mkv_plan(source, size, buffer, plan, target, "Ogg source size changed during remux")
+
+
 def remux_ogg_opus_file(path: str, target: str) -> None:
     source: int = _open_input(path)
     try:
         size: int = _input_size(source)
         buffer: int = mem.alloc(_COPY_BYTES)
         try:
-            plan: _MkvPlan = _seekable_ogg_opus_plan(source, size, buffer, _COPY_BYTES, _read_exact)
-            output: _Output = _Output(target)
-            try:
-                _write_mkv_plan(source, output.fd, buffer, plan, _read_exact, _write_exact)
-                if _input_size(source) != size:
-                    raise ValueError("Ogg source size changed during remux")
-                output.publish()
-            finally:
-                output.discard()
+            _remux_ogg_opus_open(source, size, buffer, target)
         finally:
             mem.free(buffer)
     finally:
