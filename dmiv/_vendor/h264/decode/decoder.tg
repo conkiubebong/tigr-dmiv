@@ -25,7 +25,7 @@ from dmiv._vendor.h264.decode.deblock import deblock_picture
 from dmiv._vendor.h264.decode.display_queue import h264_discard_output, h264_output_pending, h264_publish_picture
 from dmiv._vendor.h264.decode.picture_order import update_picture_order
 from dmiv._vendor.h264.decode.references import clear_references, build_ref_list, build_b_ref_lists, save_picture_marking, picture_marking_matches, mark_decoded_reference
-from dmiv._vendor.h264.decode.b_prediction import retain_colocated_motion
+from dmiv._vendor.h264.decode.b_prediction import prepare_b_prediction, retain_colocated_motion
 
 def h264_init(d: H264Decoder):
     """Build the tables and scratch buffers. Call once per decoder."""
@@ -332,6 +332,7 @@ def decode_slice(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
         if rc < 0:
             abandon_picture(d)
             return rc
+        prepare_b_prediction(d)
     rc = decode_slice_data(d)
     if rc < 0:
         abandon_picture(d)

@@ -44,7 +44,9 @@ CAVLC B slices build two lists from picture order count and apply each list's
 modifications independently. Direct prediction retains one preferred motion
 record per 4×4 block for reference pictures. A picture identity resolves
 co-located references after the frame store has reused a slot. The same
-interpolation serves P prediction and both B lists. Biprediction uses 384 bytes
+interpolation serves P prediction and both B lists. Each slice precomputes
+implicit weights and the temporal direct mapping for its active references.
+Biprediction uses 384 bytes
 of sample scratch, with rounded averaging four samples at a time when the
 weights are equal and have no offset. Deblocking matches reference pictures and
 their vectors in either list order.

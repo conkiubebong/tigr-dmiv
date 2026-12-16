@@ -309,6 +309,15 @@ class _ColocatedMotion:
         self.original_refs = []
 
 
+class _BReferencePlan:
+    implicit_weights: list[int]
+    colocated_refs: list[int]
+
+    def __init__(self) -> None:
+        self.implicit_weights = []
+        self.colocated_refs = []
+
+
 class _Bidirectional:
     refs: list[int]
     motion: list[int]
@@ -317,6 +326,7 @@ class _Bidirectional:
     parts: list[int]
     part_refs: list[int]
     history: _ColocatedMotion
+    plan: _BReferencePlan
 
     def __init__(self) -> None:
         self.refs = []
@@ -326,6 +336,7 @@ class _Bidirectional:
         self.parts = []
         self.part_refs = []
         self.history = _ColocatedMotion()
+        self.plan = _BReferencePlan()
 
 
 class _PictureControl:
