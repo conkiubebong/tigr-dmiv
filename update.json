@@ -1,21 +1,20 @@
 {
   "name": "tigr_dmiv",
-  "description": "Decodes ALAC tracks from MP4, M4A and MOV to lossless PCM WAVE using DaoMai v0.2.19. Includes the Tigr source module and six portable CLI bundles.",
-  "summary": "Native Tigr toolkit for image codecs, ALAC, WAVE, AIFF and Ogg Opus audio, and MP4, Matroska and MPEG-TS workflows.",
+  "description": "Adds Microsoft ADPCM WAVE decoding to PCM16 and mono or stereo PCM16 encoding. Includes the Tigr module and six portable CLI bundles built with DaoMai v0.2.21.",
+  "summary": "Native Tigr toolkit for MS ADPCM, ALAC, WAVE, AIFF, Ogg Opus, image codecs, and MP4, Matroska and MPEG-TS workflows.",
   "domain": "video-audio",
   "use_when": "Probe, decode or transform local media with the DMIV library or CLI.",
   "keywords": [
     "media",
+    "ms adpcm",
     "alac",
-    "ogg-opus",
-    "aiff",
+    "ogg opus",
     "wave",
     "mp4",
     "matroska",
-    "mpegts",
-    "codecs"
+    "mpegts"
   ],
-  "latest": "v0.3.4",
+  "latest": "v0.3.5",
   "versions": {
     "v0.1.0": {
       "url": "https://github.com/conkiubebong/tigr-dmiv/releases/download/v0.1.0/tigr-dmiv-v0.1.0.zip",
@@ -68,6 +67,12 @@
     "v0.3.4": {
       "url": "https://github.com/conkiubebong/tigr_dmiv/releases/download/v0.3.4/tigr_dmiv-v0.3.4.zip",
       "sha256": "341bff0193759cfdb18453b6ce783c7b56a0babf540e5808d7e8df07228de0d0",
+      "date": "2026-12-16",
+      "dependencies": {}
+    },
+    "v0.3.5": {
+      "url": "https://github.com/conkiubebong/tigr_dmiv/releases/download/v0.3.5/tigr_dmiv-v0.3.5.zip",
+      "sha256": "7edaed54f6a134a628a59bf8bf69feede58437f84e48a37d42dc19cd632e671c",
       "date": "2026-12-16",
       "dependencies": {}
     }
