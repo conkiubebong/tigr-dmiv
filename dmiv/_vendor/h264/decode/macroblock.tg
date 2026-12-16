@@ -590,11 +590,15 @@ def decode_inter_mb(d: H264Decoder, mb: int, mbt: int) -> int:
     add_chroma_residual(d)
     return 0
 
-def decode_skip_mb(d: H264Decoder, mb: int) -> int:
-    """P_Skip: 16x16 prediction from reference index 0, no residual."""
+def _skip_begin(d: H264Decoder, mb: int) -> None:
     mb_begin(d, mb)
     d.mb_kind[mb] = MB_PSKIP
     d.mb_qp[mb] = d.qp
+
+
+def decode_skip_mb(d: H264Decoder, mb: int) -> int:
+    """P_Skip: 16x16 prediction from reference index 0, no residual."""
+    _skip_begin(d, mb)
     slot = d.ref_list[0]
     if slot < 0:
         return set_error(d, H264_ERR_MISSING_REF, "P_Skip macroblock " + str(mb) + " has no reference picture")
@@ -605,6 +609,57 @@ def decode_skip_mb(d: H264Decoder, mb: int) -> int:
     mc_partition(d, 0, 0, 4, 4, slot, mx, my)
     d.st_skip = d.st_skip + 1
     return 0
+
+
+def _copy_zero_skip_row(d: H264Decoder, slot: int, first: int, count: int) -> None:
+    y_stride: int = d.width
+    c_stride: int = d.cwidth
+    y_width: int = count * 16
+    c_width: int = count * 8
+    y_offset: int = (first // d.mbw) * 16 * y_stride + (first % d.mbw) * 16
+    c_offset: int = (first // d.mbw) * 8 * c_stride + (first % d.mbw) * 8
+    y_source: int = slot * d.ysize + y_offset
+    c_source: int = slot * d.csize + c_offset
+    y_target: int = d.cur_y + y_offset
+    c_target: int = d.cur_c + c_offset
+    for y in range(16):
+        offset: int = y * y_stride
+        d.pool_y.copy_from(d.pool_y, y_source + offset, y_target + offset, y_width)
+    for y in range(8):
+        offset: int = y * c_stride
+        d.pool_u.copy_from(d.pool_u, c_source + offset, c_target + offset, c_width)
+        d.pool_v.copy_from(d.pool_v, c_source + offset, c_target + offset, c_width)
+
+
+def _decode_skip_run(d: H264Decoder, first: int, count: int) -> int:
+    slot: int = d.ref_list[0]
+    if count == 1 or slot < 0:
+        return decode_skip_mb(d, first)
+
+    mb: int = first
+    end: int = first + count
+    while mb < end:
+        row_end: int = min(end, mb + d.mbw - mb % d.mbw)
+        while mb < row_end:
+            _skip_begin(d, mb)
+            mv_predict_skip(d)
+            mv_store(d, 0, 0, 4, 4, 0, slot, d.pmx, d.pmy)
+            if d.pmx == 0 and d.pmy == 0:
+                # Every later skip in this row has this same-slice, zero-MV
+                # reference-0 block on its left, which forces a zero predictor.
+                start: int = mb
+                mb += 1
+                while mb < row_end:
+                    _skip_begin(d, mb)
+                    mv_store(d, 0, 0, 4, 4, 0, slot, 0, 0)
+                    mb += 1
+                _copy_zero_skip_row(d, slot, start, mb - start)
+            else:
+                mc_partition(d, 0, 0, 4, 4, slot, d.pmx, d.pmy)
+                mb += 1
+    d.st_skip += count
+    return 0
+
 
 def decode_mb(d: H264Decoder, mb: int) -> int:
     """macroblock_layer() of 7.3.5."""
@@ -649,12 +704,10 @@ def decode_slice_data(d: H264Decoder) -> int:
             if d.br.err != 0 or run > total - mb:
                 return set_error(d, H264_ERR_BITSTREAM, "bad mb_skip_run at macroblock " + str(mb))
             if run > 0:
-                while run > 0:
-                    rc = decode_skip_mb(d, mb)
-                    if rc < 0:
-                        return rc
-                    mb = mb + 1
-                    run = run - 1
+                rc = _decode_skip_run(d, mb, run)
+                if rc < 0:
+                    return rc
+                mb += run
                 more = br_more_data(d.br)
         if more:
             if mb >= total:
