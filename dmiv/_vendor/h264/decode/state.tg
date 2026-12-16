@@ -34,7 +34,6 @@ UNSUP_CABAC: int = 1            # entropy_coding_mode_flag = 1
 UNSUP_INTERLACE: int = 2        # frame_mbs_only_flag = 0 (field pictures / MBAFF)
 UNSUP_FMO: int = 3              # num_slice_groups_minus1 > 0
 UNSUP_ASO: int = 4              # slices not in raster order / repeated macroblocks
-UNSUP_B_SLICE: int = 5          # slice_type B
 UNSUP_SP_SI: int = 6            # slice_type SP or SI
 UNSUP_TRANSFORM_8X8: int = 7    # transform_8x8_mode_flag = 1
 UNSUP_SCALING_MATRIX: int = 8   # seq/pic scaling matrix present
@@ -688,8 +687,6 @@ def unsup_name(reason: int) -> str:
         return "flexible macroblock ordering (num_slice_groups_minus1>0)"
     if reason == UNSUP_ASO:
         return "arbitrary slice order or repeated macroblocks"
-    if reason == UNSUP_B_SLICE:
-        return "B slices"
     if reason == UNSUP_SP_SI:
         return "SP/SI slices"
     if reason == UNSUP_TRANSFORM_8X8:

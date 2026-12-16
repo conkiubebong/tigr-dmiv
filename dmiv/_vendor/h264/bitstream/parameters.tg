@@ -9,7 +9,7 @@
 
 import mem
 from dmiv._vendor.h264.bitstream.reader import BitReader, br_u, br_bit, br_ue, br_se, br_more_data
-from dmiv._vendor.h264.decode.state import Sps, Pps, SliceHdr, H264Decoder, set_error, set_unsupported, unsup_name, H264_ERR_BITSTREAM, H264_ERR_MISSING_PS, UNSUP_NONE, UNSUP_INTERLACE, UNSUP_FMO, UNSUP_B_SLICE, UNSUP_SP_SI, UNSUP_TRANSFORM_8X8, UNSUP_SCALING_MATRIX, UNSUP_CHROMA_FORMAT, UNSUP_BIT_DEPTH, UNSUP_LOSSLESS, UNSUP_PIC_SIZE, SPS_STRIDE, SPS_POC_CYCLE, SPS_POC_CYCLE_STRIDE, PPS_STRIDE, MAX_SPS, MAX_PPS, MAX_MB_DIM, MAX_FRAME_MBS, MAX_DPB_MBS, MAX_MARKING_OPERATIONS
+from dmiv._vendor.h264.decode.state import Sps, Pps, SliceHdr, H264Decoder, set_error, set_unsupported, unsup_name, H264_ERR_BITSTREAM, H264_ERR_MISSING_PS, UNSUP_NONE, UNSUP_INTERLACE, UNSUP_FMO, UNSUP_SP_SI, UNSUP_TRANSFORM_8X8, UNSUP_SCALING_MATRIX, UNSUP_CHROMA_FORMAT, UNSUP_BIT_DEPTH, UNSUP_LOSSLESS, UNSUP_PIC_SIZE, SPS_STRIDE, SPS_POC_CYCLE, SPS_POC_CYCLE_STRIDE, PPS_STRIDE, MAX_SPS, MAX_PPS, MAX_MB_DIM, MAX_FRAME_MBS, MAX_DPB_MBS, MAX_MARKING_OPERATIONS
 
 def skip_scaling_list(r: BitReader, size: int):
     """scaling_list() of 7.3.2.1.1.1, values discarded."""
@@ -567,8 +567,6 @@ def parse_slice_header(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
         return set_unsupported(d, d.parameters.sps.unsup, unsup_name(d.parameters.sps.unsup) + " [SPS, profile_idc=" + str(d.parameters.sps.profile_idc) + "]")
     if d.parameters.pps.unsup != UNSUP_NONE:
         return set_unsupported(d, d.parameters.pps.unsup, unsup_name(d.parameters.pps.unsup) + " [PPS, profile_idc=" + str(d.parameters.sps.profile_idc) + "]")
-    if st == 1 and d.parameters.pps.entropy_coding_mode != 0:
-        return set_unsupported(d, UNSUP_B_SLICE, "CABAC B slices (slice_type=1)")
     if st == 3 or st == 4:
         return set_unsupported(d, UNSUP_SP_SI, "SP/SI slices (slice_type=" + str(st) + ")")
     d.parameters.sh.first_mb = sh_first_mb
@@ -666,7 +664,7 @@ def parse_slice_header(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
                     d.parameters.operations.mmco_b.append(b)
                     d.parameters.sh.nmmco = d.parameters.sh.nmmco + 1
     d.parameters.sh.cabac_init_idc = -1
-    if d.parameters.pps.entropy_coding_mode == 1 and st == 0:
+    if d.parameters.pps.entropy_coding_mode == 1 and (st == 0 or st == 1):
         d.parameters.sh.cabac_init_idc = br_ue(d.br)
         if d.parameters.sh.cabac_init_idc > 2:
             return set_error(d, H264_ERR_BITSTREAM, "slice header: cabac_init_idc out of range")

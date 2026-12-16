@@ -59,6 +59,7 @@ if args[len(args) - 1] == "--vectors":
     stress_fixture(repetitions, args[len(args) - 2], "reorder-poc-cycle")
     stress_fixture(repetitions, args[len(args) - 2], "reorder-idr-drain")
     stress_fixture(repetitions, args[len(args) - 2], "b-explicit")
+    stress_fixture(repetitions, args[len(args) - 2], "b-cabac-pcm-skip")
     stress_fixture(repetitions, args[len(args) - 2], "b-temporal-intra-colocated")
 else:
     main(int(args[len(args) - 1]))

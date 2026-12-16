@@ -5,6 +5,7 @@ from dmiv._vendor.h264.bitstream.reader import br_se, br_te, br_ue
 from dmiv._vendor.h264.decode.b_prediction import b_direct, mc_b_partition
 from dmiv._vendor.h264.decode.inter_prediction import mv_predict_grid, mv_store_grid, pack_motion
 from dmiv._vendor.h264.decode.state import H264Decoder, H264_ERR_BITSTREAM, H264_ERR_MISSING_REF, MB_B, set_error
+from dmiv._vendor.h264.entropy.cabac_inter import cabac_b_sub_type, cabac_mvd, cabac_ref_idx, cabac_store_mvd
 
 # Two direction masks per pair in Table 7-14, with List0 = 1 and List1 = 2.
 _B_PAIR_DIRECTIONS: list[int] = [5, 10, 9, 6, 13, 14, 7, 11, 15]
@@ -27,7 +28,7 @@ def _b_parts(parts: list[int], ox: int, oy: int, width: int, height: int,
         by += h4
 
 
-def _plan_b(d: H264Decoder, mbt: int) -> int:
+def _plan_b(d: H264Decoder, mbt: int, arithmetic: bool) -> int:
     parts = d.frames.control.bidirectional.parts
     parts.resize(0)
     direct_size = 2 if d.parameters.sps.direct_8x8 != 0 else 1
@@ -45,7 +46,7 @@ def _plan_b(d: H264Decoder, mbt: int) -> int:
             _b_parts(parts, 2, 0, 2, 4, 2, 4, directions >> 2, 4, 1)
     else:
         for group in range(4):
-            sub = br_ue(d.br)
+            sub = cabac_b_sub_type(d.residual.cabac, d.br) if arithmetic else br_ue(d.br)
             if d.br.err != 0 or sub > 12:
                 return set_error(d, H264_ERR_BITSTREAM, "invalid B sub_mb_type at macroblock " + str(d.cursor.mb_addr))
             bx = (group & 1) * 2
@@ -56,7 +57,8 @@ def _plan_b(d: H264Decoder, mbt: int) -> int:
     return 0
 
 
-def _read_b_refs(d: H264Decoder, list_index: int, active: int) -> int:
+def _read_b_refs(d: H264Decoder, list_index: int, active: int, contexts: list[int],
+                 subpartitioned: bool, arithmetic: bool) -> int:
     b = d.frames.control.bidirectional
     bit = 1 << list_index
     previous_group = -1
@@ -65,16 +67,27 @@ def _read_b_refs(d: H264Decoder, list_index: int, active: int) -> int:
         group = part >> 15
         if group != previous_group:
             ref = 0
-            if active > 1 and ((part >> 10) & bit) != 0:
+            uses_list = ((part >> 10) & bit) != 0
+            if arithmetic:
+                bx = part & 3
+                by = (part >> 2) & 3
+                w4 = 2 if subpartitioned else (part >> 4) & 7
+                h4 = 2 if subpartitioned else (part >> 7) & 7
+                # An implied zero clears the entropy contexts for direct and
+                # unused partitions, whose reconstructed vectors are separate.
+                count = active if uses_list else 1
+                ref = cabac_ref_idx(d.residual.cabac, d.br, contexts, bx, by, w4, h4, count)
+            elif active > 1 and uses_list:
                 ref = br_te(d.br, active - 1)
-                if d.br.err != 0 or ref >= active:
-                    return set_error(d, H264_ERR_BITSTREAM, "invalid B reference index at macroblock " + str(d.cursor.mb_addr))
+            if d.br.err != 0 or ref < 0 or ref >= active:
+                return set_error(d, H264_ERR_BITSTREAM, "invalid B reference index at macroblock " + str(d.cursor.mb_addr))
             b.part_refs[list_index * 4 + group] = ref
             previous_group = group
     return 0
 
 
-def _read_b_vectors(d: H264Decoder, list_index: int, grid: list[int], refs: list[int], origin: int) -> int:
+def _read_b_vectors(d: H264Decoder, list_index: int, grid: list[int], refs: list[int],
+                    contexts: list[int], origin: int, arithmetic: bool) -> int:
     b = d.frames.control.bidirectional
     bit = 1 << list_index
     d.cursor.mvmask = 0
@@ -91,8 +104,15 @@ def _read_b_vectors(d: H264Decoder, list_index: int, grid: list[int], refs: list
             slot = refs[ref]
             if slot < 0:
                 return set_error(d, H264_ERR_MISSING_REF, "B reference index has no picture at macroblock " + str(d.cursor.mb_addr))
-            dx = br_se(d.br)
-            dy = br_se(d.br)
+            dx = 0
+            dy = 0
+            if arithmetic:
+                dx = cabac_mvd(d.residual.cabac, d.br, contexts, bx, by, False)
+                dy = cabac_mvd(d.residual.cabac, d.br, contexts, bx, by, True)
+                cabac_store_mvd(contexts, bx, by, w4, h4, dx, dy)
+            else:
+                dx = br_se(d.br)
+                dy = br_se(d.br)
             mv_predict_grid(d, grid, bx, by, w4, ref, (part >> 12) & 7)
             mx = d.cursor.pmx + dx
             my = d.cursor.pmy + dy
@@ -105,19 +125,19 @@ def _read_b_vectors(d: H264Decoder, list_index: int, grid: list[int], refs: list
     return 0
 
 
-def decode_b_inter(d: H264Decoder, mbt: int) -> int:
+def decode_b_inter(d: H264Decoder, mbt: int, arithmetic: bool = False) -> int:
     """Decode the predictions in a B inter or skip macroblock."""
     d.blocks.mb_kind[d.cursor.mb_addr] = MB_B
-    rc = _plan_b(d, mbt)
+    rc = _plan_b(d, mbt, arithmetic)
     if rc < 0:
         return rc
     b = d.frames.control.bidirectional
     b.part_refs.resize(8)
     if mbt != 0:
-        rc = _read_b_refs(d, 0, d.parameters.sh.num_ref_idx_active)
+        rc = _read_b_refs(d, 0, d.parameters.sh.num_ref_idx_active, d.residual.cabac.edges.motion, mbt == 22, arithmetic)
         if rc < 0:
             return rc
-        rc = _read_b_refs(d, 1, d.parameters.sh.num_ref_idx_l1_active)
+        rc = _read_b_refs(d, 1, d.parameters.sh.num_ref_idx_l1_active, d.residual.cabac.edges.motion_l1, mbt == 22, arithmetic)
         if rc < 0:
             return rc
     for i in range(len(b.parts)):
@@ -128,10 +148,10 @@ def decode_b_inter(d: H264Decoder, mbt: int) -> int:
                 return rc
     origin = d.cursor.mb_y * 4 * d.cursor.b4w + d.cursor.mb_x * 4
     if mbt != 0:
-        rc = _read_b_vectors(d, 0, d.blocks.neighbours.motion, d.frames.ref_list, origin)
+        rc = _read_b_vectors(d, 0, d.blocks.neighbours.motion, d.frames.ref_list, d.residual.cabac.edges.motion, origin, arithmetic)
         if rc < 0:
             return rc
-        rc = _read_b_vectors(d, 1, b.motion, b.refs, origin)
+        rc = _read_b_vectors(d, 1, b.motion, b.refs, d.residual.cabac.edges.motion_l1, origin, arithmetic)
         if rc < 0:
             return rc
     for i in range(len(b.parts)):

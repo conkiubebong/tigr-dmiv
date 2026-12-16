@@ -9,11 +9,15 @@ class CabacEdges:
     flags: list[int]
     above: list[int]
     motion: list[int]
+    above_l1: list[int]
+    motion_l1: list[int]
 
     def __init__(self):
         self.flags = []
         self.above = []
         self.motion = []
+        self.above_l1 = []
+        self.motion_l1 = []
 
 class Cabac:
     """Arithmetic interval and adaptive states for one slice."""

@@ -12,11 +12,12 @@ CABAC_DC_CR: int = 512
 CABAC_NOT_NXN: int = 1024
 CABAC_SKIP: int = 2048
 CABAC_UNAVAILABLE: int = 4096
+CABAC_DIRECT: int = 8192
 CABAC_PCM_FLAGS: int = CABAC_NOT_NXN | CABAC_DC_Y | CABAC_DC_CB | CABAC_DC_CR | 47
 
-def cabac_intra_mb_type(c: Cabac, r: BitReader, intra_slice: bool) -> int:
-    ctx = 17
-    base = 17
+def cabac_intra_mb_type(c: Cabac, r: BitReader, intra_slice: bool, inter_context: int = 17) -> int:
+    ctx = inter_context
+    base = inter_context
     extra = 0
     if intra_slice:
         ctx = 3 + ((c.left & CABAC_NOT_NXN) >> 10) + ((c.top & CABAC_NOT_NXN) >> 10)

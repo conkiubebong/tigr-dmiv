@@ -24,11 +24,12 @@ index and frame slot in one record per 4×4 block. Integer prediction uses
 fixed-width copies for 8- and 16-byte rows. A coded inter macroblock with no
 residual coefficients keeps its prediction without an inverse transform.
 
-CABAC I/P parsing uses a nine-bit interval offset and adaptive contexts.
+CABAC I/P/B parsing uses a nine-bit interval offset and adaptive contexts.
 It stores one row of macroblock flags and one row of packed motion
-contexts for P prediction. Both entropy paths share coefficient scaling,
+contexts per reference list used by the slice. Direct and unused partitions
+contribute zero to the CABAC reference and motion-difference contexts. Both entropy paths share coefficient scaling,
 motion compensation, inverse transform and deblocking. I_PCM resets the
-arithmetic interval and preserves the probability states. Each P slice
+arithmetic interval and preserves the probability states. Each P or B slice
 selects its probability table with `cabac_init_idc`. The context and
 arithmetic tables come from H.264 Tables 9-12–9-21 and 9-44–9-45.
 [ITU-T H.264](https://www.itu.int/rec/T-REC-H.264-202408-I/en)
@@ -40,7 +41,7 @@ decoder uses the SPS reorder bound, keeps the zero-delay path when the bound
 is zero, and drains at sequence changes and end of input. MMCO 5 starts a
 new output epoch. IDR pictures honor the flag to discard prior pending output.
 
-CAVLC B slices build two lists from picture order count and apply each list's
+B slices build two lists from picture order count and apply each list's
 modifications independently. Direct prediction retains one preferred motion
 record per 4�4 block for reference pictures. A picture identity resolves
 co-located references after the frame store has reused a slot. The same

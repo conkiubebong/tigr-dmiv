@@ -436,6 +436,8 @@ def h264_release_frames(d: H264Decoder) -> None:
     d.residual.cabac.edges.flags = []
     d.residual.cabac.edges.above = []
     d.residual.cabac.edges.motion = []
+    d.residual.cabac.edges.above_l1 = []
+    d.residual.cabac.edges.motion_l1 = []
     d.br.data = []
     d.br.pos = 0
     d.br.limit = 0
