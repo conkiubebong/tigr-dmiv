@@ -5,6 +5,7 @@ from pathlib import Path
 from subprocess import PIPE, Popen, run
 from tempfile import TemporaryDirectory
 
+from h264_motion_vectors import overlong_golomb, vectors as motion_vectors
 from h264_reference_vectors import valid_vectors, invalid_vectors
 from h264_weight_vectors import HEIGHT, WIDTH, vectors
 
@@ -75,6 +76,14 @@ def generate(ffmpeg, root):
             assert raw == expected, name
     for name, encoded, _ in invalid_vectors():
         (root / f"{name}.h264").write_bytes(encoded)
+    for name, encoded, frames in motion_vectors():
+        path = root / f"{name}.h264"
+        path.write_bytes(encoded)
+        raw = execute(ffmpeg, "-nostdin", "-v", "error", "-threads", "1", "-i", path,
+                      "-threads:v", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-").stdout
+        assert len(raw) == frames * WIDTH * HEIGHT * 3 // 2, name
+        path.with_suffix(".yuv").write_bytes(raw)
+    (root / "overlong-golomb.h264").write_bytes(overlong_golomb())
     reference = root / "reference-multislice"
     execute(ffmpeg, "-nostdin", "-v", "error", "-y", "-r", "24", "-i", reference.with_suffix(".h264"),
             "-c:v", "copy", "-movflags", "frag_keyframe+empty_moov+default_base_moof", reference.with_suffix(".mp4"))
@@ -138,6 +147,14 @@ def check(dmiv, root, exclusive):
         for name, _, error in invalid_vectors():
             output = work / f"{name}.y4m"
             expect_failure(dmiv, ["h264-decode", root / f"{name}.h264", output, "24", "1"], output, error)
+        for name, _, _ in motion_vectors():
+            source = root / f"{name}.h264"
+            output = work / f"{name}.y4m"
+            execute(dmiv, "h264-decode", source, output, "24", "1")
+            check_y4m(output, source.with_suffix(".yuv").read_bytes(), WIDTH, HEIGHT, 24, 1)
+        overlong = work / "overlong-golomb.y4m"
+        expect_failure(dmiv, ["h264-decode", root / "overlong-golomb.h264", overlong, "24", "1"],
+                       overlong, b"slice header: bad slice_type or truncated")
         weighted = work / "weighted-container.y4m"
         execute(dmiv, "avc-decode", root / "weighted-fade.mp4", "0", weighted, "24", "1")
         check_y4m(weighted, (root / "weighted-fade.yuv").read_bytes(), 94, 62, 24, 1)

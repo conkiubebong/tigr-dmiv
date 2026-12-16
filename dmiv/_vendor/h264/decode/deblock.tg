@@ -11,6 +11,7 @@
 
 import mem
 from dmiv._vendor.h264.decode.state import H264Decoder, MB_I4x4, MB_I16x16, MB_IPCM, MB_P, MB_PSKIP
+from dmiv._vendor.h264.decode.inter_prediction import motion_x, motion_y, motion_slot
 from dmiv._vendor.h264.entropy.tables import DB_ALPHA, DB_BETA, DB_TC0_1, DB_TC0_2, DB_TC0_3, CHROMA_QP
 
 def db_tc0(index_a: int, bs: int) -> int:
@@ -161,14 +162,18 @@ def bs_inner(d: H264Decoder, g: int, p: int) -> int:
     p and g (neither in an intra macroblock)."""
     if d.blocks.neighbours.nz_y[g] != 0 or d.blocks.neighbours.nz_y[p] != 0:
         return 2
-    if d.blocks.neighbours.refpic[g] != d.blocks.neighbours.refpic[p]:
+    current: int = d.blocks.neighbours.motion[g]
+    prior: int = d.blocks.neighbours.motion[p]
+    if current == prior:
+        return 0
+    if motion_slot(current) != motion_slot(prior):
         return 1
-    dx = d.blocks.neighbours.mvx[g] - d.blocks.neighbours.mvx[p]
+    dx = motion_x(current) - motion_x(prior)
     if dx < 0:
         dx = 0 - dx
     if dx >= 4:
         return 1
-    dy = d.blocks.neighbours.mvy[g] - d.blocks.neighbours.mvy[p]
+    dy = motion_y(current) - motion_y(prior)
     if dy < 0:
         dy = 0 - dy
     if dy >= 4:

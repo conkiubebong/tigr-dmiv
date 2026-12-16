@@ -237,10 +237,7 @@ class SliceHdr:
 class _BlockNeighbours:
     nz_y: list[int]
     ipm: list[int]
-    mvx: list[int]
-    mvy: list[int]
-    refidx: list[int]
-    refpic: list[int]
+    motion: list[int]
     nz_cb: list[int]
     nz_cr: list[int]
     # --- reference list of the current slice ------------------------------
@@ -248,10 +245,7 @@ class _BlockNeighbours:
     def __init__(self) -> None:
         self.nz_y = []
         self.ipm = []
-        self.mvx = []
-        self.mvy = []
-        self.refidx = []
-        self.refpic = []
+        self.motion = []
         self.nz_cb = []
         self.nz_cr = []
 

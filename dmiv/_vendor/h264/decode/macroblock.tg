@@ -581,10 +581,12 @@ def decode_inter_mb(d: H264Decoder, mb: int, mbt: int) -> int:
     cbp = br_me(d.br, False)
     if cbp < 0:
         return set_error(d, H264_ERR_BITSTREAM, "bad coded_block_pattern at macroblock " + str(mb))
-    if cbp > 0:
-        if read_qp_delta(d) < 0:
-            return set_error(d, H264_ERR_BITSTREAM, "mb_qp_delta out of range at macroblock " + str(mb))
+    if cbp != 0 and read_qp_delta(d) < 0:
+        return set_error(d, H264_ERR_BITSTREAM, "mb_qp_delta out of range at macroblock " + str(mb))
     d.blocks.mb_qp[mb] = d.cursor.qp
+    if cbp == 0:
+        # mb_begin already cleared the neighbouring coefficient counts.
+        return 0
     if parse_residual(d, cbp, 0) < 0:
         return set_error(d, H264_ERR_BITSTREAM, "invalid residual data at macroblock " + str(mb))
     add_luma_residual(d)

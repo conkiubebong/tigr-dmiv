@@ -132,14 +132,8 @@ def alloc_sequence(d: H264Decoder, nslots: int):
     d.blocks.neighbours.nz_y.resize(n4)
     d.blocks.neighbours.ipm = []
     d.blocks.neighbours.ipm.resize(n4)
-    d.blocks.neighbours.mvx = []
-    d.blocks.neighbours.mvx.resize(n4)
-    d.blocks.neighbours.mvy = []
-    d.blocks.neighbours.mvy.resize(n4)
-    d.blocks.neighbours.refidx = []
-    fill_value(d.blocks.neighbours.refidx, n4, -1)
-    d.blocks.neighbours.refpic = []
-    fill_value(d.blocks.neighbours.refpic, n4, -1)
+    d.blocks.neighbours.motion = []
+    d.blocks.neighbours.motion.resize(n4)
     d.blocks.neighbours.nz_cb = []
     d.blocks.neighbours.nz_cb.resize(total * 4)
     d.blocks.neighbours.nz_cr = []
@@ -440,10 +434,7 @@ def h264_release_frames(d: H264Decoder) -> None:
     d.blocks.mb_qp = []
     d.blocks.neighbours.nz_y = []
     d.blocks.neighbours.ipm = []
-    d.blocks.neighbours.mvx = []
-    d.blocks.neighbours.mvy = []
-    d.blocks.neighbours.refidx = []
-    d.blocks.neighbours.refpic = []
+    d.blocks.neighbours.motion = []
     d.blocks.neighbours.nz_cb = []
     d.blocks.neighbours.nz_cr = []
     d.blocks.sl_disable = []

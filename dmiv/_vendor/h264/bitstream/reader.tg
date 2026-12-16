@@ -140,7 +140,7 @@ def br_ue(r: BitReader) -> int:
     z = 0
     while br_bit(r) == 0:
         z = z + 1
-        if z > 32 or r.err != 0:
+        if z > 31 or r.err != 0:
             r.err = 1
             return 0
     if z == 0:

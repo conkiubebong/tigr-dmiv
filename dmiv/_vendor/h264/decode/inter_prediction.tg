@@ -5,12 +5,27 @@
 # partitions) and sample interpolation (8.4.2.2.1 luma quarter-sample,
 # 8.4.2.2.2 chroma eighth-sample).
 #
-# Motion data lives in picture-wide grids with one entry per 4x4 luma
-# block: d.blocks.neighbours.refidx (reference index, -1 for intra), d.blocks.neighbours.mvx / d.blocks.neighbours.mvy (quarter
-# samples), d.blocks.neighbours.refpic (frame-store slot of the reference, for deblocking).
+# Each 4x4 block has one motion record. The low two 16-bit lanes are signed
+# quarter-sample x and y. The next two five-bit fields hold the reference-list
+# index and the decoded-picture slot, biased by one so zero represents intra.
 
 import mem
 from dmiv._vendor.h264.decode.state import H264Decoder
+
+_VECTOR_AND_REF_MASK: int = (1 << 37) - 1
+_ZERO_VECTOR_REF0: int = 1 << 32
+
+def motion_x(record: int) -> int:
+    return ((record & 65535) ^ 32768) - 32768
+
+def motion_y(record: int) -> int:
+    return (((record >> 16) & 65535) ^ 32768) - 32768
+
+def _motion_ref(record: int) -> int:
+    return ((record >> 32) & 31) - 1
+
+def motion_slot(record: int) -> int:
+    return (record >> 37) - 1
 
 def median3(a: int, b: int, c: int) -> int:
     if a > b:
@@ -38,26 +53,27 @@ def mv_predict(d: H264Decoder, bx: int, by: int, w4: int, ref: int, mode: int):
     ay = 0
     if bx > 0 or d.cursor.avail_a != 0:
         avail_a = 1
-        i = g - 1
-        ref_a = d.blocks.neighbours.refidx[i]
-        ax = d.blocks.neighbours.mvx[i]
-        ay = d.blocks.neighbours.mvy[i]
+        motion_a: int = d.blocks.neighbours.motion[g - 1]
+        ref_a = _motion_ref(motion_a)
+        ax = motion_x(motion_a)
+        ay = motion_y(motion_a)
     avail_b = 0
     ref_b = -1
     bxv = 0
     byv = 0
     if by > 0 or d.cursor.avail_b != 0:
         avail_b = 1
-        i = g - d.cursor.b4w
-        ref_b = d.blocks.neighbours.refidx[i]
-        bxv = d.blocks.neighbours.mvx[i]
-        byv = d.blocks.neighbours.mvy[i]
+        motion_b: int = d.blocks.neighbours.motion[g - d.cursor.b4w]
+        ref_b = _motion_ref(motion_b)
+        bxv = motion_x(motion_b)
+        byv = motion_y(motion_b)
     # C, replaced by D when C is not available (6.4.11.7)
     avail_c = 0
     ref_c = -1
     cxv = 0
     cyv = 0
     cx = bx + w4
+    c_offset: int = w4
     if by == 0:
         if cx < 4:
             avail_c = d.cursor.avail_b
@@ -65,12 +81,7 @@ def mv_predict(d: H264Decoder, bx: int, by: int, w4: int, ref: int, mode: int):
             avail_c = d.cursor.avail_c
     elif cx < 4:
         avail_c = (d.cursor.mvmask >> ((by - 1) * 4 + cx)) & 1
-    if avail_c != 0:
-        i = g - d.cursor.b4w + w4
-        ref_c = d.blocks.neighbours.refidx[i]
-        cxv = d.blocks.neighbours.mvx[i]
-        cyv = d.blocks.neighbours.mvy[i]
-    else:
+    if avail_c == 0:
         avail_d = 0
         if bx > 0 and by > 0:
             avail_d = 1
@@ -80,12 +91,13 @@ def mv_predict(d: H264Decoder, bx: int, by: int, w4: int, ref: int, mode: int):
             avail_d = d.cursor.avail_a
         else:
             avail_d = d.cursor.avail_d
-        if avail_d != 0:
-            avail_c = 1
-            i = g - d.cursor.b4w - 1
-            ref_c = d.blocks.neighbours.refidx[i]
-            cxv = d.blocks.neighbours.mvx[i]
-            cyv = d.blocks.neighbours.mvy[i]
+        avail_c = avail_d
+        c_offset = -1
+    if avail_c != 0:
+        motion_c: int = d.blocks.neighbours.motion[g - d.cursor.b4w + c_offset]
+        ref_c = _motion_ref(motion_c)
+        cxv = motion_x(motion_c)
+        cyv = motion_y(motion_c)
     if mode == 1 and ref_b == ref:
         d.cursor.pmx = bxv
         d.cursor.pmy = byv
@@ -130,13 +142,10 @@ def mv_predict_skip(d: H264Decoder):
         d.cursor.pmy = 0
         return
     g = (d.cursor.mb_y * 4) * d.cursor.b4w + d.cursor.mb_x * 4
-    i = g - 1
-    if d.blocks.neighbours.refidx[i] == 0 and d.blocks.neighbours.mvx[i] == 0 and d.blocks.neighbours.mvy[i] == 0:
-        d.cursor.pmx = 0
-        d.cursor.pmy = 0
-        return
-    i = g - d.cursor.b4w
-    if d.blocks.neighbours.refidx[i] == 0 and d.blocks.neighbours.mvx[i] == 0 and d.blocks.neighbours.mvy[i] == 0:
+    # Compare the low 37 bits (motion and list index), regardless of slot.
+    left: int = d.blocks.neighbours.motion[g - 1]
+    above: int = d.blocks.neighbours.motion[g - d.cursor.b4w]
+    if (left & _VECTOR_AND_REF_MASK) == _ZERO_VECTOR_REF0 or (above & _VECTOR_AND_REF_MASK) == _ZERO_VECTOR_REF0:
         d.cursor.pmx = 0
         d.cursor.pmy = 0
         return
@@ -145,18 +154,25 @@ def mv_predict_skip(d: H264Decoder):
 def mv_store(d: H264Decoder, bx: int, by: int, w4: int, h4: int, ref: int, slot: int, mx: int, my: int):
     """Record the motion of a partition in the grids and mark its blocks as
     decoded in d.cursor.mvmask."""
-    y = 0
-    while y < h4:
-        g = (d.cursor.mb_y * 4 + by + y) * d.cursor.b4w + d.cursor.mb_x * 4 + bx
-        x = 0
-        while x < w4:
-            d.blocks.neighbours.refidx[g + x] = ref
-            d.blocks.neighbours.refpic[g + x] = slot
-            d.blocks.neighbours.mvx[g + x] = mx
-            d.blocks.neighbours.mvy[g + x] = my
-            d.cursor.mvmask = d.cursor.mvmask | (1 << ((by + y) * 4 + bx + x))
-            x = x + 1
-        y = y + 1
+    record: int = (mx & 65535) | ((my & 65535) << 16) | ((ref + 1) << 32) | ((slot + 1) << 37)
+    grid: list[int] = d.blocks.neighbours.motion
+    stride: int = d.cursor.b4w
+    start: int = (d.cursor.mb_y * 4 + by) * stride + d.cursor.mb_x * 4 + bx
+    if w4 == 4:
+        for y in range(h4):
+            row: int = start + y * stride
+            grid[row] = record
+            grid[row + 1] = record
+            grid[row + 2] = record
+            grid[row + 3] = record
+        d.cursor.mvmask |= ((1 << (h4 * 4)) - 1) << (by * 4)
+        return
+    mask: int = ((1 << w4) - 1) << bx
+    for y in range(h4):
+        row: int = start + y * stride
+        for x in range(w4):
+            grid[row + x] = record
+        d.cursor.mvmask |= mask << ((by + y) * 4)
 
 # ---------------------------------------------------------------------------
 # Luma interpolation
@@ -243,6 +259,22 @@ def mc_fetch_patch(pool: int, sbase: int, pw_pic: int, ph_pic: int, x0: int, y0:
 
 def mc_copy_within(pool: int, sb: int, db: int, stride: int, w: int, h: int):
     """Copy a w x h block between two pictures of the same pool."""
+    source: i64 = i64(pool + sb)
+    target: i64 = i64(pool + db)
+    step: i64 = i64(stride)
+    if w == 16:
+        for _ in range(h):
+            mem.write_i64(int(target), mem.read_i64(int(source)))
+            mem.write_i64(int(target.wrapping_add(i64(8))), mem.read_i64(int(source.wrapping_add(i64(8)))))
+            source = source.wrapping_add(step)
+            target = target.wrapping_add(step)
+        return
+    if w == 8:
+        for _ in range(h):
+            mem.write_i64(int(target), mem.read_i64(int(source)))
+            source = source.wrapping_add(step)
+            target = target.wrapping_add(step)
+        return
     for y in range(h):
         row: int = pool + y * stride
         mem.copy(row + db, row + sb, w)
@@ -550,6 +582,9 @@ def mc_chroma_plane(pool: int, sbase: int, dbase: int, cw: int, ch: int, x0: int
     ix = x0 + (mx >> 3)
     iy = y0 + (my >> 3)
     dst = dbase + y0 * cw + x0
+    if fx == 0 and fy == 0 and ix >= 0 and iy >= 0 and ix + w <= cw and iy + h <= ch:
+        mc_copy_within(pool, sbase + iy * cw + ix, dst, cw, w, h)
+        return
     wa = (8 - fx) * (8 - fy)
     wb = fx * (8 - fy)
     wc = (8 - fx) * fy
@@ -560,13 +595,10 @@ def mc_chroma_plane(pool: int, sbase: int, dbase: int, cw: int, ch: int, x0: int
             s = sbase + (iy + y) * cw + ix
             t = dst + y * cw
             x = 0
-            if wb == 0 and wc == 0:
-                mem.copy(pool + t, pool + s, w)
-            else:
-                while x < w:
-                    q = s + x
-                    mem.write_u8(pool + (t + x), (wa * mem.read_u8(pool + q) + wb * mem.read_u8(pool + (q + 1)) + wc * mem.read_u8(pool + (q + cw)) + wd * mem.read_u8(pool + (q + cw + 1)) + 32) >> 6)
-                    x = x + 1
+            while x < w:
+                q = s + x
+                mem.write_u8(pool + (t + x), (wa * mem.read_u8(pool + q) + wb * mem.read_u8(pool + (q + 1)) + wc * mem.read_u8(pool + (q + cw)) + wd * mem.read_u8(pool + (q + cw + 1)) + 32) >> 6)
+                x = x + 1
             y = y + 1
         return
     y = 0

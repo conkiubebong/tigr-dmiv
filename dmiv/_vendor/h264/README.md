@@ -18,3 +18,8 @@ assignment, MMCO 1–6, frame-number wrap and sliding-window eviction of
 short-term references. Invalid indices, missing pictures, conflicting
 multi-slice marking and DPB overflow are reported through the existing decode
 error path. [ITU-T H.264 clauses 7.4.3, 8.2.4 and 8.2.5](https://www.itu.int/rec/T-REC-H.264-202408-I/en)
+
+Motion prediction stores the two signed vector components, reference-list
+index and frame slot in one record per 4×4 block. Integer prediction uses
+fixed-width copies for 8- and 16-byte rows. A coded inter macroblock with no
+residual coefficients keeps its prediction without an inverse transform.
