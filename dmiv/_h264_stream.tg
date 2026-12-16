@@ -5,6 +5,7 @@ from ._h264_frames import _H264Frames, _feed_annexb, _feed_mp4_avc
 from ._media_stream import _PagedMediaInput
 from ._mp4_packets import Mp4PacketIndex
 from ._stream import _COPY_BYTES, _read_demux_movie, _read_index_from_layout, _scan_layout
+from ._vendor.h264.decode.decoder import h264_release_frames
 from ._y4m_output import _Y4mSink
 from ._y4m_stream import _FileY4mSink
 
@@ -24,11 +25,14 @@ def _write_h264_y4m(source: int, target: int, size: int, buffer: int, track: int
                     read_at: Callable[[int, int, int, int], None], write: Callable[[int, int, int], None]) -> None:
     frames: _H264Frames = _H264Frames(numerator, denominator)
     sink: _FileY4mSink = _FileY4mSink(target, buffer + _COPY_BYTES, write)
-    if track >= 0:
-        _decode_mp4_file(source, size, buffer, track, frames, sink, read_at)
-    else:
-        input: _PagedMediaInput = _PagedMediaInput(source, size, buffer, read_at, _COPY_BYTES)
-        empty: list[int] = []
-        _feed_annexb(input, empty, frames, sink)
-    frames.finish()
-    sink.flush()
+    try:
+        if track >= 0:
+            _decode_mp4_file(source, size, buffer, track, frames, sink, read_at)
+        else:
+            input: _PagedMediaInput = _PagedMediaInput(source, size, buffer, read_at, _COPY_BYTES)
+            empty: list[int] = []
+            _feed_annexb(input, empty, frames, sink)
+        frames.finish()
+        sink.flush()
+    finally:
+        h264_release_frames(frames.decoder)

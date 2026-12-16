@@ -64,8 +64,8 @@ MAX_PPS: int = 256
 # Size limits. They bound the memory a (possibly damaged) SPS can make the
 # decoder allocate; larger streams are refused with UNSUP_PIC_SIZE.
 MAX_MB_DIM: int = 256           # 4096 samples per side
-MAX_FRAME_MBS: int = 8704       # MaxFS of level 4.2 (1920x1088 is 8160)
-MAX_DPB_MBS: int = 34816        # MaxDpbMbs of level 4.2: max_num_ref_frames <= MAX_DPB_MBS / frame size in MBs
+MAX_FRAME_MBS: int = 36864      # Level 5.1 MaxFS
+MAX_DPB_MBS: int = 184320       # Level 5.1 MaxDpbMbs, excluding the current picture
 
 class Sps:
     """Sequence parameter set (7.3.2.1.1). `unsup` is UNSUP_NONE when the

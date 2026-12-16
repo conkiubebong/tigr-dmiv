@@ -102,11 +102,11 @@ def alloc_sequence(d: H264Decoder, nslots: int):
     d.b2w = d.mbw * 2
     d.nslots = nslots
     d.pool_y = []
-    fill_zeros(d.pool_y, nslots * d.ysize)
+    d.pool_y.resize(nslots * d.ysize)
     d.pool_u = []
-    fill_zeros(d.pool_u, nslots * d.csize)
+    d.pool_u.resize(nslots * d.csize)
     d.pool_v = []
-    fill_zeros(d.pool_v, nslots * d.csize)
+    d.pool_v.resize(nslots * d.csize)
     d.slot_state = []
     fill_zeros(d.slot_state, nslots)
     d.slot_frame_num = []
@@ -117,28 +117,28 @@ def alloc_sequence(d: H264Decoder, nslots: int):
     fill_zeros(d.slot_poc, nslots)
     total = d.mbw * d.mbh
     d.mb_kind = []
-    fill_zeros(d.mb_kind, total)
+    d.mb_kind.resize(total)
     d.mb_slice = []
     fill_value(d.mb_slice, total, -1)
     d.mb_qp = []
-    fill_zeros(d.mb_qp, total)
+    d.mb_qp.resize(total)
     n4 = total * 16
     d.nz_y = []
-    fill_zeros(d.nz_y, n4)
+    d.nz_y.resize(n4)
     d.ipm = []
-    fill_zeros(d.ipm, n4)
+    d.ipm.resize(n4)
     d.mvx = []
-    fill_zeros(d.mvx, n4)
+    d.mvx.resize(n4)
     d.mvy = []
-    fill_zeros(d.mvy, n4)
+    d.mvy.resize(n4)
     d.refidx = []
     fill_value(d.refidx, n4, -1)
     d.refpic = []
     fill_value(d.refpic, n4, -1)
     d.nz_cb = []
-    fill_zeros(d.nz_cb, total * 4)
+    d.nz_cb.resize(total * 4)
     d.nz_cr = []
-    fill_zeros(d.nz_cr, total * 4)
+    d.nz_cr.resize(total * 4)
     d.out_slot = -1
 
 def free_all_slots(d: H264Decoder):
@@ -276,14 +276,9 @@ def start_picture(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
     if want < 1:
         want = 1
     want = want + 1
-    if d.mbw != d.sps.mb_width or d.mbh != d.sps.mb_height or d.nslots != want:
-        if nal_type != 5:
-            return set_error(d, H264_ERR_MISSING_REF, "sequence parameters changed without an IDR picture")
-        alloc_sequence(d, want)
-    d.crop_l = d.sps.crop_left
-    d.crop_r = d.sps.crop_right
-    d.crop_t = d.sps.crop_top
-    d.crop_b = d.sps.crop_bottom
+    reconfigure: bool = d.mbw != d.sps.mb_width or d.mbh != d.sps.mb_height or d.nslots != want
+    if reconfigure and nal_type != 5:
+        return set_error(d, H264_ERR_MISSING_REF, "sequence parameters changed without an IDR picture")
     max_fn = 1 << d.sps.log2_max_frame_num
     fn = d.sh.frame_num
     if nal_type == 5:
@@ -291,6 +286,8 @@ def start_picture(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
             return set_error(d, H264_ERR_BITSTREAM, "IDR picture with nal_ref_idc 0")
         if d.sh.long_term_reference_flag == 1:
             return set_unsupported(d, UNSUP_LONG_TERM, "long-term reference pictures (long_term_reference_flag=1)")
+        if reconfigure:
+            alloc_sequence(d, want)
         free_all_slots(d)
         d.wait_idr = 0
         d.prev_ref_frame_num = 0
@@ -344,6 +341,10 @@ def start_picture(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
                 poc = poc - 1
         d.prev_frame_num_offset = off
         d.prev_frame_num = fn
+    d.crop_l = d.sps.crop_left
+    d.crop_r = d.sps.crop_right
+    d.crop_t = d.sps.crop_top
+    d.crop_b = d.sps.crop_bottom
     # --- frame store slot ---
     d.cur_slot = -1
     slot = -1
@@ -558,3 +559,41 @@ def h264_reset(d: H264Decoder):
     d.err = 0
     d.unsup = 0
     d.err_msg = ""
+
+
+def h264_release_frames(d: H264Decoder) -> None:
+    """Discard decoded pictures, macroblock tables and pending NAL storage.
+
+    Parameter sets and codec tables are retained. The next picture must be
+    an IDR. Use h264_reset when the next stream can reuse the same buffers.
+    """
+    h264_reset(d)
+    d.out_slot = -1
+    d.out_width = 0
+    d.out_height = 0
+    d.nslots = 0
+    d.pool_y = []
+    d.pool_u = []
+    d.pool_v = []
+    d.slot_state = []
+    d.slot_frame_num = []
+    d.slot_pic_num = []
+    d.slot_poc = []
+    d.mb_kind = []
+    d.mb_slice = []
+    d.mb_qp = []
+    d.nz_y = []
+    d.ipm = []
+    d.mvx = []
+    d.mvy = []
+    d.refidx = []
+    d.refpic = []
+    d.nz_cb = []
+    d.nz_cr = []
+    d.sl_disable = []
+    d.sl_alpha = []
+    d.sl_beta = []
+    d.br.data = []
+    d.br.pos = 0
+    d.br.limit = 0
+    d.br.err = 0

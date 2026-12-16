@@ -39,7 +39,7 @@ from a terminal. Use `.\dmiv.exe --help` from PowerShell. See the
 
 ## Build and use
 
-The native build workflow verifies and uses the released DaoMai v0.2.21
+The native build workflow verifies and uses the released DaoMai v0.2.23
 compiler with its packaged runtime. Build from the checkout with the following commands.
 
 ```sh
@@ -186,7 +186,7 @@ Fragmented input may contain an initialization movie and multiple `moof` boxes, 
 
 `dmiv avc-extract movie.mp4 0 video.h264` writes Annex B from `avc1` and `avc3` tracks. It converts 1-, 2- and 4-byte NAL lengths and emits configuration parameter sets at the start and when the sample description changes. The output is still compressed AVC and can be passed into [Tigr H.264](https://github.com/conkiubebong/tigr_h264). [ISO AVC carriage specification](https://www.iso.org/standard/89118.html)
 
-`dmiv h264-decode INPUT OUTPUT FPS_NUM FPS_DEN` reads Annex B. `dmiv avc-decode INPUT TRACK OUTPUT FPS_NUM FPS_DEN` reads an `avc1` or `avc3` track from conventional or fragmented MP4/MOV directly. Both write progressive YUV4MPEG2 with cropped 8-bit I420 planes. The caller specifies a constant output rate. The Y4M header uses MPEG-2 chroma siting and leaves the sample aspect ratio unspecified. Container edits, presentation clocks and color metadata are outside this output path. [H.264 specification](https://www.itu.int/rec/T-REC-H.264)
+`dmiv h264-decode INPUT OUTPUT FPS_NUM FPS_DEN` reads Annex B. `dmiv avc-decode INPUT TRACK OUTPUT FPS_NUM FPS_DEN` reads an `avc1` or `avc3` track from conventional or fragmented MP4/MOV directly. Both write progressive YUV4MPEG2 with cropped 8-bit I420 planes. The decoder accepts supported CAVLC I/P streams through UHD and DCI 4K. The portable CLI buffers up to 64 MiB of Y4M output; the Windows and Linux native entry points stream the output. The caller specifies a constant output rate. The Y4M header uses MPEG-2 chroma siting and leaves the sample aspect ratio unspecified. Container edits, presentation clocks and color metadata are outside this output path. [H.264 specification](https://www.itu.int/rec/T-REC-H.264)
 
 The vendored Tigr decoder accepts the progressive 4:2:0 CAVLC subset with I and P slices. It rejects unsupported tools such as CABAC, B slices and interlacing. Y4M requires consistent cropped dimensions. The desktop decode path uses 1 MiB input and output buffers with exclusive publication. The portable CLI uses buffered output with a 64 MiB limit. The public `h264_annexb_y4m` and `mp4_avc_y4m` APIs accept a caller-selected byte budget for their owned result. [Source snapshot](dmiv/_vendor/h264/README.md)
 

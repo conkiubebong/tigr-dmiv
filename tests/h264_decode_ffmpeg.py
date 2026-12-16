@@ -11,6 +11,7 @@ CASES = [
     ("fragments.mp4", 144, 96, 12, 1, 0, 15),
     ("inband.mp4", 128, 96, 19, 1, 0, 13),
     ("quicktime.mov", 112, 72, 24, 1, 0, 10),
+    ("uhd.mp4", 3840, 2160, 24, 1, 0, 4),
 ]
 PAGE = 1048576
 
@@ -39,7 +40,7 @@ def generate(ffmpeg, root):
         if name == "inband.mp4":
             tags = ["-tag:v", "avc3"]
             values += ["repeat-headers=1"]
-        if name == "cropped.mp4":
+        if name in {"cropped.mp4", "uhd.mp4"}:
             values += ["slices=3"]
         x264 = ":".join(["bframes=0", "ref=2", "keyint=7", "scenecut=0", "threads=1", *values])
         execute(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", *testsrc, *outputs,
