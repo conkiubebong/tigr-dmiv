@@ -39,7 +39,7 @@ from a terminal. Use `.\dmiv.exe --help` from PowerShell. See the
 
 ## Build and use
 
-The native build workflow verifies and uses the released DaoMai 0.2.19
+The native build workflow verifies and uses the released DaoMai v0.2.21
 compiler with its packaged runtime. Build from the checkout with the following commands.
 
 ```sh

@@ -686,21 +686,25 @@ def remux_ts_file(path: str, target: str) -> None:
         _close(source)
 
 
+def _remux_mkv_open(source: int, buffer: int, target: str, media_clock: bool) -> None:
+    size: int = _input_size(source, buffer)
+    plan: _MkvPlan = _read_mkv_plan(source, size, buffer, _read_exact, media_clock)
+    output: _Output = _Output(target)
+    try:
+        _write_mkv_plan(source, output.handle, buffer, plan, _read_exact, _write_exact)
+        if _input_size(source, buffer) != size:
+            raise ValueError("MP4 source size changed during remux")
+        output.publish()
+    finally:
+        output.discard()
+
+
 def remux_mkv_file(path: str, target: str, media_clock: bool) -> None:
     source: int = _open_input(path)
     try:
         buffer: int = mem.alloc(_COPY_BYTES)
         try:
-            size: int = _input_size(source, buffer)
-            plan: _MkvPlan = _read_mkv_plan(source, size, buffer, _read_exact, media_clock)
-            output: _Output = _Output(target)
-            try:
-                _write_mkv_plan(source, output.handle, buffer, plan, _read_exact, _write_exact)
-                if _input_size(source, buffer) != size:
-                    raise ValueError("MP4 source size changed during remux")
-                output.publish()
-            finally:
-                output.discard()
+            _remux_mkv_open(source, buffer, target, media_clock)
         finally:
             mem.free(buffer)
     finally:
