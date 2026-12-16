@@ -1,6 +1,6 @@
 # tigr_h264 / h264_mb.tg
 #
-# Slice data and macroblock layer for CAVLC I and P slices (H.264 7.3.4,
+# Slice data and macroblock layer for CAVLC I/P and CABAC I slices (H.264 7.3.4,
 # 7.3.5): macroblock types, intra prediction modes, reference indices and
 # motion vector differences, coded_block_pattern, mb_qp_delta, residual
 # parsing with dequantisation, and reconstruction into the current picture.
@@ -10,6 +10,8 @@ from dmiv._vendor.h264.bitstream.reader import br_ue, br_se, br_te, br_me, br_bi
 from dmiv._vendor.h264.decode.state import H264Decoder, set_error, H264_ERR_BITSTREAM, H264_ERR_MISSING_REF, MB_I4x4, MB_I16x16, MB_IPCM, MB_P, MB_PSKIP
 from dmiv._vendor.h264.entropy.tables import ZIGZAG4, BLK_X, BLK_Y, CHROMA_QP
 from dmiv._vendor.h264.entropy.cavlc import cavlc_residual
+from dmiv._vendor.h264.entropy.cabac import cabac_intra_slice, cabac_start, cabac_end
+from dmiv._vendor.h264.entropy.cabac_intra import cabac_intra_mb_type, cabac_i4_remainder, cabac_chroma_mode, cabac_cbp, cabac_qp_delta, cabac_coefficients, CABAC_CBP_MASK, CABAC_DC_Y, CABAC_DC_CB, CABAC_DC_CR, CABAC_PCM_FLAGS
 from dmiv._vendor.h264.decode.reconstruction import idct4x4_add, idct_dc_add, luma_dc_transform, chroma_dc_transform, pred4x4, pred16x16, pred_chroma8x8
 from dmiv._vendor.h264.decode.inter_prediction import mv_predict, mv_predict_skip, mv_store, mc_partition, mc_weighted_rows
 
@@ -86,7 +88,27 @@ def chroma_nc(nz: list[int], cx: int, cy: int, c: int, stride: int, avail_a: int
         return nz[c - stride]
     return 0
 
-def parse_residual(d: H264Decoder, cbp: int, i16: int) -> int:
+def _cabac_block_ctx(nz: list[int], g: int, stride: int, has_left: bool, has_top: bool) -> int:
+    # An unavailable neighbour is inferred as coded for an intra macroblock.
+    ctx = 0
+    if not has_left or nz[g - 1] != 0:
+        ctx = 1
+    if not has_top or nz[g - stride] != 0:
+        ctx = ctx + 2
+    return ctx
+
+def _cabac_dc(d: H264Decoder, category: int, count: int, flag: int) -> int:
+    ctx = 0
+    if (d.residual.cabac.left & flag) != 0:
+        ctx = 1
+    if (d.residual.cabac.top & flag) != 0:
+        ctx = ctx + 2
+    tc = cabac_coefficients(d.residual.cabac, d.br, d.residual.blk, category, count, ctx)
+    if tc > 0:
+        d.residual.cabac.flags = d.residual.cabac.flags | flag
+    return tc
+
+def parse_residual(d: H264Decoder, cbp: int, i16: int, arithmetic: bool) -> int:
     """residual() of 7.3.5.3 with scaling (8.5.9, 8.5.12.1): fills d.residual.coef
     with scaled coefficients and d.residual.blk_nz with what each block needs.
     Returns 0 or -1 (bitstream error)."""
@@ -99,8 +121,11 @@ def parse_residual(d: H264Decoder, cbp: int, i16: int) -> int:
         d.residual.blk_nz[k] = 0
         k = k + 1
     if i16 != 0:
-        nc = luma_nc(d, 0, 0, gbase)
-        tc = cavlc_residual(d, nc, 16)
+        tc = 0
+        if arithmetic:
+            tc = _cabac_dc(d, 0, 16, CABAC_DC_Y)
+        else:
+            tc = cavlc_residual(d, luma_nc(d, 0, 0, gbase), 16)
         if tc < 0:
             return -1
         if tc > 0:
@@ -122,38 +147,29 @@ def parse_residual(d: H264Decoder, cbp: int, i16: int) -> int:
             bx = BLK_X[k]
             by = BLK_Y[k]
             g = gbase + by * d.cursor.b4w + bx
-            nc = luma_nc(d, bx, by, g)
             sb = by * 4 + bx
             co = sb * 16
-            if i16 != 0:
-                tc = cavlc_residual(d, nc, 15)
-                if tc < 0:
-                    return -1
-                if tc > 0:
-                    i = 0
-                    while i < 15:
-                        lv = d.residual.blk[i]
-                        if lv != 0:
-                            pos = ZIGZAG4[i + 1]
-                            d.residual.coef[co + pos] = (lv * d.scratch.dq[qm + pos]) << q6
-                        i = i + 1
-                    d.residual.blk_nz[sb] = 2
+            count = 16 - i16
+            tc = 0
+            if arithmetic:
+                ctx = _cabac_block_ctx(d.blocks.neighbours.nz_y, g, d.cursor.b4w, bx > 0 or d.cursor.avail_a != 0, by > 0 or d.cursor.avail_b != 0)
+                tc = cabac_coefficients(d.residual.cabac, d.br, d.residual.blk, 2 - i16, count, ctx)
             else:
-                tc = cavlc_residual(d, nc, 16)
-                if tc < 0:
-                    return -1
-                if tc > 0:
-                    i = 0
-                    while i < 16:
-                        lv = d.residual.blk[i]
-                        if lv != 0:
-                            pos = ZIGZAG4[i]
-                            d.residual.coef[co + pos] = (lv * d.scratch.dq[qm + pos]) << q6
-                        i = i + 1
-                    if tc == 1 and d.residual.blk[0] != 0:
-                        d.residual.blk_nz[sb] = 1
-                    else:
-                        d.residual.blk_nz[sb] = 2
+                tc = cavlc_residual(d, luma_nc(d, bx, by, g), count)
+            if tc < 0:
+                return -1
+            if tc > 0:
+                i = 0
+                while i < count:
+                    lv = d.residual.blk[i]
+                    if lv != 0:
+                        pos = ZIGZAG4[i + i16]
+                        d.residual.coef[co + pos] = (lv * d.scratch.dq[qm + pos]) << q6
+                    i = i + 1
+                if i16 == 0 and tc == 1 and d.residual.blk[0] != 0:
+                    d.residual.blk_nz[sb] = 1
+                else:
+                    d.residual.blk_nz[sb] = 2
             d.blocks.neighbours.nz_y[g] = tc
         k = k + 1
     cc = cbp >> 4
@@ -163,7 +179,11 @@ def parse_residual(d: H264Decoder, cbp: int, i16: int) -> int:
             qpc = chroma_qp(qp, d.parameters.pps.chroma_qp_offset)
             if comp == 1:
                 qpc = chroma_qp(qp, d.parameters.pps.chroma_qp_offset2)
-            tc = cavlc_residual(d, -1, 4)
+            tc = 0
+            if arithmetic:
+                tc = _cabac_dc(d, 3, 4, CABAC_DC_CB << comp)
+            else:
+                tc = cavlc_residual(d, -1, 4)
             if tc < 0:
                 return -1
             if tc > 0:
@@ -195,12 +215,23 @@ def parse_residual(d: H264Decoder, cbp: int, i16: int) -> int:
                     cx = k & 1
                     cy = k >> 1
                     c = cbase + cy * d.cursor.b2w + cx
-                    nc = 0
-                    if comp == 0:
-                        nc = chroma_nc(d.blocks.neighbours.nz_cb, cx, cy, c, d.cursor.b2w, d.cursor.avail_a, d.cursor.avail_b)
+                    tc = 0
+                    if arithmetic:
+                        has_left = cx > 0 or d.cursor.avail_a != 0
+                        has_top = cy > 0 or d.cursor.avail_b != 0
+                        ctx = 0
+                        if comp == 0:
+                            ctx = _cabac_block_ctx(d.blocks.neighbours.nz_cb, c, d.cursor.b2w, has_left, has_top)
+                        else:
+                            ctx = _cabac_block_ctx(d.blocks.neighbours.nz_cr, c, d.cursor.b2w, has_left, has_top)
+                        tc = cabac_coefficients(d.residual.cabac, d.br, d.residual.blk, 4, 15, ctx)
                     else:
-                        nc = chroma_nc(d.blocks.neighbours.nz_cr, cx, cy, c, d.cursor.b2w, d.cursor.avail_a, d.cursor.avail_b)
-                    tc = cavlc_residual(d, nc, 15)
+                        nc = 0
+                        if comp == 0:
+                            nc = chroma_nc(d.blocks.neighbours.nz_cb, cx, cy, c, d.cursor.b2w, d.cursor.avail_a, d.cursor.avail_b)
+                        else:
+                            nc = chroma_nc(d.blocks.neighbours.nz_cr, cx, cy, c, d.cursor.b2w, d.cursor.avail_a, d.cursor.avail_b)
+                        tc = cavlc_residual(d, nc, 15)
                     if tc < 0:
                         return -1
                     if tc > 0:
@@ -267,8 +298,12 @@ def add_chroma_residual(d: H264Decoder):
             k = k + 1
         comp = comp + 1
 
-def read_qp_delta(d: H264Decoder) -> int:
-    dqp = br_se(d.br)
+def read_qp_delta(d: H264Decoder, arithmetic: bool) -> int:
+    dqp = 0
+    if arithmetic:
+        dqp = cabac_qp_delta(d.residual.cabac, d.br)
+    else:
+        dqp = br_se(d.br)
     if dqp < -26 or dqp > 25:
         return -1
     d.cursor.qp = (d.cursor.qp + dqp + 52) % 52
@@ -352,6 +387,7 @@ def neighbour_i4_mode(d: H264Decoder, nb_mb: int, g_nb: int, inside: bool, avail
 
 def decode_intra_mb(d: H264Decoder, mb: int, mbt: int) -> int:
     """Intra macroblock other than I_PCM. mbt is the I-slice mb_type."""
+    arithmetic = d.parameters.pps.entropy_coding_mode != 0
     cip = d.parameters.pps.constrained_intra_pred
     ia = d.cursor.avail_a
     ib = d.cursor.avail_b
@@ -386,8 +422,12 @@ def decode_intra_mb(d: H264Decoder, mb: int, mbt: int) -> int:
             if pred < 0:
                 pred = 2
             mode = pred
-            if br_bit(d.br) == 0:
+            rem = -1
+            if arithmetic:
+                rem = cabac_i4_remainder(d.residual.cabac, d.br)
+            elif br_bit(d.br) == 0:
                 rem = br_u(d.br, 3)
+            if rem >= 0:
                 if rem < pred:
                     mode = rem
                 else:
@@ -404,18 +444,29 @@ def decode_intra_mb(d: H264Decoder, mb: int, mbt: int) -> int:
         cbp = ((t // 4) % 3) << 4
         if t >= 12:
             cbp = cbp | 15
-    chroma_mode = br_ue(d.br)
+    chroma_mode = 0
+    if arithmetic:
+        chroma_mode = cabac_chroma_mode(d.residual.cabac, d.br)
+    else:
+        chroma_mode = br_ue(d.br)
     if d.br.err != 0 or chroma_mode > 3:
         return set_error(d, H264_ERR_BITSTREAM, "bad intra_chroma_pred_mode at macroblock " + str(mb))
     if i16 == 0:
-        cbp = br_me(d.br, True)
+        if arithmetic:
+            cbp = cabac_cbp(d.residual.cabac, d.br)
+        else:
+            cbp = br_me(d.br, True)
         if cbp < 0:
             return set_error(d, H264_ERR_BITSTREAM, "bad coded_block_pattern at macroblock " + str(mb))
     if cbp > 0 or i16 != 0:
-        if read_qp_delta(d) < 0:
+        if read_qp_delta(d, arithmetic) < 0:
             return set_error(d, H264_ERR_BITSTREAM, "mb_qp_delta out of range at macroblock " + str(mb))
+    elif arithmetic:
+        d.residual.cabac.previous_qp_delta = 0
+    if arithmetic:
+        d.residual.cabac.flags = d.residual.cabac.flags | (cbp & CABAC_CBP_MASK)
     d.blocks.mb_qp[mb] = d.cursor.qp
-    if parse_residual(d, cbp, i16) < 0:
+    if parse_residual(d, cbp, i16, arithmetic) < 0:
         return set_error(d, H264_ERR_BITSTREAM, "invalid residual data at macroblock " + str(mb))
     # --- reconstruction ---
     w = d.cursor.width
@@ -581,13 +632,13 @@ def decode_inter_mb(d: H264Decoder, mb: int, mbt: int) -> int:
     cbp = br_me(d.br, False)
     if cbp < 0:
         return set_error(d, H264_ERR_BITSTREAM, "bad coded_block_pattern at macroblock " + str(mb))
-    if cbp != 0 and read_qp_delta(d) < 0:
+    if cbp != 0 and read_qp_delta(d, False) < 0:
         return set_error(d, H264_ERR_BITSTREAM, "mb_qp_delta out of range at macroblock " + str(mb))
     d.blocks.mb_qp[mb] = d.cursor.qp
     if cbp == 0:
         # mb_begin already cleared the neighbouring coefficient counts.
         return 0
-    if parse_residual(d, cbp, 0) < 0:
+    if parse_residual(d, cbp, 0, False) < 0:
         return set_error(d, H264_ERR_BITSTREAM, "invalid residual data at macroblock " + str(mb))
     add_luma_residual(d)
     add_chroma_residual(d)
@@ -708,12 +759,60 @@ def decode_mb(d: H264Decoder, mb: int) -> int:
         return set_error(d, H264_ERR_BITSTREAM, "invalid or truncated data in macroblock " + str(mb))
     return 0
 
+def _decode_cabac_intra_slice(d: H264Decoder) -> int:
+    total = d.cursor.mbw * d.cursor.mbh
+    mb = d.parameters.sh.first_mb
+    cabac_intra_slice(d.residual.cabac, d.br, d.cursor.qp, d.cursor.mbw)
+    if d.br.err != 0:
+        return set_error(d, H264_ERR_BITSTREAM, "invalid CABAC slice start")
+    while mb < total:
+        mb_begin(d, mb)
+        # Unavailable neighbours contribute luma CBP 15 and coded DC.
+        unavailable = 15 | CABAC_DC_Y | CABAC_DC_CB | CABAC_DC_CR
+        d.residual.cabac.left = unavailable
+        if d.cursor.avail_a != 0:
+            d.residual.cabac.left = d.residual.cabac.flags
+        d.residual.cabac.top = unavailable
+        if d.cursor.avail_b != 0:
+            d.residual.cabac.top = d.residual.cabac.row[d.cursor.mb_x]
+        d.residual.cabac.flags = 0
+        mbt = cabac_intra_mb_type(d.residual.cabac, d.br)
+        if d.br.err != 0:
+            return set_error(d, H264_ERR_BITSTREAM, "invalid CABAC macroblock type at macroblock " + str(mb))
+        rc = 0
+        if mbt == 25:
+            while (d.br.pos & 7) != 0:
+                bit = br_bit(d.br)
+                if bit != 0 or d.br.err != 0:
+                    return set_error(d, H264_ERR_BITSTREAM, "invalid I_PCM byte alignment")
+            rc = decode_ipcm(d, mb)
+            if rc < 0:
+                return rc
+            d.residual.cabac.flags = CABAC_PCM_FLAGS
+            d.residual.cabac.previous_qp_delta = 0
+            cabac_start(d.residual.cabac, d.br)
+        else:
+            rc = decode_intra_mb(d, mb, mbt)
+            if rc < 0:
+                return rc
+        d.residual.cabac.row[d.cursor.mb_x] = d.residual.cabac.flags
+        end = cabac_end(d.residual.cabac, d.br)
+        if d.br.err != 0:
+            return set_error(d, H264_ERR_BITSTREAM, "truncated CABAC data at macroblock " + str(mb))
+        mb = mb + 1
+        if end != 0:
+            d.cursor.mbs_done = mb
+            return 0
+    return set_error(d, H264_ERR_BITSTREAM, "CABAC slice has no termination at the end of the picture")
+
 def decode_slice_data(d: H264Decoder) -> int:
-    """slice_data() of 7.3.4 for CAVLC, starting at d.parameters.sh.first_mb. Updates
+    """slice_data() of 7.3.4 starting at d.parameters.sh.first_mb. Updates
     d.cursor.mbs_done. Returns 0 or a negative error."""
     total = d.cursor.mbw * d.cursor.mbh
     mb = d.parameters.sh.first_mb
     d.cursor.qp = d.parameters.pps.pic_init_qp + d.parameters.sh.qp_delta
+    if d.parameters.pps.entropy_coding_mode != 0:
+        return _decode_cabac_intra_slice(d)
     is_p = d.parameters.sh.slice_type == 0
     more = br_more_data(d.br)
     if not more:

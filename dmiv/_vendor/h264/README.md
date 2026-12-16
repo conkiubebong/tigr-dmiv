@@ -23,3 +23,10 @@ Motion prediction stores the two signed vector components, reference-list
 index and frame slot in one record per 4×4 block. Integer prediction uses
 fixed-width copies for 8- and 16-byte rows. A coded inter macroblock with no
 residual coefficients keeps its prediction without an inverse transform.
+
+CABAC I-slice parsing uses a nine-bit interval offset and adaptive contexts.
+It stores only one row of macroblock flags and reuses the CAVLC path's
+coefficient scaling, prediction, inverse transform and deblocking. I_PCM
+resets the arithmetic interval and preserves the probability states.
+The context and arithmetic tables come from H.264 Tables 9-12, 9-17–9-21
+and 9-44–9-45. [ITU-T H.264](https://www.itu.int/rec/T-REC-H.264-202408-I/en)

@@ -279,8 +279,6 @@ def parse_pps(r: BitReader, p: Pps) -> int:
         return H264_ERR_BITSTREAM
     if p.chroma_qp_offset < -12 or p.chroma_qp_offset > 12:
         return H264_ERR_BITSTREAM
-    if p.entropy_coding_mode == 1:
-        p.unsup = UNSUP_CABAC
     if br_more_data(r):
         p.transform_8x8_mode = br_bit(r)
         matrix = br_bit(r)
@@ -418,6 +416,8 @@ def parse_slice_header(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
         return set_unsupported(d, UNSUP_B_SLICE, "B slices (slice_type=1)")
     if st == 3 or st == 4:
         return set_unsupported(d, UNSUP_SP_SI, "SP/SI slices (slice_type=" + str(st) + ")")
+    if d.parameters.pps.entropy_coding_mode == 1 and st != 2:
+        return set_unsupported(d, UNSUP_CABAC, "CABAC inter slices")
     d.parameters.sh.first_mb = sh_first_mb
     d.parameters.sh.slice_type = st
     d.parameters.sh.pps_id = pps_id

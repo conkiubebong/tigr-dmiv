@@ -13,6 +13,7 @@
 #     parallel int lists.
 
 from dmiv._vendor.h264.bitstream.reader import BitReader
+from dmiv._vendor.h264.entropy.cabac import Cabac
 
 # --- return codes of the public entry points -------------------------------
 H264_OK: int = 0
@@ -320,6 +321,7 @@ class _ResidualWorkspace:
     i4mode: list[int]
     edge: list[int]
     dc: list[int]               # DC levels: 0..15 luma, 16..19 Cb, 20..23 Cr
+    cabac: Cabac                # entropy buffers owned alongside residual scratch
 
     def __init__(self) -> None:
         self.coef = []
@@ -329,6 +331,7 @@ class _ResidualWorkspace:
         self.i4mode = []
         self.edge = []
         self.dc = []
+        self.cabac = Cabac()
 
 
 class _PredictionWorkspace:

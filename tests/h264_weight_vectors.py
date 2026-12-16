@@ -34,8 +34,9 @@ class Bits:
     def align(self):
         self.u(0, (-self.used) % 8)
 
-    def nal(self, header):
-        self.u(1)
+    def nal(self, header, *, trailing=True):
+        if trailing:
+            self.u(1)
         self.align()
         encoded = bytearray(b"\0\0\0\1")
         encoded.append(header)
@@ -49,7 +50,7 @@ class Bits:
         return bytes(encoded)
 
 
-def parameter_sets():
+def parameter_sets(*, arithmetic=False):
     sps = Bits()
     for field in (77, 0, 10):
         sps.u(field, 8)
@@ -63,7 +64,8 @@ def parameter_sets():
     pps = Bits()
     pps.ue(0)
     pps.ue(0)
-    pps.u(0, 2)
+    pps.u(int(arithmetic))
+    pps.u(0)
     for _ in range(3):
         pps.ue(0)
     pps.u(1)

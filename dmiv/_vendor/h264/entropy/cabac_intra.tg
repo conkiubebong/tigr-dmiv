@@ -1,0 +1,161 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# I-slice CABAC syntax for progressive 8-bit 4:2:0 with 4x4 transforms.
+
+from dmiv._vendor.h264.bitstream.reader import BitReader
+from dmiv._vendor.h264.entropy.cabac import Cabac, cabac_bin, cabac_bypass, cabac_end
+
+CABAC_CBP_MASK: int = 63
+CABAC_CHROMA_PRED: int = 64
+CABAC_DC_Y: int = 128
+CABAC_DC_CB: int = 256
+CABAC_DC_CR: int = 512
+CABAC_NOT_NXN: int = 1024
+CABAC_PCM_FLAGS: int = CABAC_NOT_NXN | CABAC_DC_Y | CABAC_DC_CB | CABAC_DC_CR | 47
+
+def cabac_intra_mb_type(c: Cabac, r: BitReader) -> int:
+    ctx = 3 + ((c.left & CABAC_NOT_NXN) >> 10) + ((c.top & CABAC_NOT_NXN) >> 10)
+    if cabac_bin(c, r, ctx) == 0:
+        return 0
+    if cabac_end(c, r) != 0:
+        return 25
+    c.flags = CABAC_NOT_NXN
+    luma = cabac_bin(c, r, 6)
+    chroma = cabac_bin(c, r, 7)
+    if chroma != 0:
+        chroma = chroma + cabac_bin(c, r, 8)
+    mode = cabac_bin(c, r, 9) << 1
+    mode = mode | cabac_bin(c, r, 10)
+    return 1 + 12 * luma + 4 * chroma + mode
+
+def cabac_i4_remainder(c: Cabac, r: BitReader) -> int:
+    """Return -1 when the predicted mode is used."""
+    if cabac_bin(c, r, 68) != 0:
+        return -1
+    mode = cabac_bin(c, r, 69)
+    mode = mode | (cabac_bin(c, r, 69) << 1)
+    return mode | (cabac_bin(c, r, 69) << 2)
+
+def cabac_chroma_mode(c: Cabac, r: BitReader) -> int:
+    ctx = 64 + ((c.left & CABAC_CHROMA_PRED) >> 6) + ((c.top & CABAC_CHROMA_PRED) >> 6)
+    if cabac_bin(c, r, ctx) == 0:
+        return 0
+    c.flags = c.flags | CABAC_CHROMA_PRED
+    mode = 1
+    while mode < 3 and cabac_bin(c, r, 67) != 0:
+        mode = mode + 1
+    return mode
+
+def cabac_cbp(c: Cabac, r: BitReader) -> int:
+    """Decode the four luma and two chroma CBP bits."""
+    left = c.left
+    top = c.top
+    ctx = 73 + (1 ^ ((left >> 1) & 1)) + (2 ^ ((top >> 1) & 2))
+    cbp = cabac_bin(c, r, ctx)
+    ctx = 73 + (1 ^ (cbp & 1)) + (2 ^ ((top >> 2) & 2))
+    cbp = cbp | (cabac_bin(c, r, ctx) << 1)
+    ctx = 73 + (1 ^ ((left >> 3) & 1)) + (2 ^ ((cbp << 1) & 2))
+    cbp = cbp | (cabac_bin(c, r, ctx) << 2)
+    ctx = 73 + (1 ^ ((cbp >> 2) & 1)) + (2 ^ (cbp & 2))
+    cbp = cbp | (cabac_bin(c, r, ctx) << 3)
+    ctx = 77
+    if (left & 48) != 0:
+        ctx = ctx + 1
+    if (top & 48) != 0:
+        ctx = ctx + 2
+    if cabac_bin(c, r, ctx) == 0:
+        return cbp
+    ctx = 81 + ((left >> 5) & 1) + ((top >> 4) & 2)
+    return cbp | (16 << cabac_bin(c, r, ctx))
+
+def cabac_qp_delta(c: Cabac, r: BitReader) -> int:
+    """Return 52 on an overlong unary code."""
+    ctx = 60
+    if c.previous_qp_delta != 0:
+        ctx = 61
+    delta = 0
+    if cabac_bin(c, r, ctx) != 0:
+        code = 1
+        ctx = 62
+        while cabac_bin(c, r, ctx) != 0:
+            code = code + 1
+            if code > 52 or r.err != 0:
+                return 52
+            ctx = 63
+        delta = (code + 1) >> 1
+        if (code & 1) == 0:
+            delta = 0 - delta
+    c.previous_qp_delta = delta
+    return delta
+
+# Table 9-34 offsets for progressive residual categories 0 through 4.
+_SIG_CTX: list[int] = [105, 120, 134, 149, 152]
+_LAST_CTX: list[int] = [166, 181, 195, 210, 213]
+_LEVEL_CTX: list[int] = [227, 237, 247, 257, 266]
+
+def _coefficient_abs(c: Cabac, r: BitReader, base: int, eq1: int, gt1: int, cap: int) -> int:
+    first = 0
+    if gt1 == 0:
+        first = 1 + eq1
+        if first > 4:
+            first = 4
+    if cabac_bin(c, r, base + first) == 0:
+        return 1
+    ctx = base + 5 + gt1
+    if gt1 > cap:
+        ctx = base + 5 + cap
+    level = 2
+    while level < 15:
+        if cabac_bin(c, r, ctx) == 0:
+            return level
+        level = level + 1
+    order = 0
+    while cabac_bypass(c, r) != 0:
+        order = order + 1
+        if order > 24 or r.err != 0:
+            r.err = 1
+            return 0
+    suffix = 1
+    while order > 0:
+        suffix = (suffix << 1) | cabac_bypass(c, r)
+        order = order - 1
+    return 14 + suffix
+
+def cabac_coefficients(c: Cabac, r: BitReader, out: list[int], category: int, count: int, neighbour_ctx: int) -> int:
+    """Fill a scan-order coefficient block and return its nonzero count."""
+    if cabac_bin(c, r, 85 + 4 * category + neighbour_ctx) == 0:
+        if r.err != 0:
+            return -1
+        return 0
+    sig = _SIG_CTX[category]
+    last = _LAST_CTX[category]
+    base = _LEVEL_CTX[category]
+    pos = 0
+    mask = 0
+    while pos < count - 1:
+        if cabac_bin(c, r, sig + pos) != 0:
+            mask = mask | (1 << pos)
+            if cabac_bin(c, r, last + pos) != 0:
+                break
+        pos = pos + 1
+    mask = mask | (1 << pos)
+    cap = 4
+    if category == 3:
+        cap = 3
+    pos = count - 1
+    eq1 = 0
+    gt1 = 0
+    while pos >= 0:
+        level = 0
+        if ((mask >> pos) & 1) != 0:
+            level = _coefficient_abs(c, r, base, eq1, gt1, cap)
+            if level == 1:
+                eq1 = eq1 + 1
+            else:
+                gt1 = gt1 + 1
+            if cabac_bypass(c, r) != 0:
+                level = 0 - level
+        out[pos] = level
+        pos = pos - 1
+    if r.err != 0:
+        return -1
+    return eq1 + gt1

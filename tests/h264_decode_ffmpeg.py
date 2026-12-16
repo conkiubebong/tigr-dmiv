@@ -5,6 +5,7 @@ from pathlib import Path
 from subprocess import PIPE, Popen, run
 from tempfile import TemporaryDirectory
 
+from h264_cabac_vectors import pcm_pair
 from h264_motion_vectors import overlong_golomb, vectors as motion_vectors
 from h264_reference_vectors import valid_vectors, invalid_vectors
 from h264_weight_vectors import HEIGHT, WIDTH, vectors
@@ -19,6 +20,10 @@ CASES = [
     ("quicktime.mov", 112, 72, 24, 1, 0, 10),
     ("uhd.mp4", 3840, 2160, 24, 1, 0, 4),
     ("weighted-fade.h264", 94, 62, 24, 1, None, 24),
+    ("cabac-flat.h264", 16, 16, 24, 1, None, 4),
+    ("cabac-detail.h264", 98, 82, 24, 1, None, 4),
+    ("cabac-slices.h264", 192, 112, 24, 1, None, 4),
+    ("cabac-cropped.mp4", 94, 62, 24, 1, 0, 4),
 ]
 PAGE = 1048576
 
@@ -37,6 +42,8 @@ def generate(ffmpeg, root):
         container = ["-f", "h264"] if path.suffix == ".h264" else []
         options = f"size={w}x{h}:rate={num}/{den}"
         generator = f"color=c=0x2255aa:{options}" if name == "static-slices.h264" else f"testsrc2={options}"
+        if name == "cabac-flat.h264":
+            generator = f"color=c=0x6a34bc:{options}"
         testsrc = ["-f", "lavfi", "-i", generator]
         outputs = ["-map", "0:v:0"]
         values = []
@@ -58,6 +65,14 @@ def generate(ffmpeg, root):
             values += ["slices=3"]
         refs = "ref=1" if name == "refchange.h264" else "ref=2"
         keyint = "keyint=30" if name == "weighted-fade.h264" else "keyint=7"
+        if name.startswith("cabac-"):
+            profile = "main"
+            keyint = "keyint=1"
+            values += ["cabac=1", "8x8dct=0"]
+            if name == "cabac-flat.h264":
+                values += ["qp=42"]
+            elif name == "cabac-slices.h264":
+                values += ["slices=3", "qp=37"]
         x264 = ":".join(["bframes=0", refs, keyint, "scenecut=0", "threads=1", *values])
         execute(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", *testsrc, *outputs,
                 "-frames:v", str(frames), "-c:v", "libx264", "-profile:v", profile, "-pix_fmt", "yuv420p",
@@ -84,6 +99,12 @@ def generate(ffmpeg, root):
         assert len(raw) == frames * WIDTH * HEIGHT * 3 // 2, name
         path.with_suffix(".yuv").write_bytes(raw)
     (root / "overlong-golomb.h264").write_bytes(overlong_golomb())
+    pcm, expected = pcm_pair()
+    pcm_path = root / "cabac-pcm.h264"
+    pcm_path.write_bytes(pcm)
+    raw = execute(ffmpeg, "-nostdin", "-v", "error", "-xerror", "-threads", "1", "-i", pcm_path,
+                  "-threads:v", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-").stdout
+    assert raw == expected, pcm_path
     reference = root / "reference-multislice"
     execute(ffmpeg, "-nostdin", "-v", "error", "-y", "-r", "24", "-i", reference.with_suffix(".h264"),
             "-c:v", "copy", "-movflags", "frag_keyframe+empty_moov+default_base_moof", reference.with_suffix(".mp4"))
@@ -91,7 +112,7 @@ def generate(ffmpeg, root):
             "-c:v", "copy", "-movflags", "frag_keyframe+empty_moov+default_base_moof", root / "weighted-fade.mp4")
     execute(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
             "testsrc2=size=128x96:rate=12", "-frames:v", "7", "-c:v", "libx264", "-profile:v", "main",
-            "-pix_fmt", "yuv420p", "-x264-params", "cabac=1:bframes=2:b-adapt=0:threads=1", "-f", "h264",
+            "-pix_fmt", "yuv420p", "-x264-params", "cabac=1:bframes=0:threads=1", "-f", "h264",
             root / "unsupported.h264")
     execute(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
             "testsrc2=size=128x96:rate=12", "-frames:v", "7", "-c:v", "libx264", "-profile:v", "main",
@@ -155,6 +176,18 @@ def check(dmiv, root, exclusive):
         overlong = work / "overlong-golomb.y4m"
         expect_failure(dmiv, ["h264-decode", root / "overlong-golomb.h264", overlong, "24", "1"],
                        overlong, b"slice header: bad slice_type or truncated")
+        pcm = work / "cabac-pcm.y4m"
+        execute(dmiv, "h264-decode", root / "cabac-pcm.h264", pcm, "24", "1")
+        check_y4m(pcm, pcm_pair()[1], WIDTH, HEIGHT, 24, 1)
+        invalid_cabac = work / "invalid-cabac.h264"
+        failed_cabac = work / "invalid-cabac.y4m"
+        for encoded, message in (
+            (pcm_pair(bad_alignment=True)[0], b"invalid I_PCM byte alignment"),
+            (pcm_pair()[0][:150], b"I_PCM macroblock truncated"),
+            (pcm_pair(terminate=False)[0], b"CABAC slice has no termination"),
+        ):
+            invalid_cabac.write_bytes(encoded)
+            expect_failure(dmiv, ["h264-decode", invalid_cabac, failed_cabac, "24", "1"], failed_cabac, message)
         weighted = work / "weighted-container.y4m"
         execute(dmiv, "avc-decode", root / "weighted-fade.mp4", "0", weighted, "24", "1")
         check_y4m(weighted, (root / "weighted-fade.yuv").read_bytes(), 94, 62, 24, 1)
@@ -188,7 +221,7 @@ def check(dmiv, root, exclusive):
             check_y4m(uhd, (root / "uhd.yuv").read_bytes() * 2, 3840, 2160, 24, 1)
             assert uhd.stat().st_size > 64 * PAGE
         failed = work / "bad.y4m"
-        expect_failure(dmiv, ["h264-decode", root / "unsupported.h264", failed, "12", "1"], failed, b"unsupported")
+        expect_failure(dmiv, ["h264-decode", root / "unsupported.h264", failed, "12", "1"], failed, b"CABAC inter slices")
         expect_failure(dmiv, ["h264-decode", root / "b-slices.h264", failed, "12", "1"], failed, b"unsupported")
         expect_failure(dmiv, ["avc-decode", root / "cropped.mp4", "0", failed, "30", "1"], failed, b"video track")
         expect_failure(dmiv, ["h264-decode", source, failed, "0", "1"], failed, b"frame-rate")
@@ -208,7 +241,7 @@ def check(dmiv, root, exclusive):
                 assert sorted([first.returncode, second.returncode]) == [0, 1], errors
             assert concurrent.read_bytes() == published
         assert not list(work.glob("*.dmiv-tmp-*"))
-    print("PASS H.264 Y4M, byte-exact Annex B and AVC planes, reference marking, crop, fragments, range and publication checks")
+    print("PASS H.264 Y4M, byte-exact CAVLC and CABAC I-slice planes, reference marking, crop, fragments and publication")
 
 
 if __name__ == "__main__":
