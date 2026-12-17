@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from h264_b_vectors import cabac_b_skip, cabac_prediction_vectors, prediction_vectors
 from h264_cabac_vectors import pcm_pair, skip_pair, vectors as cabac_vectors
 from h264_motion_vectors import overlong_golomb, vectors as motion_vectors
-from h264_reference_vectors import valid_vectors, invalid_vectors
+from h264_reference_vectors import deblock_vectors, valid_vectors, invalid_vectors
 from h264_reorder_vectors import invalid_buffering, vectors as reorder_vectors
 from h264_transform8_vectors import invalid_scaling_delta, scaling_vectors, transform8_vectors
 from h264_weight_vectors import HEIGHT, WIDTH, vectors
@@ -203,6 +203,12 @@ def generate(ffmpeg, root):
         raw = execute(ffmpeg, "-nostdin", "-v", "error", "-xerror", "-i", source, "-threads:v", "1",
                       "-pix_fmt", "yuv420p", "-f", "rawvideo", "-").stdout
         assert raw == expected, source
+    for name, encoded, expected, _, _ in deblock_vectors():
+        source = root / f"{name}.h264"
+        source.write_bytes(encoded)
+        raw = execute(ffmpeg, "-nostdin", "-v", "error", "-xerror", "-i", source, "-threads:v", "1",
+                      "-pix_fmt", "yuv420p", "-f", "rawvideo", "-").stdout
+        assert raw == expected, source
     assert b"moof" in (root / "fragments.mp4").read_bytes()
     assert b"avc3" in (root / "inband.mp4").read_bytes()
     execute(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", root / "uhd.mp4",
@@ -360,6 +366,10 @@ def check(dmiv, root, exclusive):
             malformed.write_bytes(invalid_scaling_delta(in_pps=in_pps))
             expect_failure(dmiv, ["h264-decode", malformed, failed, "30", "1"], failed,
                            b"malformed " + parameter + b" parameter set")
+        for name, _, expected_edge, width, height in deblock_vectors():
+            output_edge = work / f"{name}.y4m"
+            execute(dmiv, "h264-decode", root / f"{name}.h264", output_edge, "24", "1")
+            check_y4m(output_edge, expected_edge, width, height, 24, 1)
         bad_init = work / "b-cabac-invalid-idc.h264"
         bad_init.write_bytes(cabac_b_skip(3)[0])
         expect_failure(dmiv, ["h264-decode", bad_init, failed, "24", "1"], failed,

@@ -21,10 +21,13 @@ def db_tc0(index_a: int, bs: int) -> int:
         return DB_TC0_2[index_a]
     return DB_TC0_3[index_a]
 
-def db_luma(plane: int, q0i: int, step: int, lstep: int, bs: int, alpha: int, beta: int, tc0: int):
+def db_luma(plane: int, q0i: int, step: int, lstep: int, bs: int, thresholds: int):
     """Filter four luma lines across one edge segment. q0i is the index of
     q0 on the first line, `step` the distance between samples across the
     edge, `lstep` the distance between lines."""
+    alpha = thresholds & 255
+    beta = (thresholds >> 8) & 255
+    tc0 = db_tc0(thresholds >> 16, bs) if bs < 4 else 0
     n = 0
     while n < 4:
         i = q0i + n * lstep
@@ -106,8 +109,11 @@ def db_luma(plane: int, q0i: int, step: int, lstep: int, bs: int, alpha: int, be
                         mem.write_u8(plane + i, (2 * q1 + q0 + p1 + 2) >> 2)
         n = n + 1
 
-def db_chroma(plane: int, q0i: int, step: int, lstep: int, bs: int, alpha: int, beta: int, tc0: int):
+def db_chroma(plane: int, q0i: int, step: int, lstep: int, bs: int, thresholds: int):
     """Filter two chroma lines across one edge segment."""
+    alpha = thresholds & 255
+    beta = (thresholds >> 8) & 255
+    tc0 = db_tc0(thresholds >> 16, bs) if bs < 4 else 0
     n = 0
     while n < 2:
         i = q0i + n * lstep
@@ -157,28 +163,16 @@ def clip51(v: int) -> int:
         return 51
     return v
 
-def bs_inner(d: H264Decoder, g: int, p: int) -> int:
-    """Boundary strength between the inter-coded 4x4 blocks at grid indices
-    p and g (neither in an intra macroblock)."""
-    if d.blocks.neighbours.nz_y[g] != 0 or d.blocks.neighbours.nz_y[p] != 0:
-        return 2
-    current: int = d.blocks.neighbours.motion[g]
-    prior: int = d.blocks.neighbours.motion[p]
-    if current == prior:
+def _thresholds(qp: int, alpha_offset: int, beta_offset: int) -> int:
+    """Pack alpha, beta and the tc0 index. Zero means the edge cannot filter."""
+    a = qp + alpha_offset
+    b = qp + beta_offset
+    if a < 16 or b < 16:
         return 0
-    if motion_slot(current) != motion_slot(prior):
-        return 1
-    dx = motion_x(current) - motion_x(prior)
-    if dx < 0:
-        dx = 0 - dx
-    if dx >= 4:
-        return 1
-    dy = motion_y(current) - motion_y(prior)
-    if dy < 0:
-        dy = 0 - dy
-    if dy >= 4:
-        return 1
-    return 0
+    a = min(51, a)
+    b = min(51, b)
+    return DB_ALPHA[a] | (DB_BETA[b] << 8) | (a << 16)
+
 
 def _motion_close(a: int, b: int) -> bool:
     if a == b:
@@ -187,22 +181,102 @@ def _motion_close(a: int, b: int) -> bool:
             -4 < motion_x(a) - motion_x(b) < 4 and -4 < motion_y(a) - motion_y(b) < 4)
 
 
-def _bs_inter(d: H264Decoder, g: int, p: int, current_b: bool, prior_b: bool) -> int:
-    if not current_b and not prior_b:
-        return bs_inner(d, g, p)
-    if d.blocks.neighbours.nz_y[g] != 0 or d.blocks.neighbours.nz_y[p] != 0:
-        return 2
-    grid = d.frames.control.bidirectional.motion
-    a0 = d.blocks.neighbours.motion[g]
-    b0 = d.blocks.neighbours.motion[p]
-    a1 = grid[g] if current_b else 0
-    b1 = grid[p] if prior_b else 0
-    # Match the pictures and vectors in either list order (8.7.2.2).
+def _predictions_differ(a0: int, a1: int, b0: int, b1: int) -> bool:
     if _motion_close(a0, b0) and _motion_close(a1, b1):
-        return 0
-    if _motion_close(a0, b1) and _motion_close(a1, b0):
-        return 0
-    return 1
+        return False
+    if a1 == 0 and b1 == 0:
+        return True
+    # Match reference pictures and vectors in either list order (8.7.2.2).
+    return not (_motion_close(a0, b1) and _motion_close(a1, b0))
+
+
+def _filter_direction(d: H264Decoder, mb: int, sl: int, gbase: int, ybase: int, cbase: int,
+                      outer: bool, horizontal: bool) -> None:
+    kind = d.blocks.mb_kind[mb]
+    intra = kind == MB_I4x4 or kind == MB_I16x16 or kind == MB_IPCM
+    current_b = kind == MB_B
+    # A P_Skip block has one motion vector, one reference and no residual.
+    edges = 1 if kind == MB_PSKIP else 4
+    if edges == 1 and not outer:
+        return
+    edge_step = 2 if d.blocks.mb_tx8[mb] != 0 else 1
+
+    b4w = d.cursor.b4w
+    w = d.cursor.width
+    cw = d.cursor.cwidth
+    prior_mb = mb - (d.cursor.mbw if horizontal else 1)
+    across = b4w if horizontal else 1
+    along = 1 if horizontal else b4w
+    ystep = w if horizontal else 1
+    yline = 1 if horizontal else w
+    cstep = cw if horizontal else 1
+    cline = 1 if horizontal else cw
+
+    qp = d.blocks.mb_qp[mb]
+    off_a = d.blocks.sl_alpha[sl] * 2
+    off_b = d.blocks.sl_beta[sl] * 2
+    off_u = d.parameters.pps.chroma_qp_offset
+    off_v = d.parameters.pps.chroma_qp_offset2
+    qp_u = CHROMA_QP[clip51(qp + off_u)]
+    qp_v = CHROMA_QP[clip51(qp + off_v)]
+    inner_y = _thresholds(qp, off_a, off_b)
+    inner_u = _thresholds(qp_u, off_a, off_b)
+    inner_v = inner_u if qp_v == qp_u else _thresholds(qp_v, off_a, off_b)
+
+    nz = d.blocks.neighbours.nz_y
+    motion = d.blocks.neighbours.motion
+    list1 = d.frames.control.bidirectional.motion
+    e = 0 if outer else edge_step
+    while e < edges:
+        thresholds_y = inner_y
+        thresholds_u = inner_u
+        thresholds_v = inner_v
+        prior_b = current_b
+        intra_strength = 3 if intra else 0
+        if e == 0:
+            prior_kind = d.blocks.mb_kind[prior_mb]
+            prior_qp = d.blocks.mb_qp[prior_mb]
+            prior_b = prior_kind == MB_B
+            intra_strength = 4 if intra or prior_kind < MB_P else 0
+            thresholds_y = _thresholds((qp + prior_qp + 1) >> 1, off_a, off_b)
+            edge_u = (qp_u + CHROMA_QP[clip51(prior_qp + off_u)] + 1) >> 1
+            edge_v = (qp_v + CHROMA_QP[clip51(prior_qp + off_v)] + 1) >> 1
+            thresholds_u = _thresholds(edge_u, off_a, off_b)
+            thresholds_v = thresholds_u if edge_u == edge_v else _thresholds(edge_v, off_a, off_b)
+        elif (e & 1) != 0:
+            thresholds_u = 0
+            thresholds_v = 0
+
+        # Boundary strength is shared by the three components. Only derive
+        # it when at least one component can filter at this edge.
+        if (thresholds_y | thresholds_u | thresholds_v) != 0:
+            g = gbase + e * across
+            y = ybase + 4 * e * ystep
+            c = cbase + 2 * e * cstep
+            for _ in range(4):
+                bs = intra_strength
+                if bs == 0:
+                    p = g - across
+                    if nz[g] != 0 or nz[p] != 0:
+                        bs = 2
+                    else:
+                        a0 = motion[g]
+                        b0 = motion[p]
+                        a1 = list1[g] if current_b else 0
+                        b1 = list1[p] if prior_b else 0
+                        if (a0 != b0 or a1 != b1) and _predictions_differ(a0, a1, b0, b1):
+                            bs = 1
+                if bs != 0:
+                    if thresholds_y != 0:
+                        db_luma(d.cursor.pool_y, y, ystep, yline, bs, thresholds_y)
+                    if thresholds_u != 0:
+                        db_chroma(d.cursor.pool_u, c, cstep, cline, bs, thresholds_u)
+                    if thresholds_v != 0:
+                        db_chroma(d.cursor.pool_v, c, cstep, cline, bs, thresholds_v)
+                g += along
+                y += 4 * yline
+                c += 2 * cline
+        e += edge_step
 
 
 def deblock_mb(d: H264Decoder, mb: int):
@@ -219,163 +293,12 @@ def deblock_mb(d: H264Decoder, mb: int):
             filter_left = False
         if filter_top and d.blocks.mb_slice[mb - d.cursor.mbw] != sl:
             filter_top = False
-    kind = d.blocks.mb_kind[mb]
-    intra = kind == MB_I4x4 or kind == MB_I16x16 or kind == MB_IPCM
-    qp = d.blocks.mb_qp[mb]
-    off_a = d.blocks.sl_alpha[sl] * 2
-    off_b = d.blocks.sl_beta[sl] * 2
     gbase = (mby * 4) * d.cursor.b4w + mbx * 4
-    # --- boundary strengths ---
-    current_b = kind == MB_B
-    left_intra = False
-    top_intra = False
-    left_b = False
-    top_b = False
-    if filter_left:
-        left_kind = d.blocks.mb_kind[mb - 1]
-        left_intra = left_kind < MB_P
-        left_b = left_kind == MB_B
-    if filter_top:
-        top_kind = d.blocks.mb_kind[mb - d.cursor.mbw]
-        top_intra = top_kind < MB_P
-        top_b = top_kind == MB_B
-    # A P_Skip macroblock has no coefficients and a single motion vector and
-    # reference, so only its outer edges can have nonzero strength.
-    edges: int = 1 if kind == MB_PSKIP else 4
-    luma_step = 2 if d.blocks.mb_tx8[mb] != 0 else 1
-    e = 0
-    while e < edges:
-        s = 0
-        while s < 4:
-            # vertical edge e (x = 4e), rows 4s..4s+3
-            bs = 0
-            if e == 0:
-                if filter_left:
-                    if intra or left_intra:
-                        bs = 4
-                    else:
-                        g = gbase + s * d.cursor.b4w
-                        bs = _bs_inter(d, g, g - 1, current_b, left_b)
-            elif intra:
-                bs = 3
-            else:
-                g = gbase + s * d.cursor.b4w + e
-                bs = _bs_inter(d, g, g - 1, current_b, current_b)
-            d.scratch.bs_v[e * 4 + s] = bs
-            # horizontal edge e (y = 4e), columns 4s..4s+3
-            bs = 0
-            if e == 0:
-                if filter_top:
-                    if intra or top_intra:
-                        bs = 4
-                    else:
-                        g = gbase + s
-                        bs = _bs_inter(d, g, g - d.cursor.b4w, current_b, top_b)
-            elif intra:
-                bs = 3
-            else:
-                g = gbase + e * d.cursor.b4w + s
-                bs = _bs_inter(d, g, g - d.cursor.b4w, current_b, current_b)
-            d.scratch.bs_h[e * 4 + s] = bs
-            s = s + 1
-        e += luma_step
-    # --- luma ---
-    w = d.cursor.width
-    ybase = d.cursor.cur_y + (mby * 16) * w + mbx * 16
-    e = 0
-    while e < edges:
-        qpav = qp
-        if e == 0 and filter_left:
-            qpav = (qp + d.blocks.mb_qp[mb - 1] + 1) >> 1
-        ia = clip51(qpav + off_a)
-        alpha = DB_ALPHA[ia]
-        beta = DB_BETA[clip51(qpav + off_b)]
-        if alpha != 0 and beta != 0:
-            s = 0
-            while s < 4:
-                bs = d.scratch.bs_v[e * 4 + s]
-                if bs != 0:
-                    tc0 = 0
-                    if bs < 4:
-                        tc0 = db_tc0(ia, bs)
-                    db_luma(d.cursor.pool_y, ybase + (4 * s) * w + 4 * e, 1, w, bs, alpha, beta, tc0)
-                s = s + 1
-        e += luma_step
-    e = 0
-    while e < edges:
-        qpav = qp
-        if e == 0 and filter_top:
-            qpav = (qp + d.blocks.mb_qp[mb - d.cursor.mbw] + 1) >> 1
-        ia = clip51(qpav + off_a)
-        alpha = DB_ALPHA[ia]
-        beta = DB_BETA[clip51(qpav + off_b)]
-        if alpha != 0 and beta != 0:
-            s = 0
-            while s < 4:
-                bs = d.scratch.bs_h[e * 4 + s]
-                if bs != 0:
-                    tc0 = 0
-                    if bs < 4:
-                        tc0 = db_tc0(ia, bs)
-                    db_luma(d.cursor.pool_y, ybase + (4 * e) * w + 4 * s, w, 1, bs, alpha, beta, tc0)
-                s = s + 1
-        e += luma_step
-    # --- chroma: edges 0 and 2 of the luma grid ---
-    cw = d.cursor.cwidth
-    cbase = d.cursor.cur_c + (mby * 8) * cw + mbx * 8
-    comp = 0
-    while comp < 2:
-        coff = d.parameters.pps.chroma_qp_offset
-        if comp == 1:
-            coff = d.parameters.pps.chroma_qp_offset2
-        qpc = CHROMA_QP[clip51(qp + coff)]
-        e = 0
-        while e < edges:
-            # vertical
-            qpav = qpc
-            if e == 0 and filter_left:
-                qpav = (qpc + CHROMA_QP[clip51(d.blocks.mb_qp[mb - 1] + coff)] + 1) >> 1
-            ia = clip51(qpav + off_a)
-            alpha = DB_ALPHA[ia]
-            beta = DB_BETA[clip51(qpav + off_b)]
-            if alpha != 0 and beta != 0:
-                s = 0
-                while s < 4:
-                    bs = d.scratch.bs_v[e * 4 + s]
-                    if bs != 0:
-                        tc0 = 0
-                        if bs < 4:
-                            tc0 = db_tc0(ia, bs)
-                        if comp == 0:
-                            db_chroma(d.cursor.pool_u, cbase + (2 * s) * cw + 2 * e, 1, cw, bs, alpha, beta, tc0)
-                        else:
-                            db_chroma(d.cursor.pool_v, cbase + (2 * s) * cw + 2 * e, 1, cw, bs, alpha, beta, tc0)
-                    s = s + 1
-            e = e + 2
-        e = 0
-        while e < edges:
-            # horizontal
-            qpav = qpc
-            if e == 0 and filter_top:
-                qpav = (qpc + CHROMA_QP[clip51(d.blocks.mb_qp[mb - d.cursor.mbw] + coff)] + 1) >> 1
-            ia = clip51(qpav + off_a)
-            alpha = DB_ALPHA[ia]
-            beta = DB_BETA[clip51(qpav + off_b)]
-            if alpha != 0 and beta != 0:
-                s = 0
-                while s < 4:
-                    bs = d.scratch.bs_h[e * 4 + s]
-                    if bs != 0:
-                        tc0 = 0
-                        if bs < 4:
-                            tc0 = db_tc0(ia, bs)
-                        if comp == 0:
-                            db_chroma(d.cursor.pool_u, cbase + (2 * e) * cw + 2 * s, cw, 1, bs, alpha, beta, tc0)
-                        else:
-                            db_chroma(d.cursor.pool_v, cbase + (2 * e) * cw + 2 * s, cw, 1, bs, alpha, beta, tc0)
-                    s = s + 1
-            e = e + 2
-        comp = comp + 1
+    ybase = d.cursor.cur_y + (mby * 16) * d.cursor.width + mbx * 16
+    cbase = d.cursor.cur_c + (mby * 8) * d.cursor.cwidth + mbx * 8
+    _filter_direction(d, mb, sl, gbase, ybase, cbase, filter_left, False)
+    _filter_direction(d, mb, sl, gbase, ybase, cbase, filter_top, True)
+
 
 def deblock_picture(d: H264Decoder):
     """Deblock the current picture in place."""

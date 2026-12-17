@@ -443,8 +443,6 @@ class _PredictionWorkspace:
     tm: list[int]               # intermediate rows of the centre half-sample filter
     sub_type: list[int]
     part_ref: list[int]
-    bs_v: list[int]
-    bs_h: list[int]
     st_sub: list[int]           # counts by sub-macroblock partition
     dq: list[int]
 
@@ -453,8 +451,6 @@ class _PredictionWorkspace:
         self.tm = []
         self.sub_type = []
         self.part_ref = []
-        self.bs_v = []
-        self.bs_h = []
         self.st_sub = []
         self.dq = []
 

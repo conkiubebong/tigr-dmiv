@@ -65,10 +65,6 @@ def h264_init(d: H264Decoder):
     fill_zeros(d.scratch.sub_type, 4)
     d.scratch.part_ref = []
     fill_zeros(d.scratch.part_ref, 4)
-    d.scratch.bs_v = []
-    fill_zeros(d.scratch.bs_v, 16)
-    d.scratch.bs_h = []
-    fill_zeros(d.scratch.bs_h, 16)
     d.frames.ref_list = []
     fill_value(d.frames.ref_list, 34, -1)
     d.frames.control.marking.resize(4)

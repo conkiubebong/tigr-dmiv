@@ -80,7 +80,7 @@ def intra(frame_num, planes, *, width=WIDTH, height=HEIGHT, idr=False, long_idr=
 
 
 def inter(frame_num, *, first=0, count=2, active=1, modified=(), operations=None,
-          indices=None, reference=True):
+          indices=None, reference=True, deblocking_idc=1):
     bits = slice_start(first, 0, frame_num)
     bits.u(active != 1)
     if active != 1:
@@ -94,7 +94,10 @@ def inter(frame_num, *, first=0, count=2, active=1, modified=(), operations=None
     if reference:
         marking(bits, operations)
     bits.se(0)
-    bits.ue(1)
+    bits.ue(deblocking_idc)
+    if deblocking_idc != 1:
+        bits.se(0)
+        bits.se(0)
     if indices is None:
         bits.ue(count)
     else:
@@ -167,6 +170,26 @@ def valid_vectors():
             stream += inter(number)
         expected.append(b)
     yield "reference-wrap", stream, i420(*expected)
+
+
+def deblock_vectors():
+    """Two P_Skip slices use different reference pictures at their common edge."""
+    for name, width, height in (("vertical", 32, 16), ("horizontal", 16, 32)):
+        chroma = bytes((128,)) * (width * height // 4)
+        left = (bytes((100,)) * (width * height), chroma, chroma)
+        right = (bytes((110,)) * (width * height), chroma, chroma)
+        prefix = parameter_sets(width, height, 2)
+        prefix += intra(0, left, width=width, height=height, idr=True)
+        prefix += intra(1, right, width=width, height=height)
+        for idc in (0, 2):
+            encoded = prefix + inter(2, count=1, modified=((0, 1),), deblocking_idc=idc)
+            encoded += inter(2, first=1, count=1, deblocking_idc=idc)
+            # QP 26 and strength 1 give tc0=1. Both p2 and q2 allow
+            # filtering, so the clipped p0/q0 delta is 3 and p1/q1 move by 1.
+            edge = bytes((101, 103, 107, 109)) if idc == 0 else bytes((100, 100, 110, 110))
+            row = bytes((100,)) * 14 + edge + bytes((110,)) * 14
+            luma = row * height if name == "vertical" else b"".join(bytes((value,)) * width for value in row)
+            yield f"deblock-{name}-{idc}", encoded, i420(left, right, (luma, chroma, chroma)), width, height
 
 
 def invalid_vectors():
