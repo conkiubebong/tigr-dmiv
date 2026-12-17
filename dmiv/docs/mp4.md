@@ -44,7 +44,7 @@ Decodes an `avc1` or `avc3` track from conventional or fragmented MP4/MOV to
 progressive YUV4MPEG2. The frames contain cropped 8-bit I420 in display order
 at the constant frame rate supplied by the caller. The decoder supports the
 progressive 8-bit CAVLC and CABAC I/P/B subsets, including High Profile
-luma 8x8 prediction and transforms with flat scaling. The buffered library
+luma 8x8 prediction, transforms and SPS/PPS scaling matrices. The buffered library
 entry point is `mp4_avc_y4m(data, track, fps_num, fps_den=1, max_output=67108864)`.
 
 References: [QuickTime sample tables](https://developer.apple.com/documentation/quicktime-file-format/sample_atoms), [ISO AVC carriage](https://www.iso.org/standard/89118.html). See also the [capability matrix](capabilities.md).

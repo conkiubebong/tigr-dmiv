@@ -20,6 +20,7 @@ from dmiv._vendor.h264.bitstream.reader import br_load_bytes, nal_unit_type, nal
 from dmiv._vendor.h264.decode.state import H264Decoder, set_error, set_unsupported, fill_zeros, fill_value, H264_OK, H264_DRAIN, H264_ERR_BITSTREAM, H264_ERR_MISSING_REF, H264_ERR_INCOMPLETE, UNSUP_ASO, UNSUP_DATA_PARTITIONING, UNSUP_FRAME_GAP, SLOT_FREE, SPS_STRIDE, PPS_STRIDE, MAX_SPS, MAX_PPS
 from dmiv._vendor.h264.entropy.tables import NORM_ADJUST, POS_CLASS
 from dmiv._vendor.h264.bitstream.parameters import parse_sps_with_poc, parse_pps, sps_store, pps_store, parse_slice_header
+from dmiv._vendor.h264.bitstream.scaling_lists import prepare_scaling, store_scaling_lists
 from dmiv._vendor.h264.decode.macroblock import decode_slice_data
 from dmiv._vendor.h264.decode.deblock import deblock_picture
 from dmiv._vendor.h264.decode.display_queue import h264_discard_output, h264_output_pending, h264_publish_picture
@@ -335,6 +336,7 @@ def decode_slice(d: H264Decoder, nal_type: int, ref_idc: int) -> int:
             abandon_picture(d)
             return rc
         prepare_b_prediction(d)
+    prepare_scaling(d)
     rc = decode_slice_data(d)
     if rc < 0:
         abandon_picture(d)
@@ -362,15 +364,27 @@ def h264_decode_nal(d: H264Decoder, data: list[int], start: int, end: int) -> in
     if t == 7:
         br_load_bytes(d.br, data, start + 1, end)
         poc_cycle: list[int] = []
-        if parse_sps_with_poc(d.br, d.parameters.tmp_sps, poc_cycle) != 0:
+        scaling = d.parameters.operations.scaling
+        sps = d.parameters.tmp_sps
+        if parse_sps_with_poc(d.br, sps, poc_cycle, scaling.pending) != 0:
             return set_error(d, H264_ERR_BITSTREAM, "malformed sequence parameter set")
-        sps_store(d.parameters.sps_tab, d.parameters.tmp_sps, poc_cycle)
+        sps_store(d.parameters.sps_tab, sps, poc_cycle)
+        if sps.scaling_present != 0:
+            store_scaling_lists(scaling.sequence, sps.sps_id, scaling.pending)
+        if scaling.active_sps == sps.sps_id:
+            scaling.active_sps = -1
         return H264_OK
     if t == 8:
         br_load_bytes(d.br, data, start + 1, end)
-        if parse_pps(d.br, d.parameters.tmp_pps) != 0:
+        scaling = d.parameters.operations.scaling
+        pps = d.parameters.tmp_pps
+        if parse_pps(d.br, pps, d.parameters.sps_tab, scaling.pending) != 0:
             return set_error(d, H264_ERR_BITSTREAM, "malformed picture parameter set")
-        pps_store(d.parameters.pps_tab, d.parameters.tmp_pps)
+        pps_store(d.parameters.pps_tab, pps)
+        if pps.scaling_present != 0:
+            store_scaling_lists(scaling.picture, pps.pps_id, scaling.pending)
+        if scaling.active_pps == pps.pps_id:
+            scaling.active_pps = -1
         return H264_OK
     if t == 1 or t == 5:
         br_load_bytes(d.br, data, start + 1, end)

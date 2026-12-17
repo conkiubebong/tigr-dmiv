@@ -11,7 +11,7 @@ from h264_cabac_vectors import pcm_pair, skip_pair, vectors as cabac_vectors
 from h264_motion_vectors import overlong_golomb, vectors as motion_vectors
 from h264_reference_vectors import valid_vectors, invalid_vectors
 from h264_reorder_vectors import invalid_buffering, vectors as reorder_vectors
-from h264_transform8_vectors import transform8_vectors
+from h264_transform8_vectors import invalid_scaling_delta, scaling_vectors, transform8_vectors
 from h264_weight_vectors import HEIGHT, WIDTH, vectors
 
 CASES = [
@@ -40,6 +40,22 @@ _B_MOVIES = (
     ("cabac-b-slices", "cabac=1:cabac-idc=0:direct=spatial:b-pyramid=normal"),
     ("cabac-b-idc1", "cabac=1:cabac-idc=1:direct=temporal:b-pyramid=normal"),
     ("cabac-b-idc2", "cabac=1:cabac-idc=2:direct=temporal:b-pyramid=none:slices=2"),
+)
+
+
+def custom_cqm_parameters():
+    ascending4 = ",".join(str(12 + i) for i in range(16))
+    descending4 = ",".join(str(29 - i) for i in range(16))
+    ascending8 = ",".join(str(17 + i % 16) for i in range(64))
+    descending8 = ",".join(str(42 - i % 16) for i in range(64))
+    return (f"cqm4iy={ascending4}:cqm4ic={descending4}:cqm4py={descending4}:cqm4pc={ascending4}"
+            f":cqm8i={ascending8}:cqm8p={descending8}")
+
+
+_SCALING_MOVIES = (
+    ("jvt-scales-cavlc", "cqm=jvt:cabac=0:8x8dct=0"),
+    ("jvt-scales-cabac", "cqm=jvt:cabac=1:8x8dct=1:direct=temporal"),
+    ("custom-scales", "cabac=1:cabac-idc=2:8x8dct=1:slices=2:" + custom_cqm_parameters()),
 )
 
 
@@ -169,7 +185,19 @@ def generate(ffmpeg, root):
                 "-bsf:v", "h264_mp4toannexb", "-f", "h264", target.with_suffix(".h264"))
         execute(ffmpeg, "-nostdin", "-v", "error", "-xerror", "-y", "-threads", "1", "-i", target,
                 "-threads:v", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", target.with_suffix(".yuv"))
-    for name, encoded, expected in transform8_vectors():
+    for name, parameters in _SCALING_MOVIES:
+        target = root / f"{name}.mp4"
+        encoded = execute(ffmpeg, "-nostdin", "-v", "warning", "-y", "-f", "lavfi", "-i",
+                          "testsrc2=size=128x96:rate=24", "-frames:v", "13", "-c:v", "libx264",
+                          "-profile:v", "high", "-pix_fmt", "yuv420p", "-threads", "1",
+                          "-x264-params", f"{parameters}:bframes=2:b-adapt=0:keyint=9:scenecut=0:ref=3",
+                          target)
+        assert b"Error parsing option" not in encoded.stderr, encoded.stderr
+        execute(ffmpeg, "-nostdin", "-v", "error", "-y", "-i", target, "-c:v", "copy",
+                "-bsf:v", "h264_mp4toannexb", "-f", "h264", target.with_suffix(".h264"))
+        execute(ffmpeg, "-nostdin", "-v", "error", "-xerror", "-y", "-threads", "1", "-i", target,
+                "-threads:v", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", target.with_suffix(".yuv"))
+    for name, encoded, expected in (*transform8_vectors(), *scaling_vectors()):
         source = root / f"{name}.h264"
         source.write_bytes(encoded)
         raw = execute(ffmpeg, "-nostdin", "-v", "error", "-xerror", "-i", source, "-threads:v", "1",
@@ -313,10 +341,25 @@ def check(dmiv, root, exclusive):
                 output8 = work / f"{name}-{suffix}.y4m"
                 execute(dmiv, command, *inputs, output8, "24", "1")
                 check_y4m(output8, expected8, 190, 110, 24, 1)
-        for name, _, expected8 in transform8_vectors():
+        for name, _, expected8 in (*transform8_vectors(), *scaling_vectors()):
             output8 = work / f"{name}.y4m"
             execute(dmiv, "h264-decode", root / f"{name}.h264", output8, "30", "1")
             check_y4m(output8, expected8, 16, 16, 30, 1)
+        for name, _ in _SCALING_MOVIES:
+            expected_scales = (root / f"{name}.yuv").read_bytes()
+            assert len(expected_scales) == 13 * 128 * 96 * 3 // 2
+            for command, inputs, suffix in (
+                ("h264-decode", (root / f"{name}.h264",), "annex"),
+                ("avc-decode", (root / f"{name}.mp4", "0"), "avc"),
+            ):
+                output_scales = work / f"{name}-{suffix}.y4m"
+                execute(dmiv, command, *inputs, output_scales, "24", "1")
+                check_y4m(output_scales, expected_scales, 128, 96, 24, 1)
+        for in_pps, parameter in ((False, b"sequence"), (True, b"picture")):
+            malformed = work / "bad-scale-delta.h264"
+            malformed.write_bytes(invalid_scaling_delta(in_pps=in_pps))
+            expect_failure(dmiv, ["h264-decode", malformed, failed, "30", "1"], failed,
+                           b"malformed " + parameter + b" parameter set")
         bad_init = work / "b-cabac-invalid-idc.h264"
         bad_init.write_bytes(cabac_b_skip(3)[0])
         expect_failure(dmiv, ["h264-decode", bad_init, failed, "24", "1"], failed,

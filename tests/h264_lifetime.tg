@@ -62,6 +62,8 @@ if args[len(args) - 1] == "--vectors":
     stress_fixture(repetitions, args[len(args) - 2], "b-cabac-pcm-skip")
     stress_fixture(repetitions, args[len(args) - 2], "tx8-dc")
     stress_fixture(repetitions, args[len(args) - 2], "tx8-ac")
+    stress_fixture(repetitions, args[len(args) - 2], "scale-reset-tx8")
+    stress_fixture(repetitions, args[len(args) - 2], "scale-chroma-override")
     stress_fixture(repetitions, args[len(args) - 2], "b-temporal-intra-colocated")
 else:
     main(int(args[len(args) - 1]))

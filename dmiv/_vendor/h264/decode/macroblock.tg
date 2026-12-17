@@ -7,6 +7,7 @@
 
 import mem
 from dmiv._vendor.h264.bitstream.reader import br_ue, br_se, br_te, br_me, br_bit, br_u, br_more_data, br_align, br_bits_left
+from dmiv._vendor.h264.bitstream.scaling_lists import SCALE4_STEP, SCALE8_BASE, SCALE8_STEP
 from dmiv._vendor.h264.decode.state import H264Decoder, set_error, H264_ERR_BITSTREAM, H264_ERR_MISSING_REF, MB_I4x4, MB_I16x16, MB_IPCM, MB_P, MB_PSKIP, MB_B
 from dmiv._vendor.h264.entropy.tables import ZIGZAG4, BLK_X, BLK_Y, CHROMA_QP
 from dmiv._vendor.h264.entropy.cavlc import cavlc_residual
@@ -116,8 +117,27 @@ def _cabac_dc(d: H264Decoder, category: int, count: int, flag: int, intra: bool)
         d.residual.cabac.flags = d.residual.cabac.flags | flag
     return tc
 
-def _put_levels8(d: H264Decoder, target: int, qm: int, q6: int,
+def _put_scaled_levels4(d: H264Decoder, target: int, base: int, q6: int,
+                        first: int, count: int) -> None:
+    factors = d.parameters.operations.scaling.factors
+    for i in range(count):
+        level = d.residual.blk[i]
+        if level != 0:
+            pos = ZIGZAG4[first + i]
+            d.residual.coef[target + pos] = (((level * factors[base + pos]) << q6) + 8) >> 4
+
+
+def _put_levels8(d: H264Decoder, target: int, qm: int, q6: int, factor_base: int,
                  first: int, step: int, count: int) -> None:
+    if factor_base >= 0:
+        factors = d.parameters.operations.scaling.factors
+        for i in range(count):
+            level = d.residual.blk[i]
+            if level != 0:
+                pos = ZIGZAG8[first + i * step]
+                d.residual.coef[target + pos] = (((level * factors[factor_base + pos]) << q6) + 32) >> 6
+        return
+
     for i in range(count):
         level = d.residual.blk[i]
         if level != 0:
@@ -128,10 +148,15 @@ def _put_levels8(d: H264Decoder, target: int, qm: int, q6: int,
             d.residual.coef[target + pos] = (((level * scale) << q6) + 2) >> 2
 
 
-def _parse_luma8(d: H264Decoder, cbp: int, arithmetic: bool, gbase: int) -> int:
+def _parse_luma8(d: H264Decoder, cbp: int, arithmetic: bool, gbase: int, intra: bool) -> int:
     qp = d.cursor.qp
     qm = (qp % 6) * 6
     q6 = qp // 6
+    factor_base = -1
+    if d.parameters.operations.scaling.custom:
+        factor_base = SCALE8_BASE + (qp % 6) * 64
+        if not intra:
+            factor_base += SCALE8_STEP
     b4w = d.cursor.b4w
     for block in range(4):
         if ((cbp >> block) & 1) == 0:
@@ -146,7 +171,7 @@ def _parse_luma8(d: H264Decoder, cbp: int, arithmetic: bool, gbase: int) -> int:
             total = cabac_coefficients8(d.residual.cabac, d.br, d.residual.blk)
             if total < 0:
                 return -1
-            _put_levels8(d, co, qm, q6, 0, 1, 64)
+            _put_levels8(d, co, qm, q6, factor_base, 0, 1, 64)
         else:
             for offset in range(4):
                 x = BLK_X[k + offset]
@@ -158,7 +183,7 @@ def _parse_luma8(d: H264Decoder, cbp: int, arithmetic: bool, gbase: int) -> int:
                 d.blocks.neighbours.nz_y[at] = tc
                 total += tc
                 if tc != 0:
-                    _put_levels8(d, co, qm, q6, offset, 4, 16)
+                    _put_levels8(d, co, qm, q6, factor_base, offset, 4, 16)
         if total != 0:
             d.residual.blk_nz[block] = 1 if total == 1 and d.residual.coef[co] != 0 else 2
             # Deblocking sees one coded 8x8 block. The low bits keep the
@@ -175,11 +200,12 @@ def parse_residual(d: H264Decoder, cbp: int, i16: int, arithmetic: bool) -> int:
     with scaled coefficients and d.residual.blk_nz with what each block needs.
     Returns 0 or -1 (bitstream error)."""
     qp = d.cursor.qp
-    intra = i16 != 0
-    if arithmetic and d.blocks.mb_kind[d.cursor.mb_addr] == MB_I4x4:
-        intra = True
+    intra = d.blocks.mb_kind[d.cursor.mb_addr] < MB_P
     q6 = qp // 6
     qm = (qp % 6) * 16
+    custom = d.parameters.operations.scaling.custom
+    luma_factors = qm if intra else 3 * SCALE4_STEP + qm
+    chroma_factors = SCALE4_STEP if intra else 4 * SCALE4_STEP
     gbase = (d.cursor.mb_y * 4) * d.cursor.b4w + d.cursor.mb_x * 4
     k = 0
     while k < 24:
@@ -198,7 +224,10 @@ def parse_residual(d: H264Decoder, cbp: int, i16: int, arithmetic: bool) -> int:
             while i < 16:
                 d.residual.dc[ZIGZAG4[i]] = d.residual.blk[i]
                 i = i + 1
-            luma_dc_transform(d.residual.dc, qp)
+            ls = 16 * d.scratch.dq[qm]
+            if custom:
+                ls = d.parameters.operations.scaling.factors[luma_factors]
+            luma_dc_transform(d.residual.dc, qp, ls)
             k = 0
             while k < 16:
                 v = d.residual.dc[k]
@@ -207,7 +236,7 @@ def parse_residual(d: H264Decoder, cbp: int, i16: int, arithmetic: bool) -> int:
                     d.residual.blk_nz[k] = 1
                 k = k + 1
     if d.blocks.mb_tx8[d.cursor.mb_addr] != 0:
-        if _parse_luma8(d, cbp, arithmetic, gbase) < 0:
+        if _parse_luma8(d, cbp, arithmetic, gbase, intra) < 0:
             return -1
     else:
         k = 0
@@ -228,13 +257,16 @@ def parse_residual(d: H264Decoder, cbp: int, i16: int, arithmetic: bool) -> int:
                 if tc < 0:
                     return -1
                 if tc > 0:
-                    i = 0
-                    while i < count:
-                        lv = d.residual.blk[i]
-                        if lv != 0:
-                            pos = ZIGZAG4[i + i16]
-                            d.residual.coef[co + pos] = (lv * d.scratch.dq[qm + pos]) << q6
-                        i = i + 1
+                    if custom:
+                        _put_scaled_levels4(d, co, luma_factors, q6, i16, count)
+                    else:
+                        i = 0
+                        while i < count:
+                            lv = d.residual.blk[i]
+                            if lv != 0:
+                                pos = ZIGZAG4[i + i16]
+                                d.residual.coef[co + pos] = (lv * d.scratch.dq[qm + pos]) << q6
+                            i = i + 1
                     if i16 == 0 and tc == 1 and d.residual.blk[0] != 0:
                         d.residual.blk_nz[sb] = 1
                     else:
@@ -261,7 +293,11 @@ def parse_residual(d: H264Decoder, cbp: int, i16: int, arithmetic: bool) -> int:
                 d.residual.dc[o + 1] = d.residual.blk[1]
                 d.residual.dc[o + 2] = d.residual.blk[2]
                 d.residual.dc[o + 3] = d.residual.blk[3]
-                chroma_dc_transform(d.residual.dc, o, qpc)
+                cm = (qpc % 6) * 16
+                ls = 16 * d.scratch.dq[cm]
+                if custom:
+                    ls = d.parameters.operations.scaling.factors[chroma_factors + comp * SCALE4_STEP + cm]
+                chroma_dc_transform(d.residual.dc, o, qpc, ls)
                 k = 0
                 while k < 4:
                     v = d.residual.dc[o + k]
@@ -279,6 +315,7 @@ def parse_residual(d: H264Decoder, cbp: int, i16: int, arithmetic: bool) -> int:
                     qpc = chroma_qp(qp, d.parameters.pps.chroma_qp_offset2)
                 c6 = qpc // 6
                 cm = (qpc % 6) * 16
+                chroma_base = chroma_factors + comp * SCALE4_STEP + cm
                 k = 0
                 while k < 4:
                     cx = k & 1
@@ -305,13 +342,16 @@ def parse_residual(d: H264Decoder, cbp: int, i16: int, arithmetic: bool) -> int:
                         return -1
                     if tc > 0:
                         co = 256 + comp * 64 + k * 16
-                        i = 0
-                        while i < 15:
-                            lv = d.residual.blk[i]
-                            if lv != 0:
-                                pos = ZIGZAG4[i + 1]
-                                d.residual.coef[co + pos] = (lv * d.scratch.dq[cm + pos]) << c6
-                            i = i + 1
+                        if custom:
+                            _put_scaled_levels4(d, co, chroma_base, c6, 1, 15)
+                        else:
+                            i = 0
+                            while i < 15:
+                                lv = d.residual.blk[i]
+                                if lv != 0:
+                                    pos = ZIGZAG4[i + 1]
+                                    d.residual.coef[co + pos] = (lv * d.scratch.dq[cm + pos]) << c6
+                                i = i + 1
                         d.residual.blk_nz[16 + comp * 4 + k] = 2
                     if comp == 0:
                         d.blocks.neighbours.nz_cb[c] = tc

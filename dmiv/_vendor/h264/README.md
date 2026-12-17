@@ -53,11 +53,13 @@ weights are equal and have no offset. Deblocking matches reference pictures and
 their vectors in either list order.
 [ITU-T H.264 clauses 8.2.4, 8.4 and 8.7](https://www.itu.int/rec/T-REC-H.264-202408-I/en)
 
-Progressive High Profile uses flat 8x8 luma scaling. Intra8x8 filters its
+Progressive High Profile accepts SPS and PPS scaling lists. Intra8x8 filters its
 reference lines before predicting. Directional rows reuse the samples shared
 along the same prediction direction. CAVLC combines four interleaved 4x4
 coefficient lists per 8x8 transform, while CABAC reads the single 64-position
 block. The inverse transform reuses the luma coefficient workspace. In-loop
 deblocking skips luma edges inside an 8x8 transform and retains each CAVLC
-count for the neighbouring nC syntax.
+count for the neighbouring nC syntax. Scaling-list deltas are decoded in
+scan order, and list defaults and inheritance resolve when the active SPS/PPS
+pair changes. Derived factors feed the luma and chroma AC and DC paths.
 [ITU-T H.264](https://www.itu.int/rec/T-REC-H.264-202408-I/en)

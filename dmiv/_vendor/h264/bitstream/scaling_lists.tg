@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Sequence and picture scaling lists for H.264 4:2:0."""
+
+import mem
+from dmiv._vendor.h264.bitstream.reader import BitReader, br_bit, br_se
+from dmiv._vendor.h264.decode.luma8 import ZIGZAG8, NORM_CLASS8, NORM_ADJUST8
+from dmiv._vendor.h264.decode.state import H264Decoder
+from dmiv._vendor.h264.entropy.tables import NORM_ADJUST, POS_CLASS, ZIGZAG4
+
+_MATRIX_BYTES: int = 224
+_MATRIX_WORDS: int = 28
+SCALE4_STEP: int = 96
+SCALE8_BASE: int = 576
+SCALE8_STEP: int = 384
+
+# Default intra and inter scaling lists, in raster order.
+_DEFAULT4: list[int] = [
+    6, 13, 20, 28, 13, 20, 28, 32, 20, 28, 32, 37, 28, 32, 37, 42,
+    10, 14, 20, 24, 14, 20, 24, 27, 20, 24, 27, 30, 24, 27, 30, 34,
+]
+_DEFAULT8: list[int] = [
+    6, 10, 13, 16, 18, 23, 25, 27,
+    10, 11, 16, 18, 23, 25, 27, 29,
+    13, 16, 18, 23, 25, 27, 29, 31,
+    16, 18, 23, 25, 27, 29, 31, 33,
+    18, 23, 25, 27, 29, 31, 33, 36,
+    23, 25, 27, 29, 31, 33, 36, 38,
+    25, 27, 29, 31, 33, 36, 38, 40,
+    27, 29, 31, 33, 36, 38, 40, 42,
+    9, 13, 15, 17, 19, 21, 22, 24,
+    13, 13, 17, 19, 21, 22, 24, 25,
+    15, 17, 19, 21, 22, 24, 25, 27,
+    17, 19, 21, 22, 24, 25, 27, 28,
+    19, 21, 22, 24, 25, 27, 28, 30,
+    21, 22, 24, 25, 27, 28, 30, 32,
+    22, 24, 25, 27, 28, 30, 32, 33,
+    24, 25, 27, 28, 30, 32, 33, 35,
+]
+
+
+def _list_offset(index: int) -> int:
+    if index < 6:
+        return index * 16
+    return 96 + (index - 6) * 64
+
+
+def _write_default(out: list[int], index: int) -> None:
+    offset = _list_offset(index)
+    if index < 6:
+        default = 0 if index < 3 else 16
+        for i in range(16):
+            out[offset + i] = _DEFAULT4[default + i]
+    else:
+        default = 0 if index == 6 else 64
+        for i in range(64):
+            out[offset + i] = _DEFAULT8[default + i]
+
+
+def read_scaling_lists(r: BitReader, out: list[int], count: int) -> int:
+    """Read the signalled lists. A zero first entry marks an absent list.
+
+    Consume lists for other chroma formats for alignment. The frame decoder
+    retains only the eight lists used by 4:2:0.
+    """
+    out.resize(_MATRIX_BYTES)
+    for i in range(_MATRIX_BYTES):
+        out[i] = 0
+    for index in range(count):
+        if br_bit(r) == 0:
+            if r.err != 0:
+                return -1
+            continue
+        size = 16 if index < 6 else 64
+        offset = _list_offset(index)
+        last = 8
+        next_scale = 8
+        for j in range(size):
+            if next_scale != 0:
+                delta = br_se(r)
+                if r.err != 0 or delta < -128 or delta > 127:
+                    return -1
+                next_scale = (last + delta) & 255
+                if j == 0 and next_scale == 0:
+                    if index < 8:
+                        _write_default(out, index)
+                    break
+            if next_scale != 0:
+                last = next_scale
+            if index < 8:
+                pos = ZIGZAG4[j] if size == 16 else ZIGZAG8[j]
+                out[offset + pos] = last
+    return 0
+
+
+def store_scaling_lists(table: list[int], id: int, lists: list[int]) -> None:
+    """Save a complete set of raw list entries in a byte-packed table."""
+    words = (id + 1) * _MATRIX_WORDS
+    if len(table) < words:
+        table.resize(words)
+    start = mem.address_of(table) + id * _MATRIX_BYTES
+    for i in range(_MATRIX_BYTES):
+        mem.write_u8(start + i, lists[i])
+
+
+def _apply_lists(out: list[int], address: int, count: int, keep_sequence: bool) -> None:
+    for index in range(count):
+        offset = _list_offset(index)
+        size = 16 if index < 6 else 64
+        if mem.read_u8(address + offset) != 0:
+            for i in range(size):
+                out[offset + i] = mem.read_u8(address + offset + i)
+        elif index == 0 or index == 3 or index >= 6:
+            if not keep_sequence:
+                _write_default(out, index)
+        else:
+            for i in range(size):
+                out[offset + i] = out[offset - size + i]
+
+
+def prepare_scaling(d: H264Decoder) -> None:
+    """Resolve fallback rules A/B and build scale factors for the active pair."""
+    state = d.parameters.operations.scaling
+    sps_id = d.parameters.sps.sps_id
+    pps_id = d.parameters.pps.pps_id
+    if state.active_sps == sps_id and state.active_pps == pps_id:
+        return
+    state.active_sps = sps_id
+    state.active_pps = pps_id
+    state.custom = False
+    has_sequence = d.parameters.sps.scaling_present != 0
+    has_picture = d.parameters.pps.scaling_present != 0
+    if not has_sequence and not has_picture:
+        return
+
+    count = 8 if d.parameters.pps.transform_8x8_mode != 0 else 6
+    samples = _MATRIX_BYTES if count == 8 else 96
+    matrix = state.effective
+    matrix.resize(samples)
+    if has_sequence:
+        source = mem.address_of(state.sequence) + sps_id * _MATRIX_BYTES
+        _apply_lists(matrix, source, count, False)
+    if has_picture:
+        source = mem.address_of(state.picture) + pps_id * _MATRIX_BYTES
+        _apply_lists(matrix, source, count, has_sequence)
+    for i in range(samples):
+        if matrix[i] != 16:
+            state.custom = True
+            break
+    if not state.custom:
+        return
+
+    factors = state.factors
+    factors.resize(samples * 6)
+    for index in range(count):
+        offset = _list_offset(index)
+        size = 16 if index < 6 else 64
+        for q in range(6):
+            start = offset * 6 + q * size
+            for pos in range(size):
+                norm = 0
+                if size == 16:
+                    norm = NORM_ADJUST[q * 3 + POS_CLASS[pos]]
+                else:
+                    norm = NORM_ADJUST8[q * 6 + NORM_CLASS8[((pos >> 1) & 12) | (pos & 3)]]
+                factors[start + pos] = matrix[offset + pos] * norm

@@ -10,7 +10,6 @@
 # of the block's top-left sample and the stride.
 
 import mem
-from dmiv._vendor.h264.entropy.tables import NORM_ADJUST
 
 # Intra4x4 prediction modes (Table 8-2)
 I4_V: int = 0
@@ -115,7 +114,7 @@ def idct_dc_add(dc: int, plane: int, po: int, stride: int):
             x = x + 1
         y = y + 1
 
-def luma_dc_transform(c: list[int], qp: int):
+def luma_dc_transform(c: list[int], qp: int, ls: int):
     """8.5.10: Intra16x16 DC. c[0..16) holds the parsed DC levels in raster
     order (after inverse zig-zag); on return it holds dcY, the scaled DC of
     the 16 luma blocks in raster order of block position."""
@@ -136,7 +135,6 @@ def luma_dc_transform(c: list[int], qp: int):
         c[o + 2] = d0 - d1
         c[o + 3] = d0 + d1
         i = i + 1
-    ls = 16 * NORM_ADJUST[(qp % 6) * 3]
     q6 = qp // 6
     j = 0
     while j < 4:
@@ -167,14 +165,13 @@ def luma_dc_transform(c: list[int], qp: int):
             c[j + 12] = (f3 * ls + rnd) >> sh
         j = j + 1
 
-def chroma_dc_transform(c: list[int], co: int, qpc: int):
+def chroma_dc_transform(c: list[int], co: int, qpc: int, ls: int):
     """8.5.11.1/8.5.11.2 for 4:2:0: c[co..co+4) holds the four parsed chroma
     DC levels (raster order of the 2x2 block positions); on return dcC."""
     a = c[co]
     b = c[co + 1]
     e = c[co + 2]
     f = c[co + 3]
-    ls = 16 * NORM_ADJUST[(qpc % 6) * 3]
     q6 = qpc // 6
     c[co] = (((a + b + e + f) * ls) << q6) >> 5
     c[co + 1] = (((a - b + e - f) * ls) << q6) >> 5

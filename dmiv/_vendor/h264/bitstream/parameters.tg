@@ -9,20 +9,9 @@
 
 import mem
 from dmiv._vendor.h264.bitstream.reader import BitReader, br_u, br_bit, br_ue, br_se, br_more_data
-from dmiv._vendor.h264.decode.state import Sps, Pps, SliceHdr, H264Decoder, set_error, set_unsupported, unsup_name, H264_ERR_BITSTREAM, H264_ERR_MISSING_PS, UNSUP_NONE, UNSUP_INTERLACE, UNSUP_FMO, UNSUP_SP_SI, UNSUP_SCALING_MATRIX, UNSUP_CHROMA_FORMAT, UNSUP_BIT_DEPTH, UNSUP_LOSSLESS, UNSUP_PIC_SIZE, SPS_STRIDE, SPS_POC_CYCLE, SPS_POC_CYCLE_STRIDE, PPS_STRIDE, MAX_SPS, MAX_PPS, MAX_MB_DIM, MAX_FRAME_MBS, MAX_DPB_MBS, MAX_MARKING_OPERATIONS
+from dmiv._vendor.h264.decode.state import Sps, Pps, SliceHdr, H264Decoder, set_error, set_unsupported, unsup_name, H264_ERR_BITSTREAM, H264_ERR_MISSING_PS, UNSUP_NONE, UNSUP_INTERLACE, UNSUP_FMO, UNSUP_SP_SI, UNSUP_CHROMA_FORMAT, UNSUP_BIT_DEPTH, UNSUP_LOSSLESS, UNSUP_PIC_SIZE, SPS_STRIDE, SPS_POC_CYCLE, SPS_POC_CYCLE_STRIDE, PPS_STRIDE, MAX_SPS, MAX_PPS, MAX_MB_DIM, MAX_FRAME_MBS, MAX_DPB_MBS, MAX_MARKING_OPERATIONS
 
-def skip_scaling_list(r: BitReader, size: int):
-    """scaling_list() of 7.3.2.1.1.1, values discarded."""
-    last = 8
-    nxt = 8
-    j = 0
-    while j < size:
-        if nxt != 0:
-            delta = br_se(r)
-            nxt = (last + delta + 256) % 256
-        if nxt != 0:
-            last = nxt
-        j = j + 1
+from dmiv._vendor.h264.bitstream.scaling_lists import read_scaling_lists
 
 def profile_has_chroma_info(p: int) -> bool:
     """True for the profiles whose SPS carries chroma_format_idc etc."""
@@ -109,10 +98,11 @@ def _infer_buffering(s: Sps, frame_mbs: int) -> None:
 def parse_sps(r: BitReader, s: Sps) -> int:
     """Read sequence metadata for callers that do not keep the POC cycle."""
     poc_cycle: list[int] = []
-    return parse_sps_with_poc(r, s, poc_cycle)
+    scaling: list[int] = []
+    return parse_sps_with_poc(r, s, poc_cycle, scaling)
 
 
-def parse_sps_with_poc(r: BitReader, s: Sps, poc_cycle: list[int]) -> int:
+def parse_sps_with_poc(r: BitReader, s: Sps, poc_cycle: list[int], scaling: list[int]) -> int:
     """Parse an SPS RBSP (the reader is positioned after the NAL header).
     Returns 0, or H264_ERR_BITSTREAM for malformed data. Features outside
     the supported subset are recorded in s.unsup, not treated as errors."""
@@ -125,6 +115,7 @@ def parse_sps_with_poc(r: BitReader, s: Sps, poc_cycle: list[int]) -> int:
     if r.err != 0 or s.sps_id >= MAX_SPS:
         return H264_ERR_BITSTREAM
     s.chroma_format_idc = 1
+    s.scaling_present = 0
     s.bit_depth_luma = 8
     s.bit_depth_chroma = 8
     separate_planes = 0
@@ -139,21 +130,11 @@ def parse_sps_with_poc(r: BitReader, s: Sps, poc_cycle: list[int]) -> int:
         if s.bit_depth_luma > 14 or s.bit_depth_chroma > 14:
             return H264_ERR_BITSTREAM
         bypass = br_bit(r)
-        matrix = br_bit(r)
-        if matrix == 1:
-            nlists = 8
-            if s.chroma_format_idc == 3:
-                nlists = 12
-            i = 0
-            while i < nlists:
-                if br_bit(r) == 1:
-                    if i < 6:
-                        skip_scaling_list(r, 16)
-                    else:
-                        skip_scaling_list(r, 64)
-                i = i + 1
-            if s.unsup == UNSUP_NONE:
-                s.unsup = UNSUP_SCALING_MATRIX
+        s.scaling_present = br_bit(r)
+        if s.scaling_present != 0:
+            nlists = 12 if s.chroma_format_idc == 3 else 8
+            if read_scaling_lists(r, scaling, nlists) < 0:
+                return H264_ERR_BITSTREAM
         if s.chroma_format_idc != 1 and s.unsup == UNSUP_NONE:
             s.unsup = UNSUP_CHROMA_FORMAT
         if (s.bit_depth_luma != 8 or s.bit_depth_chroma != 8) and s.unsup == UNSUP_NONE:
@@ -295,6 +276,7 @@ def sps_store(tab: list[int], s: Sps, poc_cycle: list[int]):
     tab[o + 28] = s.offset_for_non_ref_pic
     tab[o + 29] = s.offset_for_top_to_bottom_field
     tab[o + 30] = s.expected_delta_per_poc_cycle
+    tab[o + 31] = s.scaling_present
     if s.num_ref_frames_in_poc_cycle > 0:
         start = SPS_POC_CYCLE + s.sps_id * SPS_POC_CYCLE_STRIDE
         end = start + s.num_ref_frames_in_poc_cycle
@@ -336,8 +318,9 @@ def sps_load(tab: list[int], sps_id: int, s: Sps):
     s.offset_for_non_ref_pic = tab[o + 28]
     s.offset_for_top_to_bottom_field = tab[o + 29]
     s.expected_delta_per_poc_cycle = tab[o + 30]
+    s.scaling_present = tab[o + 31]
 
-def parse_pps(r: BitReader, p: Pps) -> int:
+def parse_pps(r: BitReader, p: Pps, sps_tab: list[int], scaling: list[int]) -> int:
     """Parse a PPS RBSP. Returns 0 or H264_ERR_BITSTREAM. Unsupported
     features are recorded in p.unsup."""
     p.valid = 0
@@ -360,6 +343,7 @@ def parse_pps(r: BitReader, p: Pps) -> int:
     p.constrained_intra_pred = 0
     p.redundant_pic_cnt_present = 0
     p.transform_8x8_mode = 0
+    p.scaling_present = 0
     if r.err != 0 or p.num_slice_groups > 8:
         return H264_ERR_BITSTREAM
     if p.num_slice_groups > 1:
@@ -389,17 +373,17 @@ def parse_pps(r: BitReader, p: Pps) -> int:
         return H264_ERR_BITSTREAM
     if br_more_data(r):
         p.transform_8x8_mode = br_bit(r)
-        matrix = br_bit(r)
-        if matrix == 1:
-            # The lists are not parsed (their count depends on the SPS), so
-            # second_chroma_qp_index_offset is not reached; the PPS is
-            # rejected anyway.
-            if p.unsup == UNSUP_NONE:
-                p.unsup = UNSUP_SCALING_MATRIX
-        else:
-            p.chroma_qp_offset2 = br_se(r)
-            if r.err != 0 or p.chroma_qp_offset2 < -12 or p.chroma_qp_offset2 > 12:
+        p.scaling_present = br_bit(r)
+        if p.scaling_present != 0:
+            count = 6
+            if p.transform_8x8_mode != 0:
+                chroma_format = sps_tab[p.sps_id * SPS_STRIDE + 6]
+                count = 12 if chroma_format == 3 else 8
+            if read_scaling_lists(r, scaling, count) < 0:
                 return H264_ERR_BITSTREAM
+        p.chroma_qp_offset2 = br_se(r)
+        if r.err != 0 or p.chroma_qp_offset2 < -12 or p.chroma_qp_offset2 > 12:
+            return H264_ERR_BITSTREAM
     p.valid = 1
     return 0
 
@@ -423,6 +407,7 @@ def pps_store(tab: list[int], p: Pps):
     tab[o + 15] = p.constrained_intra_pred
     tab[o + 16] = p.redundant_pic_cnt_present
     tab[o + 17] = p.transform_8x8_mode
+    tab[o + 18] = p.scaling_present
 
 def pps_load(tab: list[int], pps_id: int, p: Pps):
     o = pps_id * PPS_STRIDE
@@ -444,6 +429,7 @@ def pps_load(tab: list[int], pps_id: int, p: Pps):
     p.constrained_intra_pred = tab[o + 15]
     p.redundant_pic_cnt_present = tab[o + 16]
     p.transform_8x8_mode = tab[o + 17]
+    p.scaling_present = tab[o + 18]
 
 def _read_weight_map(d: H264Decoder, plane: int, denom: int) -> int:
     """Read one explicit weight and precompute its 8-bit sample mapping."""
