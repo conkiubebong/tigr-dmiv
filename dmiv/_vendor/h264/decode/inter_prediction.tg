@@ -582,31 +582,76 @@ def mc_luma(d: H264Decoder, slot: int, x0: int, y0: int, w: int, h: int, mx: int
 # sample)
 # ---------------------------------------------------------------------------
 
+def _mc_chroma_packed(src: int, stride: int, dst: int, ds: int, w: int, h: int,
+                      fx: int, fy: int) -> None:
+    mask: u64 = u64(0x00ff00ff00ff00ff)
+    bias: u64 = u64(0x0020002000200020)
+    wa: u64 = u64((8 - fx) * (8 - fy))
+    wb: u64 = u64(fx * (8 - fy))
+    wc: u64 = u64((8 - fx) * fy)
+    wd: u64 = u64(fx * fy)
+    right = 1 if fx != 0 else 0
+    down = stride if fy != 0 else 0
+    for y in range(h):
+        top = src + y * stride
+        bottom = top + down
+        a: u64 = u64(0)
+        b: u64 = u64(0)
+        c: u64 = u64(0)
+        d: u64 = u64(0)
+        if w == 8:
+            a = i64(mem.read_i64(top)).cast_unsigned()
+            b = i64(mem.read_i64(top + right)).cast_unsigned()
+            c = i64(mem.read_i64(bottom)).cast_unsigned()
+            d = i64(mem.read_i64(bottom + right)).cast_unsigned()
+        elif w == 4:
+            a = u64(mem.read_u32(top))
+            b = u64(mem.read_u32(top + right))
+            c = u64(mem.read_u32(bottom))
+            d = u64(mem.read_u32(bottom + right))
+        else:
+            a = u64(mem.read_u16(top))
+            b = u64(mem.read_u16(top + right))
+            c = u64(mem.read_u16(bottom))
+            d = u64(mem.read_u16(bottom + right))
+        # Each widened lane is at most 255 * 64 + 32. The two groups
+        # round once at the same point as the equation for individual samples.
+        even: u64 = (a & mask).wrapping_mul(wa).wrapping_add((b & mask).wrapping_mul(wb))
+        even = even.wrapping_add((c & mask).wrapping_mul(wc)).wrapping_add((d & mask).wrapping_mul(wd))
+        odd: u64 = (a.wrapping_shr(8) & mask).wrapping_mul(wa).wrapping_add((b.wrapping_shr(8) & mask).wrapping_mul(wb))
+        odd = odd.wrapping_add((c.wrapping_shr(8) & mask).wrapping_mul(wc)).wrapping_add((d.wrapping_shr(8) & mask).wrapping_mul(wd))
+        even = even.wrapping_add(bias).wrapping_shr(6) & mask
+        odd = odd.wrapping_add(bias).wrapping_shr(6) & mask
+        packed: int = int((even | odd.wrapping_shl(8)).cast_signed())
+        target = dst + y * ds
+        if w == 8:
+            mem.write_i64(target, packed)
+        elif w == 4:
+            mem.write_u32(target, packed)
+        else:
+            mem.write_u16(target, packed)
+
+
 def mc_chroma_plane(pool: int, sbase: int, cw: int, ch: int, x0: int, y0: int, w: int, h: int, mx: int, my: int, dst: int, ds: int):
     """Predict one chroma block from pool[sbase] into the destination plane."""
     fx = mx & 7
     fy = my & 7
     ix = x0 + (mx >> 3)
     iy = y0 + (my >> 3)
-    if fx == 0 and fy == 0 and ix >= 0 and iy >= 0 and ix + w <= cw and iy + h <= ch:
-        mc_copy_block(pool + sbase + iy * cw + ix, dst, cw, ds, w, h)
-        return
+    columns = w + (1 if fx else 0)
+    rows = h + (1 if fy else 0)
+    if ix >= 0 and iy >= 0 and ix + columns <= cw and iy + rows <= ch:
+        src = pool + sbase + iy * cw + ix
+        if fx == 0 and fy == 0:
+            mc_copy_block(src, dst, cw, ds, w, h)
+            return
+        if w == 8 or w == 4 or w == 2:
+            _mc_chroma_packed(src, cw, dst, ds, w, h, fx, fy)
+            return
     wa = (8 - fx) * (8 - fy)
     wb = fx * (8 - fy)
     wc = (8 - fx) * fy
     wd = fx * fy
-    if ix >= 0 and iy >= 0 and ix + w < cw and iy + h < ch:
-        y = 0
-        while y < h:
-            s = sbase + (iy + y) * cw + ix
-            t = dst + y * ds
-            x = 0
-            while x < w:
-                q = s + x
-                mem.write_u8(t + x, (wa * mem.read_u8(pool + q) + wb * mem.read_u8(pool + (q + 1)) + wc * mem.read_u8(pool + (q + cw)) + wd * mem.read_u8(pool + (q + cw + 1)) + 32) >> 6)
-                x = x + 1
-            y = y + 1
-        return
     y = 0
     while y < h:
         ya = iy + y

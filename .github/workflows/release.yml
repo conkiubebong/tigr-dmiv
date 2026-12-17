@@ -107,7 +107,7 @@ jobs:
           $compiler = Join-Path $stdlib 'daomai.exe'
           Push-Location $consumer
           try {
-            foreach ($check in ('probe', 'matroska_api', 'mpegts_api', 'hls_api', 'remux_mp4_api', 'y4m_transition_api', 'wav_transition_api', 'raw_mkv_api', 'flac_encode_api', 'h264_frame_store')) {
+            foreach ($check in ('probe', 'matroska_api', 'mpegts_api', 'hls_api', 'remux_mp4_api', 'y4m_transition_api', 'wav_transition_api', 'raw_mkv_api', 'flac_encode_api', 'h264_frame_store', 'h264_chroma_motion')) {
               & $compiler run --strict --path $stdlib "$check.tg"
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }

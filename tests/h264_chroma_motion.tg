@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+import mem
+from dmiv._vendor.h264.decode.inter_prediction import mc_chroma_plane
+
+
+WIDTH: int = 17
+HEIGHT: int = 15
+SRC_OFFSET: int = 13
+DST_OFFSET: int = 3
+DST_STRIDE: int = 11
+GUARD: int = 207
+
+
+def pattern(x: int, y: int) -> int:
+    return (13 * x + 67 * y + 7 * x * y) & 255
+
+
+def sample(x: int, y: int) -> int:
+    return pattern(max(0, min(x, WIDTH - 1)), max(0, min(y, HEIGHT - 1)))
+
+
+def check_block(src: int, dst: int, w: int, h: int, x0: int, y0: int, mx: int, my: int) -> None:
+    mem.write_u8(dst - 1, GUARD)
+    for y in range(h + 1):
+        for x in range(DST_STRIDE):
+            mem.write_u8(dst + y * DST_STRIDE + x, GUARD)
+
+    mc_chroma_plane(src, SRC_OFFSET, WIDTH, HEIGHT, x0, y0, w, h, mx, my, dst, DST_STRIDE)
+
+    fx = mx & 7
+    fy = my & 7
+    assert mem.read_u8(dst - 1) == GUARD
+    for y in range(h + 1):
+        iy = y0 + (my >> 3) + y
+        for x in range(DST_STRIDE):
+            expected = GUARD
+            if x < w and y < h:
+                ix = x0 + (mx >> 3) + x
+                a = (8 - fx) * (8 - fy) * sample(ix, iy)
+                b = fx * (8 - fy) * sample(ix + 1, iy)
+                c = (8 - fx) * fy * sample(ix, iy + 1)
+                d = fx * fy * sample(ix + 1, iy + 1)
+                expected = (a + b + c + d + 32) >> 6
+            assert mem.read_u8(dst + y * DST_STRIDE + x) == expected
+
+
+def check() -> None:
+    source: list[int] = []
+    output: list[int] = []
+    source.resize((SRC_OFFSET + WIDTH * HEIGHT + 7) // 8)
+    output.resize((DST_OFFSET + 9 * DST_STRIDE + 7) // 8)
+    src = mem.address_of(source)
+    dst = mem.address_of(output) + DST_OFFSET
+    for y in range(HEIGHT):
+        for x in range(WIDTH):
+            mem.write_u8(src + SRC_OFFSET + y * WIDTH + x, pattern(x, y))
+    sizes: list[int] = [2, 4, 8]
+    for w in sizes:
+        for h in sizes:
+            for fy in range(8):
+                for fx in range(8):
+                    check_block(src, dst, w, h, 3, 4, fx, fy)
+                    check_block(src, dst, w, h, WIDTH - w, 3, fx, fy)
+                    check_block(src, dst, w, h, 3, HEIGHT - h, fx, fy)
+                    check_block(src, dst, w, h, WIDTH - w, HEIGHT - h, fx, fy)
+                    check_block(src, dst, w, h, 0, 0, fx - 8, fy - 8)
+                    check_block(src, dst, w, h, -w, HEIGHT, fx, fy)
+    assert mem.read_u8(mem.address_of(source) + SRC_OFFSET + WIDTH * HEIGHT - 1) == pattern(WIDTH - 1, HEIGHT - 1)
+    assert mem.read_u8(mem.address_of(output) + DST_OFFSET) == pattern(0, HEIGHT - 1)
+
+
+check()
+print("PASS H.264 chroma motion interpolation and destination guards")
