@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  TIGR_REVISION: b0fd119b215b8b5152479c3dfa208c4399e4ca17
+  TIGR_REVISION: e4c3cd0d0b3a4b6fcd71a40c2a45c6a302d43f3c
 
 jobs:
   build:
@@ -33,19 +33,19 @@ jobs:
       - name: Verify the DaoMai bootstrap compiler
         shell: pwsh
         run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'tigr-v0.2.25-windows-x64-embeddable.zip'
+          $archive = Join-Path $env:RUNNER_TEMP 'tigr-v0.2.28-windows-x64-embeddable.zip'
           $homeDir = Join-Path $env:RUNNER_TEMP 'daomai-seed'
-          $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.25'
-          Invoke-WebRequest "$release/tigr-v0.2.25-windows-x64-embeddable.zip" -OutFile $archive
-          if ((Get-FileHash $archive).Hash -ne 'BB62E8431646BB0AA0724B952EB5625AC4F5C48D2D77FF2A66D4ADE220528BFD') {
+          $release = 'https://github.com/conkiubebong/Tigr/releases/download/v0.2.28'
+          Invoke-WebRequest "$release/tigr-v0.2.28-windows-x64-embeddable.zip" -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne '787A62A46AEE60CCDE6DA2CA7120E256947C01A1AEE9C9E674B25AEB07B6B9D6') {
             throw 'DaoMai archive checksum mismatch'
           }
           Expand-Archive $archive $homeDir
           $digest = (Get-FileHash "$homeDir/daomai.exe").Hash
-          if ($digest -ne 'A6F0F0498A4EF569BA7A1C8F6DCA228831997F01E0D6AEE2D8EF07A7DE52975C') {
+          if ($digest -ne '48812D80962179D118CC85CE11B8C888CF1A0A8F28F70A71D831BB09E3A03373') {
             throw 'DaoMai executable checksum mismatch'
           }
-          Write-Host "DaoMai v0.2.25 seed SHA-256 $digest"
+          Write-Host "DaoMai v0.2.28 seed SHA-256 $digest"
       - name: Build DaoMai at the pinned revision
         shell: pwsh
         working-directory: tigr
@@ -107,7 +107,7 @@ jobs:
           $compiler = Join-Path $stdlib 'daomai.exe'
           Push-Location $consumer
           try {
-            foreach ($check in ('probe', 'matroska_api', 'mpegts_api', 'hls_api', 'remux_mp4_api', 'y4m_transition_api', 'wav_transition_api', 'raw_mkv_api', 'flac_encode_api', 'h264_frame_store', 'h264_chroma_motion')) {
+            foreach ($check in ('probe', 'matroska_api', 'mpegts_api', 'hls_api', 'remux_mp4_api', 'y4m_transition_api', 'wav_transition_api', 'raw_mkv_api', 'flac_encode_api', 'h264_frame_store', 'h264_chroma_motion', 'h264_cabac_reader')) {
               & $compiler run --strict --path $stdlib "$check.tg"
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }

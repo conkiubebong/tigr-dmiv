@@ -1,0 +1,152 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from dmiv._vendor.h264.bitstream.reader import BitReader, br_bit, br_u
+from dmiv._vendor.h264.entropy.cabac import Cabac, cabac_bin, cabac_bypass, cabac_end, cabac_start, _cabac_position, _OFFSET_BITS
+from dmiv._vendor.h264.entropy.cabac_tables import CABAC_NEXT_LPS, CABAC_RANGE_LPS
+
+
+def reference_bin(c: Cabac, r: BitReader, operation: int) -> int:
+    """Decode with integer arithmetic and individual RBSP reads."""
+    if operation == 0:
+        c.offset = (c.offset << 1) | br_bit(r)
+        if c.offset >= c.range:
+            c.offset -= c.range
+            return 1
+        return 0
+    if operation == 1:
+        interval = c.range - 2
+        if c.offset >= interval:
+            return 1
+        c.range = interval
+        if c.range < 256:
+            c.range <<= 1
+            c.offset = (c.offset << 1) | br_bit(r)
+        return 0
+
+    index = operation - 2
+    packed = c.contexts[index]
+    state = packed >> 1
+    mps = packed & 1
+    lps = CABAC_RANGE_LPS[(state << 2) | ((c.range >> 6) & 3)]
+    c.range -= lps
+    if c.offset >= c.range:
+        c.offset -= c.range
+        c.range = lps
+        bit = mps ^ 1
+        if state == 0:
+            mps = bit
+        c.contexts[index] = (CABAC_NEXT_LPS[state] << 1) | mps
+        shift = 0
+        while c.range < 256:
+            c.range <<= 1
+            shift += 1
+        c.offset = (c.offset << shift) | br_u(r, shift)
+        return bit
+    if state < 62:
+        c.contexts[index] = packed + 2
+    if c.range < 256:
+        c.range <<= 1
+        c.offset = (c.offset << 1) | br_bit(r)
+    return mps
+
+
+def check_state(actual: Cabac, reader: BitReader, original: Cabac, oracle: BitReader) -> None:
+    assert (actual.offset >> _OFFSET_BITS) == original.offset
+    assert actual.range == original.range
+    assert _cabac_position(actual, reader) == oracle.pos
+    assert reader.err == oracle.err
+
+
+def check_segment(actual: Cabac, reader: BitReader, original: Cabac, oracle: BitReader, mix: int) -> None:
+    cabac_start(actual, reader)
+    original.range = 510
+    original.offset = br_u(oracle, 9)
+    if original.offset >= original.range:
+        oracle.err = 1
+    for step in range(900):
+        check_state(actual, reader, original, oracle)
+        if oracle.err != 0:
+            return
+
+        # Include bypass, termination and every context in a mixed sequence.
+        mix = (1664525 * mix + 1013904223) & 4294967295
+        operation = (mix >> 16) & 127
+        if (step & 3) == 0:
+            operation = 0
+        elif (step & 31) == 7:
+            operation = 1
+        expected = reference_bin(original, oracle, operation)
+        result = 0
+        if operation == 0:
+            result = cabac_bypass(actual, reader)
+        elif operation == 1:
+            result = cabac_end(actual, reader)
+        else:
+            result = cabac_bin(actual, reader, operation - 2)
+            assert actual.contexts[operation - 2] == original.contexts[operation - 2]
+        assert result == expected
+        if operation == 1 and expected == 1:
+            assert reader.pos == oracle.pos
+            return
+
+
+def check_short_renorm(actual: Cabac, reader: BitReader, original: Cabac, oracle: BitReader) -> None:
+    # Offset 508 with probability state 63 selects an LPS of size 2, so
+    # normalization needs seven bits. Follow it with a one-bit refill.
+    reader.data[0] = 254
+    oracle.data[0] = 254
+    reader.data[1] = 127
+    oracle.data[1] = 127
+    reader.data[2] = 255
+    oracle.data[2] = 255
+    for limit in range(9, 26):
+        reader.pos = 0
+        oracle.pos = 0
+        reader.err = 0
+        oracle.err = 0
+        reader.limit = limit
+        oracle.limit = limit
+        cabac_start(actual, reader)
+        original.range = 510
+        original.offset = br_u(oracle, 9)
+        actual.contexts[0] = 126
+        original.contexts[0] = 126
+        assert cabac_bin(actual, reader, 0) == reference_bin(original, oracle, 2)
+        check_state(actual, reader, original, oracle)
+        assert cabac_bypass(actual, reader) == reference_bin(original, oracle, 0)
+        check_state(actual, reader, original, oracle)
+
+
+def check() -> None:
+    actual: Cabac = Cabac()
+    original: Cabac = Cabac()
+    reader: BitReader = BitReader()
+    oracle: BitReader = BitReader()
+    actual.contexts.resize(126)
+    original.contexts.resize(126)
+    reader.data.resize(72)
+    oracle.data.resize(72)
+    check_short_renorm(actual, reader, original, oracle)
+    for seed in range(8):
+        mix = seed
+        for i in range(72):
+            mix = (1664525 * mix + 1013904223) & 4294967295
+            byte = (mix >> 24) & 255
+            reader.data[i] = byte
+            oracle.data[i] = byte
+        for bits in range(321):
+            start = (bits & 3) << 3
+            for context in range(126):
+                state = (seed + context) & 127
+                actual.contexts[context] = state
+                original.contexts[context] = state
+            reader.pos = start
+            oracle.pos = start
+            reader.limit = start + bits
+            oracle.limit = start + bits
+            reader.err = 0
+            oracle.err = 0
+            check_segment(actual, reader, original, oracle, seed * 321 + bits)
+
+
+check()
+print("PASS H.264 CABAC buffered offset, context and input cursor")

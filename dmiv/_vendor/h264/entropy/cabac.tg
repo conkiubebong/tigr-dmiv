@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # H.264 §9.3.3 binary arithmetic decoding.
 
-from dmiv._vendor.h264.bitstream.reader import BitReader, br_bit, br_u
-from dmiv._vendor.h264.entropy.cabac_tables import CABAC_RANGE_LPS, CABAC_NEXT_LPS, CABAC_INIT_I, CABAC_INIT_PB, CABAC_INIT_I8, CABAC_INIT_PB8
+from dmiv._vendor.h264.bitstream.reader import BitReader, br_bit, clz16
+from dmiv._vendor.h264.entropy.cabac_tables import CABAC_LPS, CABAC_NEXT_LPS, CABAC_INIT_I, CABAC_INIT_PB, CABAC_INIT_I8, CABAC_INIT_PB8
 
 class CabacEdges:
     """The previous row and a 4x4 macroblock with a one-cell top and left border."""
@@ -80,11 +80,35 @@ def cabac_slice_init(c: Cabac, r: BitReader, qp: int, width_in_mbs: int,
                 c.contexts[399 + i] = cabac_context(CABAC_INIT_PB8[param], CABAC_INIT_PB8[param + 1], qp)
     cabac_start(c, r)
 
+_LOOKAHEAD_BITS: int = 16
+_OFFSET_BITS: int = _LOOKAHEAD_BITS + 1
+_EMPTY: int = 1 << _LOOKAHEAD_BITS
+_BUFFER_MASK: int = (1 << _OFFSET_BITS) - 1
+
+
+def _read_word(r: BitReader, pos: int, take: int) -> int:
+    """Load up to 16 valid bits, left-aligned in a word."""
+    byte = pos >> 3
+    word = (r.data[byte] << 8) | r.data[byte + 1]
+    tail = _LOOKAHEAD_BITS - take
+    return (word >> tail) << tail
+
+
 def cabac_start(c: Cabac, r: BitReader) -> None:
-    """Read the nine-bit offset at a byte-aligned arithmetic segment."""
+    """Read the nine-bit offset and buffer the remaining bits of the word."""
     c.range = 510
-    c.offset = br_u(r, 9)
-    if c.offset >= c.range:
+    pos = r.pos
+    take = min(_LOOKAHEAD_BITS, r.limit - pos)
+    if take < 9:
+        c.offset = _EMPTY
+        r.pos = r.limit
+        r.err = 1
+        return
+    pending = take - 9
+    c.offset = (_read_word(r, pos, take) << 10) | (1 << (_LOOKAHEAD_BITS - pending))
+    # While CABAC is active, the RBSP cursor points past prefetched bits.
+    r.pos = pos + take
+    if (c.offset >> _OFFSET_BITS) >= c.range:
         r.err = 1
 
 def cabac_context(m: int, n: int, qp: int) -> int:
@@ -99,14 +123,36 @@ def cabac_context(m: int, n: int, qp: int) -> int:
         return (63 - pre) << 1
     return ((pre - 64) << 1) | 1
 
-def _cabac_renorm(c: Cabac, r: BitReader, interval: int, offset: int) -> None:
-    # RenormD needs at most seven bits. Group them into one bounded read.
-    shift = 0
-    while interval < 256:
-        interval = interval << 1
-        shift = shift + 1
-    c.range = interval
-    c.offset = (offset << shift) | br_u(r, shift)
+def _refill(c: Cabac, r: BitReader, shifted: int, shift: int) -> int:
+    # The marker is the lowest set bit, even after moving into the integer
+    # part. Its distance from bit 16 is the number of bits still needed.
+    marker = shifted & (0 - shifted)
+    needed = _LOOKAHEAD_BITS - clz16(marker >> _OFFSET_BITS)
+    pos = r.pos
+    take = min(_LOOKAHEAD_BITS, r.limit - pos)
+    if take < needed:
+        r.err = 1
+        r.pos = r.limit
+        # A short normalization read consumes the remainder and returns zero.
+        discard = _OFFSET_BITS + shift
+        return ((shifted >> discard) << discard) | _EMPTY
+    pending = take - needed
+    r.pos = pos + take
+    return (shifted ^ marker) | (_read_word(r, pos, take) << (needed + 1)) | (1 << (_LOOKAHEAD_BITS - pending))
+
+
+def _shift_offset(c: Cabac, r: BitReader, offset: int, shift: int) -> int:
+    # The low 17 bits store the prefetched input and a marker immediately
+    # below it. Refill once a shift moves the marker out of that field.
+    shifted = offset << shift
+    if (shifted & _BUFFER_MASK) == 0:
+        return _refill(c, r, shifted, shift)
+    return shifted
+
+
+def _cabac_position(c: Cabac, r: BitReader) -> int:
+    marker = c.offset & (0 - c.offset)
+    return r.pos - clz16(marker >> 1)
 
 def cabac_bin(c: Cabac, r: BitReader, index: int) -> int:
     """Decode one decision and adapt the selected context."""
@@ -114,30 +160,35 @@ def cabac_bin(c: Cabac, r: BitReader, index: int) -> int:
     state = packed >> 1
     mps = packed & 1
     interval = c.range
-    lps = CABAC_RANGE_LPS[(state << 2) | ((interval >> 6) & 3)]
+    entry = CABAC_LPS[(state << 2) | ((interval >> 6) & 3)]
+    lps = entry >> 3
     interval = interval - lps
+    cutoff = interval << _OFFSET_BITS
     offset = c.offset
-    if offset >= interval:
+    if offset >= cutoff:
         bit = mps ^ 1
         if state == 0:
             mps = bit
         c.contexts[index] = (CABAC_NEXT_LPS[state] << 1) | mps
-        _cabac_renorm(c, r, lps, offset - interval)
+        shift = entry & 7
+        c.range = lps << shift
+        c.offset = _shift_offset(c, r, offset - cutoff, shift)
         return bit
     if state < 62:
         c.contexts[index] = packed + 2
     if interval < 256:
         c.range = interval << 1
-        c.offset = (offset << 1) | br_bit(r)
+        c.offset = _shift_offset(c, r, offset, 1)
     else:
         c.range = interval
     return mps
 
 def cabac_bypass(c: Cabac, r: BitReader) -> int:
     """Decode an equiprobable bin and leave all context states intact."""
-    offset = (c.offset << 1) | br_bit(r)
-    if offset >= c.range:
-        c.offset = offset - c.range
+    offset = _shift_offset(c, r, c.offset, 1)
+    cutoff = c.range << _OFFSET_BITS
+    if offset >= cutoff:
+        c.offset = offset - cutoff
         return 1
     c.offset = offset
     return 0
@@ -145,11 +196,13 @@ def cabac_bypass(c: Cabac, r: BitReader) -> int:
 def cabac_end(c: Cabac, r: BitReader) -> int:
     """Decode a termination bin. A value of one consumes no further bits."""
     interval = c.range - 2
-    if c.offset >= interval:
+    if c.offset >= (interval << _OFFSET_BITS):
+        # I_PCM switches back to the underlying RBSP reader at this point.
+        r.pos = _cabac_position(c, r)
         return 1
     if interval < 256:
         c.range = interval << 1
-        c.offset = (c.offset << 1) | br_bit(r)
+        c.offset = _shift_offset(c, r, c.offset, 1)
     else:
         c.range = interval
     return 0

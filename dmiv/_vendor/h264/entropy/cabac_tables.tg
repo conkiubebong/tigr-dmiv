@@ -21,6 +21,23 @@ CABAC_RANGE_LPS: list[int] = [
     6, 8, 9, 11, 6, 7, 9, 10, 6, 7, 8, 9, 2, 2, 2, 2,
 ]
 
+
+def _pack_lps() -> list[int]:
+    """Store the table 9-12 range and its RenormD shift together."""
+    packed: list[int] = []
+    for interval in CABAC_RANGE_LPS:
+        normalized = interval
+        shift = 0
+        while normalized < 256:
+            normalized <<= 1
+            shift += 1
+        packed.append((interval << 3) | shift)
+    return packed
+
+
+CABAC_LPS: list[int] = _pack_lps()
+
+
 CABAC_NEXT_LPS: list[int] = [
     0, 0, 1, 2, 2, 4, 4, 5, 6, 7, 8, 9, 9, 11, 11, 12,
     13, 13, 15, 15, 16, 16, 18, 18, 19, 19, 21, 21, 22, 22, 23, 24,
